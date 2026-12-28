@@ -82,13 +82,16 @@ class ReaderKnowledgeVisualTest {
 
     @Test fun storyMapPanelDefaultsToReadOnlyThenConfirmsWholeBookOrPausesWithoutTouchingProgress() {
         var started:Triple<Boolean,Int,Int>?=null
+        var chosenRevision:String?=null
+        var currentRevision="first-shown"
         var pauses=0
         val active=mutableStateOf(false)
         val source=book.copy(maxReachedChapterIndex=1,maxReachedCharOffset=25)
         compose.setContent {
             MoReadTheme { BookMapPanel(source,chapters,readerControlsPalette(readerPalette(ReaderSettings(),false)),
                 if(active.value) "正在整理 · 2 / 40 章" else "陪读前情与原文索引",active.value,true,"",
-                pause={pauses++; active.value=false},start={w,l,e->started=Triple(w,l,e);active.value=true}) }
+                pause={pauses++; active.value=false},prepare={BookMapConsent(source,chapters,currentRevision)},
+                start={w,l,e,r->started=Triple(w,l,e);chosenRevision=r;active.value=true}) }
         }
         compose.onNodeWithText("预处理").performClick()
         compose.onNodeWithText("只整理已读").assertIsSelected()
@@ -97,14 +100,17 @@ class ReaderKnowledgeVisualTest {
         compose.onNodeWithText("预处理").performClick()
         compose.onNodeWithText("预处理整本").performClick()
         compose.onNodeWithText("包含未读正文",substring=true).assertExists()
+        compose.runOnIdle { currentRevision="changed-while-dialog-open" }
         compose.onNodeWithText("开始 / 继续").performClick()
         assertEquals(Triple(true,39,Int.MAX_VALUE),started)
+        assertEquals("first-shown",chosenRevision)
         compose.onNodeWithText("正在整理 · 2 / 40 章").assertExists()
         compose.onNodeWithText("暂停").performClick()
         assertEquals(1,pauses)
         compose.onNodeWithText("预处理").performClick()
         compose.onNodeWithText("开始 / 继续").performClick()
         assertEquals(Triple(false,1,25),started)
+        assertEquals("changed-while-dialog-open",chosenRevision)
     }
     @Test fun savedOutlineUsesConnectedProseAndEvidenceOpensOnlyOnDemand() {
         var generated = 0

@@ -6,6 +6,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StoryMapResumeTest {
+
+    @Test fun aQueuedOrRetryingRequestCannotAcceptSourceEditedAfterConfirmation()=runTest {
+        var calls=0
+        suspend fun execute(confirmed:String?,current:String) {
+            BookMapPass.confirmedRevision(confirmed,current)
+            BookMapPass.run(2,0,{}, { calls++ },{}, { false })
+        }
+        assertTrue(runCatching { execute(null,"new") }.exceptionOrNull() is BookMapConsentChanged)
+        assertTrue(runCatching { execute("old","new") }.exceptionOrNull() is BookMapConsentChanged)
+        assertEquals(0,calls)
+        execute("new","new")
+        assertEquals(2,calls)
+    }
+
     @Test fun processLossOrFailureResumesAtLastFinishedChapterAndEditInvalidatesCursor()=runTest {
         var record:String?=null
         val visited=mutableListOf<Int>(); val saved=mutableListOf<Int>()

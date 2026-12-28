@@ -26,7 +26,7 @@ class ChapterKnowledgeAgent @Inject constructor(
         val split = plan.parts.size > 1
         val context = if (split) "这是长章节的一段，先概括本段，之后会合成为整章大纲。outline 最多900字。"
             else if (plan.source.partial) "这是本章的已读部分，只回顾读到这里的内容，不猜测章末。" else "以下是完整章节，请写连贯的整章梗概。"
-        return submit(plan.model, "save_chapter_knowledge", OUTLINE_SCHEMA, OUTLINE_PROMPT,
+        return submit(requireNotNull(plan.model), "save_chapter_knowledge", OUTLINE_SCHEMA, OUTLINE_PROMPT,
             "书名：${plan.source.bookTitle}\n章节：${plan.source.chapterTitle}\n$context\n<source>\n${part.text}\n</source>", validate) {
             ChapterKnowledgeCodec.parse(it, part, if (split) 900 else 2400)
         }
@@ -35,7 +35,7 @@ class ChapterKnowledgeAgent @Inject constructor(
     internal suspend fun composeChapter(plan: KnowledgeGenerationPlan, parts: List<ChapterKnowledge>, intermediate: Boolean = false, validate: suspend () -> Unit): String {
         val input = parts.mapIndexed { index, part -> "【第${index + 1}段】\n${part.outline}" }.joinToString("\n\n")
         require(input.length <= 14_000) { "长章概括超过合成预算，请缩小章节" }
-        return submit(plan.model, "save_chapter_outline", COMPOSE_SCHEMA,
+        return submit(requireNotNull(plan.model), "save_chapter_outline", COMPOSE_SCHEMA,
             OUTLINE_STYLE + "\n以下各段概括来自同一章且已经核对原文，按原始顺序排列。请去重、衔接人物行动和事件转折，写出一篇连贯的整章梗概。不要分段编号、不要逐条拼接，不引入概括之外的新事实。调用 save_chapter_outline 提交 outline 字符串。",
             "${if (intermediate) "这是后续合成用的阶段梗概，请控制在900字以内。" else ""}\n章节：${plan.source.chapterTitle}\n${if (plan.source.partial) "只覆盖本章已读部分。" else "覆盖完整章节。"}\n\n$input", validate) { raw ->
             val value = (AiJson.parseToJsonElement(cleanJson(raw)).jsonObject["outline"] as? JsonPrimitive)

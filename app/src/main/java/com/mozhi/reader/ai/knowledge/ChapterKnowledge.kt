@@ -30,7 +30,7 @@ data class KnowledgeCharacterRelationship(val target: String, val relation: Stri
 data class StoryBand(val first: Int, val last: Int, val fingerprint: String, val overview: String)
 
 @Serializable
-data class ChapterKnowledge(val summary: List<KnowledgeFact>, val characters: List<KnowledgeCharacter> = emptyList(), val outline: String = "", val indexTerms: List<String> = emptyList(), val bands: List<StoryBand> = emptyList()) {
+data class ChapterKnowledge(val summary: List<KnowledgeFact>, val characters: List<KnowledgeCharacter> = emptyList(), val outline: String = "", val indexTerms: List<String> = emptyList(), val bands: List<StoryBand> = emptyList(), val localSourceOnly: Boolean = false) {
     val readableOutline: String get() = outline.ifBlank { summary.joinToString("\n\n") { it.text } }
 }
 
@@ -242,10 +242,27 @@ internal object ChapterKnowledgeCodec {
 
     fun encode(value: ChapterKnowledge): String = AiJson.encodeToString(value)
 
+    /** Empty volume headings and very short chapter bodies need a source-checked node without
+     * inventing a fact or bypassing the four-character quote validator. */
+    fun localSourceOnly(source: String): ChapterKnowledge? =
+        if (source.trim().length < 4) ChapterKnowledge(emptyList(),
+            outline = if (source.isBlank()) "（此目录项无正文）" else "原文（短段，未提取事实）："+source.trim(),
+            localSourceOnly = true) else null
+
+    fun allowsSource(scope: ReadingScope, chapter: Int, sourceEnd: Int): Boolean =
+        if (sourceEnd == 0) scope.allowsPosition(chapter,0) else scope.allowsChunk(chapter,0,sourceEnd)
+
     fun visible(entry: ChapterKnowledgeEntity, scope: ReadingScope, revision: String): VisibleChapterKnowledge? {
-        if (entry.sourceRevision != revision || entry.promptVersion !in 1..PROMPT_VERSION || entry.sourceEnd <= 0 ||
-            !scope.allowsChunk(entry.chapterIndex, 0, entry.sourceEnd)) return null
+        if (entry.sourceRevision != revision || entry.promptVersion !in 1..PROMPT_VERSION || entry.sourceEnd < 0 ||
+            !allowsSource(scope, entry.chapterIndex, entry.sourceEnd)) return null
         val content = runCatching { AiJson.decodeFromString<ChapterKnowledge>(entry.contentJson) }.getOrNull() ?: return null
+        if (content.localSourceOnly) {
+            if (content.outline.isBlank() || content.summary.isNotEmpty() || content.characters.isNotEmpty() ||
+                content.indexTerms.isNotEmpty() || entry.modelKey != "local-source") return null
+            if (entry.sourceEnd == 0 && entry.sourceHash != hash("")) return null
+            return VisibleChapterKnowledge(entry, content)
+        }
+        if (entry.sourceEnd == 0) return null
         val facts = content.summary + content.characters.flatMap { it.facts }
         if (facts.isEmpty() || facts.any { it.start < 0 || it.end <= it.start || it.end > entry.sourceEnd || it.end - it.start != it.quote.length }) return null
         return VisibleChapterKnowledge(entry, content)

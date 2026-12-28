@@ -11,6 +11,10 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.mozhi.reader.core.library.LibraryRepository
+import com.mozhi.reader.core.library.BookContentMutation
+import com.mozhi.reader.core.database.entity.BookEntity
+import com.mozhi.reader.core.database.entity.ChapterEntity
+import com.mozhi.reader.core.retrieval.ReadingScope
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -28,7 +32,15 @@ interface BookMapEntryPoint {
 
 /** Durable collection boundary: only a fully stored chapter (and any complete interval)
  * advances the cursor. Old range/source identities never resume blindly at the previous index. */
+internal data class BookMapConsent(val book: BookEntity, val chapters: List<ChapterEntity>, val revision: String)
+
+internal class BookMapConsentChanged : IllegalStateException("正文已变化，请重新确认处理范围")
+
 internal object BookMapPass {
+    fun confirmedRevision(confirmed: String?, actual: String): String {
+        if (confirmed.isNullOrBlank() || actual != confirmed) throw BookMapConsentChanged()
+        return confirmed
+    }
     sealed interface Outcome { data object Done:Outcome; data object Yield:Outcome }
     fun cursor(record:String?,identity:String,total:Int):Int {
         val parts=record.orEmpty().split(':',limit=2)
@@ -64,10 +76,15 @@ class BookMapWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         val cursorKey = "book/$id"
         try {
             val book = library.getBook(id)?.takeIf { it.removedAt == 0L } ?: error("书籍已移除")
-            val revision = library.bookTextRevision(id)
-            val chapters = library.getChapters(id).filter { it.chapterIndex <= stop }.sortedBy { it.chapterIndex }
+            val confirmed = inputData.getString("revision")
+            val revision = BookMapPass.confirmedRevision(confirmed, library.bookTextRevision(id))
+            if (!all && !ReadingScope.uptoProgress(book).contains(ReadingScope.upto(stop,end))) throw BookMapConsentChanged()
+            val chapters = library.getChapters(id).filter { it.chapterIndex <= stop &&
+                (all || it.chapterIndex != stop || it.charCount == 0 || end > 0) }.sortedBy { it.chapterIndex }
             val total = chapters.size
-            val identity = ChapterKnowledgeCodec.hash("$id|$revision|$all|$stop|$end|" + ChapterKnowledgeCodec.PROMPT_VERSION)
+            // A freshly confirmed run rechecks saved rows from the beginning (including deleted
+            // or legacy entries); only automatic retries of the same WorkRequest reuse its cursor.
+            val identity = ChapterKnowledgeCodec.hash("$id|${this.id}|$revision|$all|$stop|$end|" + ChapterKnowledgeCodec.PROMPT_VERSION)
             n = BookMapPass.cursor(checkpoints.getString(cursorKey,null),identity,total)
             val result=BookMapPass.run(total,n,
                 progress={setProgress(workDataOf("n" to it,"total" to total))},step={i ->
@@ -86,17 +103,30 @@ class BookMapWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         catch (e: Exception) {
             // Never loop on a partially billed failed chapter. Reader can fix the connection/key
             // and explicitly resume. Do not store provider error bodies (can contain private text).
-            return Result.failure(workDataOf("n" to n, "reason" to "第 ${n + 1} 章未完成。请检查模型或网络，再继续。已完成章节已保留。"))
+            val changed = e is BookMapConsentChanged || try {
+                BookMapPass.confirmedRevision(inputData.getString("revision"),library.bookTextRevision(id)); false
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_:Exception) { true }
+            return Result.failure(workDataOf("n" to n, "reason" to if (changed)
+                "正文已变化或原书已移除，请重新确认范围。已完成且未变化的章节可复用。"
+                else "第 ${n + 1} 章未完成。请检查模型或网络，再继续。已完成章节已保留。"))
         }
     }
     companion object {
         fun name(id: Long) = "companion-book-map-$id"
-        fun start(context: Context, bookId: Long, all: Boolean, last: Int, end: Int) {
-            if (bookId <= 0 || last < 0) return
+        // Capture the exact source identity and range that will be displayed in the dialog.
+        internal suspend fun preview(context: Context, bookId: Long): BookMapConsent =
+            BookContentMutation.withBook(bookId) {
+                val library = EntryPointAccessors.fromApplication(context,BookMapEntryPoint::class.java).library()
+                val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: error("原书已移除")
+                BookMapConsent(book,library.getChapters(bookId),library.bookTextRevision(bookId))
+            }
+
+        fun start(context: Context, bookId: Long, all: Boolean, last: Int, end: Int, revision: String) {
+            if (bookId <= 0 || last < 0 || revision.isBlank()) return
             val request = OneTimeWorkRequestBuilder<BookMapWorker>()
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS)
-                .setInputData(workDataOf("book" to bookId, "whole" to all, "last" to last, "end" to end))
+                .setInputData(workDataOf("book" to bookId, "whole" to all, "last" to last, "end" to end, "revision" to revision))
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(name(bookId), ExistingWorkPolicy.KEEP, request)
         }

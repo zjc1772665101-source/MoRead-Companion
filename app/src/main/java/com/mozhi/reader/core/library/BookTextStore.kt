@@ -7,6 +7,11 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import javax.inject.Inject
@@ -28,6 +33,23 @@ class BookTextStore @Inject constructor(
     private val decoded = object : LinkedHashMap<CacheKey, String>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, String>): Boolean =
             size > DECODED_CACHE_SIZE
+    }
+
+    // A content digest is expensive: compressed archives may need to decompress the entire book.
+    // Keep only identities and digests; sanctioned rewrites also invalidate explicitly.
+    private data class ArchiveStamp(val size: Long, val modified: java.nio.file.attribute.FileTime, val key: Any?)
+    private data class Revision(val stamp: ArchiveStamp, val hash: String)
+    private val revisions = object : LinkedHashMap<Long, Revision>(32, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Revision>) = size > 64
+    }
+    private val revisionLocks = Array(64) { Mutex() }
+    private val revisionEpoch = LongArray(64)
+    private val scans = AtomicInteger()
+    internal fun revisionScanCount(): Int = scans.get()
+
+    private fun stamp(file: File): ArchiveStamp {
+        val attributes = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+        return ArchiveStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey())
     }
 
     fun textFile(bookId: Long): File = File(bookDirectory(bookId), TEXT_FILE_NAME)
@@ -83,21 +105,35 @@ class BookTextStore @Inject constructor(
     suspend fun contentRevision(bookId: Long): String = withContext(Dispatchers.IO) {
         val file = textFile(bookId)
         if (!file.isFile) throw BookTextException("SOURCE_MISSING", "规范正文文件缺失")
-        val size = file.length()
-        val modified = file.lastModified()
-        val digest = MessageDigest.getInstance("SHA-256")
-        val coroutineContext = currentCoroutineContext()
-        BookTextArchive.Reader(file).use { input ->
-            if (input.length > MAX_REVISION_BYTES) throw BookTextException("RESOURCE_LIMIT", "正文超过版本校验上限（128 MiB）")
-            input.forEachBlock { bytes ->
-                coroutineContext.ensureActive()
-                digest.update(bytes)
+        val stripe = (bookId and 63L).toInt()
+        revisionLocks[stripe].withLock {
+            val before = stamp(file)
+            val epoch = synchronized(revisions) {
+                // Atomic replacement changes file identity; normal in-app mutation also clears
+                // this cache even when a rewrite preserves file size and modification time.
+                revisions[bookId]?.takeIf { it.stamp == before }?.let { return@withLock it.hash }
+                revisionEpoch[stripe]
             }
-            if (file.length() != size || file.lastModified() != modified) {
-                throw BookTextException("CONTENT_CHANGED", "正文在读取过程中发生变化，请重新查询")
+            val digest = MessageDigest.getInstance("SHA-256")
+            val coroutineContext = currentCoroutineContext()
+            scans.incrementAndGet()
+            BookTextArchive.Reader(file).use { input ->
+                if (input.length > MAX_REVISION_BYTES) throw BookTextException("RESOURCE_LIMIT", "正文超过版本校验上限（128 MiB）")
+                input.forEachBlock { bytes ->
+                    coroutineContext.ensureActive()
+                    digest.update(bytes)
+                }
             }
+            val after = stamp(file)
+            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            synchronized(revisions) {
+                if (before != after || epoch != revisionEpoch[stripe]) {
+                    throw BookTextException("CONTENT_CHANGED", "正文在读取过程中发生变化，请重新查询")
+                }
+                revisions[bookId] = Revision(after, hash)
+            }
+            hash
         }
-        digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     suspend fun compact(bookId: Long): Long = compactWithResult(bookId).freedBytes
@@ -115,6 +151,10 @@ class BookTextStore @Inject constructor(
     /** A rewrite changes byte ranges and content, so every decoded slice for this book is stale. */
     fun invalidate(bookId: Long) {
         synchronized(decoded) { decoded.keys.removeAll { it.bookId == bookId } }
+        synchronized(revisions) {
+            revisions.remove(bookId)
+            revisionEpoch[(bookId and 63L).toInt()]++
+        }
     }
 
     fun bookDirectory(bookId: Long): File =

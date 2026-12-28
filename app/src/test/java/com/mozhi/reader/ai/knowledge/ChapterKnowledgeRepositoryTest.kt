@@ -235,6 +235,102 @@ class ChapterKnowledgeRepositoryTest {
         assertFalse(shelf.forChat(1,upto,"蓝绳",4000).contains("胡桃"))
     }
 
+
+    @Test fun emptyVolumeStartsAndSubFourCharacterEndMarkersHaveSourceNodesNotInventedFacts() = runBlocking {
+        val texts=listOf("", "完", "END", " \n")
+        val dao=database.chapterKnowledgeDao()
+        for ((i,body) in texts.withIndex()) {
+            val ch=chapter.copy(id=i+1L,chapterIndex=i,charCount=body.length)
+            coEvery { library.getChapter(1,i) } returns ch
+            coEvery { library.readChapterTextStrict(1,ch) } returns body
+            val before=client.requests
+            val plan=repository.previewForMap(1,i,true,3,Int.MAX_VALUE,revision)!!
+            assertEquals(0,plan.requestCount)
+            val row=repository.generate(plan)
+            assertEquals(body.length,row.sourceEnd)
+            assertEquals(ChapterKnowledgeCodec.hash(body),row.sourceHash)
+            val content=ChapterKnowledgeCodec.visible(row,com.mozhi.reader.core.retrieval.ReadingScope.WholeBook,revision)!!.content
+            assertTrue(content.localSourceOnly)
+            assertTrue(content.summary.isEmpty())
+            assertTrue(content.characters.isEmpty())
+            assertEquals(before,client.requests)
+            assertNull(repository.previewForMap(1,i,true,3,Int.MAX_VALUE,revision))
+            assertNotNull(dao.get(1,i))
+        }
+        assertEquals(0,client.requests)
+    }
+
+    @Test fun everyOneOf224RealChaptersIn256DirectorySlotsReachesValidatedIntervalComposition()=runBlocking {
+        val count=256
+        fun marker(i:Int)="CORD"+i.toString().padStart(3,'0')
+        val texts=(0 until count).map { i -> if (i%8==0) "" else marker(i)+"：独有的前情事实。" }
+        val dao=database.chapterKnowledgeDao()
+        book=book.copy(totalChapters=count,lastReadChapterIndex=count-1,lastReadCharOffset=texts.last().length,
+            maxReachedChapterIndex=count-1,maxReachedCharOffset=texts.last().length)
+        for ((i,body) in texts.withIndex()) {
+            val ch=chapter.copy(id=i+1L,chapterIndex=i,charCount=body.length)
+            coEvery { library.getChapter(1,i) } returns ch
+            coEvery { library.readChapterTextStrict(1,ch) } returns body
+            // Existing paragraphs are the real cache reuse case; blank headings had no old row.
+            if (body.isNotEmpty()) {
+                val content=ChapterKnowledge(listOf(KnowledgeFact("事实"+i,body,0,body.length)),outline=body)
+                dao.save(ChapterKnowledgeEntity(1,i,revision,body.length,ChapterKnowledgeCodec.hash(body),"m","m",
+                    ChapterKnowledgeCodec.PROMPT_VERSION,ChapterKnowledgeCodec.encode(content),3))
+            }
+        }
+        for (i in texts.indices) {
+            val plan=repository.previewForMap(1,i,true,count-1,Int.MAX_VALUE,revision)
+            if (i%8==0) {
+                assertNotNull("Missing blank volume node at "+i,plan)
+                repository.generate(plan!!)
+            } else assertNull("Previously verified real row should not incur a new model call",plan)
+            if ((i+1)%8!=0) continue
+            val widths = if ((i+1)%64==0) listOf(8,64) else listOf(8)
+            val before=client.requests
+            for (width in widths) {
+                val all=(i+1-width..i).filter { texts[it].isNotEmpty() }.map(::marker)
+                client.responses += """{"outline":"${all.joinToString("；")}"}"""
+            }
+            repository.finishBands(1,i,true,count-1,Int.MAX_VALUE,revision)
+            assertEquals(before+widths.size,client.requests)
+            widths.forEachIndexed { level,width ->
+                val prompt=client.received[before+level].last().content
+                for(j in i+1-width..i) {
+                    if (texts[j].isNotEmpty()) assertTrue("No chapter sampling: "+marker(j),prompt.contains(marker(j)))
+                }
+            }
+        }
+        assertEquals(36,client.requests)
+        val scope=com.mozhi.reader.core.retrieval.ReadingScope.WholeBook
+        val leaves=dao.getBefore(1,count).map { StoryMap.from(ChapterKnowledgeCodec.visible(it,scope,revision)!!) }
+        assertEquals(count,leaves.size)
+        assertEquals(32,leaves.count { it.facts.isEmpty() })
+        val compact=StoryMap.spine(leaves,count-1,2600)
+        assertTrue(compact.contains("合卷"))
+        assertFalse(compact.contains("节选"))
+        for(i in texts.indices.filter { texts[it].isNotEmpty() }) assertTrue("Missing real chapter "+i,compact.contains(marker(i)))
+        for(i in 63 until count step 64) {
+            val band=leaves[i].bands.single { it.last-it.first==63 }
+            assertTrue(StoryMap.validBand(band,leaves.associateBy { it.chapter }))
+        }
+        // Pause/resume after a fresh confirmation reuses both local rows and complete bands.
+        for(i in texts.indices) assertNull(repository.previewForMap(1,i,true,count-1,Int.MAX_VALUE,revision))
+        repository.finishBands(1,63,true,count-1,Int.MAX_VALUE,revision)
+        assertEquals(36,client.requests)
+    }
+
+    @Test fun oldConfirmedScopeFailsBeforeAnyNewModelCallAndFreshScopeReusesUnchangedRows()=runBlocking {
+        val accepted=revision
+        repository.generate(repository.previewForMap(1,0,true,0,Int.MAX_VALUE,accepted)!!)
+        assertEquals(1,client.requests)
+        revision="new-source-version"
+        assertTrue(runCatching { repository.previewForMap(1,0,true,0,Int.MAX_VALUE,accepted) }.exceptionOrNull() is BookMapConsentChanged)
+        assertEquals(1,client.requests)
+        assertNull(repository.previewForMap(1,0,true,0,Int.MAX_VALUE,revision))
+        assertEquals(1,client.requests)
+        assertEquals(revision,database.chapterKnowledgeDao().get(1,0)!!.sourceRevision)
+    }
+
     private inner class ScriptedClient : ChatApiClient {
         var requests = 0
         val received = mutableListOf<List<ChatMessage>>()

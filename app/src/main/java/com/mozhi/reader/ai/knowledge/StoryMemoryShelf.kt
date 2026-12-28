@@ -30,7 +30,7 @@ class StoryMemoryShelf @Inject constructor(private val library: LibraryRepositor
     private suspend fun verifySource(v: VisibleChapterKnowledge, scope: ReadingScope): Boolean {
         val s=v.entry
         val k=SourceKey(s.bookId,s.chapterIndex,s.sourceRevision,s.sourceEnd,s.sourceHash)
-        if (!scope.allowsChunk(s.chapterIndex,0,s.sourceEnd)) return false
+        if (!ChapterKnowledgeCodec.allowsSource(scope,s.chapterIndex,s.sourceEnd)) return false
         if (synchronized(verified) { verified[k] } == true) return true
         val chapter=library.getChapter(s.bookId,s.chapterIndex) ?: return false
         val text=library.readChapterTextStrict(s.bookId,chapter)
