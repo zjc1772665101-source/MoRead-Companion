@@ -56,7 +56,7 @@ class BackupSettingsViewModel @Inject constructor(
     private val backups = MutableStateFlow<List<RemoteBackup>>(emptyList())
     private val working = MutableStateFlow(false)
     private val backupWork = MutableStateFlow(BackupWorkUiState())
-    private val hasPassword = MutableStateFlow(settingsStore.hasPassword())
+    private val hasPassword = MutableStateFlow(false)
     private val eventChannel = Channel<BackupSettingsEvent>(Channel.BUFFERED)
     private val workManager = WorkManager.getInstance(context)
     private var handledWorkId: UUID? = null
@@ -74,6 +74,7 @@ class BackupSettingsViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BackupSettingsUiState())
 
     init {
+        viewModelScope.launch { hasPassword.value = settingsStore.hasPassword() }
         viewModelScope.launch {
             workManager.getWorkInfosForUniqueWorkFlow(WebDavBackupWorker.UNIQUE_MANUAL_WORK)
                 .collect { infos -> observeBackupWork(infos.firstOrNull()) }
@@ -81,7 +82,7 @@ class BackupSettingsViewModel @Inject constructor(
     }
 
     fun save(settings: BackupSettings, password: String) {
-        viewModelScope.launch {
+        runOperation(null) {
             settingsStore.save(settings, password.takeIf(String::isNotBlank))
             hasPassword.value = settingsStore.hasPassword()
             WebDavBackupScheduler.update(context, settings.autoBackup && settings.configured)
@@ -90,8 +91,10 @@ class BackupSettingsViewModel @Inject constructor(
     }
 
     fun clearPassword() {
-        settingsStore.clearPassword()
-        hasPassword.value = false
+        runOperation(null) {
+            settingsStore.clearPassword()
+            hasPassword.value = false
+        }
     }
 
     fun test(settings: BackupSettings, password: String) = runOperation("连接成功") {
@@ -101,14 +104,11 @@ class BackupSettingsViewModel @Inject constructor(
     }
 
     fun backupNow(settings: BackupSettings, password: String, mode: BackupMode) {
-        viewModelScope.launch {
+        runOperation(null) {
             settingsStore.save(settings, password.takeIf(String::isNotBlank))
             hasPassword.value = settingsStore.hasPassword()
             val saved = settingsStore.current()
-            if (!saved.configured) {
-                eventChannel.send(BackupSettingsEvent.Message("请先配置 WebDAV"))
-                return@launch
-            }
+            require(saved.configured && hasPassword.value) { "请为当前 WebDAV 地址和用户名保存密码" }
             backupWork.value = BackupWorkUiState(running = true, phase = "正在加入后台任务")
             WebDavBackupScheduler.enqueueNow(context, mode)
         }

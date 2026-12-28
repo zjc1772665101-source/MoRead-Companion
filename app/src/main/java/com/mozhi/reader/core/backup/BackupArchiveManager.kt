@@ -412,7 +412,12 @@ object BackupRestoreBootstrap {
     @Volatile var recoveryBlocked: Boolean = false
         private set
 
-    fun applyPending(context: Context): Boolean {
+    fun applyPending(context: Context, credentialGuardReady: Boolean = true): Boolean {
+        if (!credentialGuardReady) {
+            recoveryBlocked = true
+            android.util.Log.w("BackupRestore", "Restore paused: credential protection could not be saved")
+            return false
+        }
         recoveryBlocked = try {
             applyPendingOrThrow(context)
             false

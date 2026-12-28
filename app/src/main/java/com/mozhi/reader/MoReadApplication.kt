@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.res.Configuration
 import android.util.Log
 import com.mozhi.reader.core.backup.BackupRestoreBootstrap
+import com.mozhi.reader.core.backup.BackupArchiveManager
+import com.mozhi.reader.core.backup.BackupSettingsStore
 import com.mozhi.reader.core.datastore.ChineseConversionMode
 import com.mozhi.reader.core.datastore.ReaderSettingsRepository
 import com.mozhi.reader.core.di.ApplicationScope
@@ -33,8 +35,15 @@ class MoReadApplication : Application() {
 
     override fun onCreate() {
         // 待恢复包必须先于 Hilt component 创建；否则 Room/DataStore 可能已经持有旧文件句柄。
-        if (!BackupRestoreBootstrap.applyPending(this)) {
-            // UI can explain the interruption. Do not start indexing, imports or other book work.
+        val pending = BackupArchiveManager.preparedRestoreDirectory(this).isDirectory ||
+            BackupArchiveManager.pendingRestoreFile(this).isFile
+        // Never associate a pre-upgrade password with an endpoint just read from another library.
+        val credentialGuardReady = !pending || runCatching {
+            val guard = BackupSettingsStore.restoreGuard(this)
+            guard.isFile || guard.createNewFile()
+        }.getOrDefault(false)
+        if (!BackupRestoreBootstrap.applyPending(this, credentialGuardReady)) {
+            // Keep workers and the library closed until a complete recovery is possible.
             super.onCreate()
             return
         }

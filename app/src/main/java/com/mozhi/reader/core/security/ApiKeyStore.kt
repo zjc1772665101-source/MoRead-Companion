@@ -34,6 +34,11 @@ class ApiKeyStore @Inject constructor(
         preferences.edit { remove(alias) }
     }
 
+    /** Persist retirement of an unbound password before publishing another server's settings. */
+    fun removeDurably(alias: String) {
+        check(preferences.edit().remove(alias).commit()) { "未能清除已保存的凭据，请重试" }
+    }
+
     /** Atomically claim a legacy shared credential for the provider active before switching. */
     @Synchronized
     fun migrateAlias(oldAlias: String, newAlias: String): String? {

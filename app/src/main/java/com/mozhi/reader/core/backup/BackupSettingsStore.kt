@@ -1,5 +1,6 @@
 package com.mozhi.reader.core.backup
 
+import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
@@ -8,11 +9,15 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.mozhi.reader.core.security.ApiKeyStore
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class BackupSettings(
     val webDavUrl: String = "",
@@ -34,8 +39,12 @@ data class WebDavCredentials(
 @Singleton
 class BackupSettingsStore @Inject constructor(
     private val dataStore: DataStore<Preferences>,
-    private val apiKeyStore: ApiKeyStore
+    apiKeyStore: ApiKeyStore,
+    @ApplicationContext context: Context
 ) {
+    private val credentialLock = Mutex()
+    private val passwords = WebDavPasswords(apiKeyStore::get, apiKeyStore::put, apiKeyStore::removeDurably,
+        apiKeyStore::migrateAlias) { !restoreGuard(context).exists() }
     val settings: Flow<BackupSettings> = dataStore.data.map { preferences ->
         // 测试版曾短暂提供 Google Drive。若用户当时选中过它，先关闭自动备份，
         // 避免移除功能后意外改用旧 WebDAV 配置；下次保存 WebDAV 时会清理遗留字段。
@@ -51,7 +60,8 @@ class BackupSettingsStore @Inject constructor(
 
     suspend fun current(): BackupSettings = settings.first()
 
-    suspend fun save(settings: BackupSettings, password: String? = null) {
+    suspend fun save(settings: BackupSettings, password: String? = null) = credentialLock.withLock {
+        passwords.save(current(), settings, password)
         dataStore.edit { preferences ->
             preferences[URL] = settings.webDavUrl.trim()
             preferences[USERNAME] = settings.username.trim()
@@ -59,20 +69,19 @@ class BackupSettingsStore @Inject constructor(
             preferences[AUTO_BACKUP] = settings.autoBackup
             clearRetiredGoogleDrivePreferences(preferences)
         }
-        password?.takeIf(String::isNotBlank)?.let { apiKeyStore.put(PASSWORD_ALIAS, it) }
+        Unit
     }
 
-    fun hasPassword(): Boolean = !apiKeyStore.get(PASSWORD_ALIAS).isNullOrBlank()
+    suspend fun hasPassword(): Boolean = credentialLock.withLock { passwords.password(current()) != null }
 
-    fun clearPassword() = apiKeyStore.remove(PASSWORD_ALIAS)
+    suspend fun clearPassword() = credentialLock.withLock { passwords.clear(current()) }
 
-    suspend fun credentials(): WebDavCredentials {
+    suspend fun credentials(): WebDavCredentials = credentialLock.withLock {
         val current = current()
         require(current.webDavUrl.isNotBlank()) { "请填写 WebDAV 地址" }
         require(current.username.isNotBlank()) { "请填写 WebDAV 用户名" }
-        val password = apiKeyStore.get(PASSWORD_ALIAS)?.takeIf(String::isNotBlank)
-            ?: error("请保存 WebDAV 密码或应用专用密码")
-        return WebDavCredentials(
+        val password = passwords.password(current) ?: error("请为当前 WebDAV 地址和用户名保存密码")
+        WebDavCredentials(
             current.webDavUrl,
             current.username,
             password,
@@ -99,7 +108,8 @@ class BackupSettingsStore @Inject constructor(
     }
 
     companion object {
-        const val PASSWORD_ALIAS = "webdav-password"
+        // Not exported: restored settings cannot establish the origin of a device's old secret.
+        internal fun restoreGuard(context: Context) = File(context.noBackupFilesDir, "webdav-legacy-restore")
         private const val RETIRED_GOOGLE_DRIVE_PROVIDER = "GOOGLE_DRIVE"
         private val URL = stringPreferencesKey("backup_webdav_url")
         private val USERNAME = stringPreferencesKey("backup_webdav_username")
