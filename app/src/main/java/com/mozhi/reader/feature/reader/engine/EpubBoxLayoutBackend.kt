@@ -1622,37 +1622,6 @@ internal class EpubBoxLayoutBackend(
                 trailingInset + trailingMargin
     }
 
-    private data class LayoutText(
-        val text: String,
-        val sourceBoundary: IntArray,
-        val markersByIndex: Map<Int, InlineMarkerReservation>
-    )
-
-    private fun buildLayoutText(
-        text: String,
-        bodyOffset: Int,
-        markers: List<InlineMarkerReservation>
-    ): LayoutText {
-        val byLocalOffset = markers
-            .filter { it.charOffset in (bodyOffset + 1)..(bodyOffset + text.length) }
-            .distinctBy { it.charOffset to it.kind }
-            .groupBy { it.charOffset - bodyOffset }
-        if (byLocalOffset.isEmpty()) return LayoutText(text, IntArray(text.length + 1) { it }, emptyMap())
-        val builder = StringBuilder(text.length + byLocalOffset.size)
-        val boundaries = ArrayList<Int>(text.length + byLocalOffset.size + 1).apply { add(0) }
-        val markerMap = mutableMapOf<Int, InlineMarkerReservation>()
-        text.forEachIndexed { index, char ->
-            builder.append(char)
-            boundaries += index + 1
-            byLocalOffset[index + 1].orEmpty().sortedBy { it.kind.ordinal }.forEach { marker ->
-                markerMap[builder.length] = marker
-                builder.append(MARKER_PLACEHOLDER)
-                boundaries += index + 1
-            }
-        }
-        return LayoutText(builder.toString(), boundaries.toIntArray(), markerMap)
-    }
-
     private inner class LayoutState {
         val pages = ArrayList<TextPage>()
         val pendingLines = ArrayList<TextLine>()
@@ -1764,7 +1733,6 @@ internal class EpubBoxLayoutBackend(
 
     private companion object {
         const val HEIGHT_EPSILON = 0.5f
-        const val MARKER_PLACEHOLDER = '\u3000'
         const val EpubTextExtractorPlaceholder = "［图片］"
         const val DEFAULT_HEADING_EM = 1.5f
         const val MIN_BLOCK_START_LINES = 2f

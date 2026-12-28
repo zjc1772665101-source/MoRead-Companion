@@ -72,6 +72,30 @@ class EpubBoxLayoutBackendTest {
     }
 
     @Test
+    fun `illustration markers preserve text offsets across legacy EPUB blocks`() {
+        val body = "甲乙\n丙丁戊己"
+        val kind = InlineMarkerKind.ILLUSTRATION
+        val chapter = typeset(
+            body = body,
+            blocks = listOf(block(0, 0, 2), block(1, 3, body.length)),
+            inlineMarkers = listOf(
+                InlineMarkerReservation(2, kind),
+                InlineMarkerReservation(4, kind),
+                InlineMarkerReservation(4, kind),
+                InlineMarkerReservation(7, kind)
+            )
+        )
+        val lines = chapter.pages.flatMap(TextPage::lines)
+        val markers = lines.flatMap(TextLine::columns).filter { it.inlineMarkerKind == kind }
+
+        assertEquals(listOf("甲乙", "丙丁戊己"), lines.map(TextLine::text))
+        assertEquals(listOf(0, 3), lines.map(TextLine::chapterPosition))
+        assertEquals(listOf(2, 4), lines.map(TextLine::charLength))
+        assertEquals(listOf(2, 4, 7), markers.map { it.inlineMarkerOffset })
+        assertTrue(markers.all { it.sourceLength == 0 && it.charData.isEmpty() })
+    }
+
+    @Test
     fun `closing punctuation never starts a line`() {
         val body = "天地玄，黄宇"
         val lines = typeset(
@@ -449,7 +473,8 @@ class EpubBoxLayoutBackendTest {
         fontFaces: List<EpubResolvedFontFace> = emptyList(),
         bodyStyle: EpubComputedStyle = EpubComputedStyle(),
         resourcePaths: Map<String, String> = emptyMap(),
-        inlineImages: List<InlineImageSource> = emptyList()
+        inlineImages: List<InlineImageSource> = emptyList(),
+        inlineMarkers: List<InlineMarkerReservation> = emptyList()
     ): TextChapter {
         val document = EpubLayoutChapter(
             chapterIndex = 0,
@@ -463,6 +488,7 @@ class EpubBoxLayoutBackendTest {
             title = "",
             body = body,
             inlineImages = inlineImages,
+            inlineMarkers = inlineMarkers,
             epubLayout = EpubLayoutChapterBundle(document, resourcePaths, emptyMap(), fontFaces)
         )
     }

@@ -525,66 +525,31 @@ class ChapterTypesetter(
         val marker: InlineMarkerReservation?
     )
 
-    private data class LayoutText(
-        val text: String,
-        val sourceBoundary: IntArray,
-        val markersByIndex: Map<Int, InlineMarkerReservation>
-    ) {
-        fun clusters(
-            widths: FloatArray,
-            from: Int,
-            until: Int,
-            bodyOffset: Int,
-            synthetic: Boolean
-        ): ArrayList<LayoutCluster> {
-            val result = ArrayList<LayoutCluster>()
-            var index = from
-            while (index < until) {
-                var end = index + 1
-                while (end < until && widths[end] == 0f && text[end].code !in ZERO_WIDTH_CODES_LOCAL) end++
-                val marker = markersByIndex[index]
-                val sourceStart = sourceBoundary[index]
-                val sourceEnd = sourceBoundary[end]
-                result += LayoutCluster(
-                    text = if (marker == null) text.substring(index, end) else "",
-                    width = widths[index],
-                    sourceOffset = if (synthetic || marker != null) -1 else bodyOffset + sourceStart,
-                    sourceLength = sourceEnd - sourceStart,
-                    marker = marker
-                )
-                index = end
-            }
-            return result
-        }
-
-        companion object {
-            fun identity(text: String) = LayoutText(text, IntArray(text.length + 1) { it }, emptyMap())
-        }
-    }
-
-    private fun buildLayoutText(
-        text: String,
+    private fun LayoutText.clusters(
+        widths: FloatArray,
+        from: Int,
+        until: Int,
         bodyOffset: Int,
-        markers: List<InlineMarkerReservation>
-    ): LayoutText {
-        val byLocalOffset = markers
-            .filter { it.charOffset in (bodyOffset + 1)..(bodyOffset + text.length) }
-            .distinctBy { it.charOffset to it.kind }
-            .groupBy { it.charOffset - bodyOffset }
-        if (byLocalOffset.isEmpty()) return LayoutText.identity(text)
-        val builder = StringBuilder(text.length + byLocalOffset.size)
-        val boundaries = ArrayList<Int>(text.length + byLocalOffset.size + 1).apply { add(0) }
-        val markerMap = mutableMapOf<Int, InlineMarkerReservation>()
-        text.forEachIndexed { index, char ->
-            builder.append(char)
-            boundaries += index + 1
-            byLocalOffset[index + 1].orEmpty().sortedBy { it.kind.ordinal }.forEach { marker ->
-                markerMap[builder.length] = marker
-                builder.append(MARKER_PLACEHOLDER)
-                boundaries += index + 1
-            }
+        synthetic: Boolean
+    ): ArrayList<LayoutCluster> {
+        val result = ArrayList<LayoutCluster>()
+        var index = from
+        while (index < until) {
+            var end = index + 1
+            while (end < until && widths[end] == 0f && text[end].code !in ZERO_WIDTH_CODES_LOCAL) end++
+            val marker = markersByIndex[index]
+            val sourceStart = sourceBoundary[index]
+            val sourceEnd = sourceBoundary[end]
+            result += LayoutCluster(
+                text = if (marker == null) text.substring(index, end) else "",
+                width = widths[index],
+                sourceOffset = if (synthetic || marker != null) -1 else bodyOffset + sourceStart,
+                sourceLength = sourceEnd - sourceStart,
+                marker = marker
+            )
+            index = end
         }
-        return LayoutText(builder.toString(), boundaries.toIntArray(), markerMap)
+        return result
     }
 
     private inner class LayoutState {
@@ -667,7 +632,6 @@ class ChapterTypesetter(
         const val HEIGHT_EPSILON = 0.5f
         const val INLINE_IMAGE_CHAR = '\uFFFC'
         const val IMAGE_PLACEHOLDER = "［图片］"
-        const val MARKER_PLACEHOLDER = '\u3000'
         val ZERO_WIDTH_CODES_LOCAL = intArrayOf(8203, 8204, 8205, 8288)
         const val MAX_IMAGE_HEIGHT_FRACTION = 0.72f
         const val MIN_IMAGE_ASPECT = 0.2f
