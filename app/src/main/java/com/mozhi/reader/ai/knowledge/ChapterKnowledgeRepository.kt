@@ -9,6 +9,7 @@ import com.mozhi.reader.core.database.entity.ChapterKnowledgeEntity
 import com.mozhi.reader.core.database.entity.ModelRole
 import com.mozhi.reader.core.library.BookContentMutation
 import com.mozhi.reader.core.library.LibraryRepository
+import com.mozhi.reader.core.retrieval.LiveReadingCursor
 import com.mozhi.reader.core.retrieval.ReadingScope
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -21,7 +22,8 @@ import kotlinx.coroutines.flow.mapLatest
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.withContext
 
-data class KnowledgeSnapshot(val book: BookEntity? = null, val chapters: List<VisibleChapterKnowledge> = emptyList(), val staleChapters: Int = 0)
+data class KnowledgeSnapshot(val book: BookEntity? = null, val chapters: List<VisibleChapterKnowledge> = emptyList(),
+    val staleChapters: Int = 0, val readingScope: ReadingScope? = null)
 
 data class BookStoryCoverage(
     val total: Int = 0,
@@ -35,7 +37,8 @@ data class KnowledgeSource(
     val bookId: Long, val bookTitle: String, val chapterIndex: Int, val chapterTitle: String,
     val text: String, val chapterLength: Int, val revision: String,
     internal val wholeBookConsent: Boolean = false,
-    internal val mapPreparation: Boolean = false
+    internal val mapPreparation: Boolean = false,
+    internal val manualOutlineAtPreview: String? = null
 ) {
     val partial: Boolean get() = text.length < chapterLength
 }
@@ -63,6 +66,7 @@ class ChapterKnowledgeRepository @Inject constructor(
     private val database: MoReadDatabase,
     private val clients: AiClientFactory,
     private val agent: ChapterKnowledgeAgent,
+    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
     private val verifiedSources: StoryMemoryShelf = StoryMemoryShelf(library,database)
 ) {
     private val dao get() = database.chapterKnowledgeDao()
@@ -106,9 +110,11 @@ class ChapterKnowledgeRepository @Inject constructor(
             for (row in rows) {
                 currentCoroutineContext().ensureActive()
                 val chapter = byIndex[row.chapterIndex] ?: continue
-                if (row.sourceEnd != chapter.charCount) continue
                 val visible = ChapterKnowledgeCodec.visible(row, ReadingScope.WholeBook, row.sourceRevision) ?: continue
-                if (verifiedSources.isVerified(visible, ReadingScope.WholeBook)) add(row.chapterIndex)
+                if (!visible.content.userEdited && row.sourceEnd != chapter.charCount) continue
+                val raw = library.readChapterTextStrict(bookId, chapter)
+                if (row.sourceEnd <= raw.length && ChapterKnowledgeCodec.hash(raw.take(row.sourceEnd)) == row.sourceHash)
+                    add(row.chapterIndex)
             }
         }
     }
@@ -125,11 +131,55 @@ class ChapterKnowledgeRepository @Inject constructor(
             }
         } }
 
+    suspend fun visibleRecap(bookId: Long): KnowledgeSnapshot = withContext(Dispatchers.IO) {
+        BookContentMutation.withBook(bookId) {
+            val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: return@withBook KnowledgeSnapshot()
+            val scope = LiveReadingCursor.scope(book)
+            val revision = library.bookTextRevision(bookId)
+            val rows = dao.range(bookId, 0, scope.maxChapterIndex)
+                .mapNotNull { ChapterKnowledgeCodec.visible(it, scope, revision) }
+                .filter { verifiedSources.isVerified(it, scope) }
+            val latest = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: return@withBook KnowledgeSnapshot()
+            val bound = scope.intersect(LiveReadingCursor.scope(latest))
+            KnowledgeSnapshot(latest, rows.filter { ChapterKnowledgeCodec.allowsSource(bound, it.entry.chapterIndex, it.entry.sourceEnd) },
+                readingScope = bound)
+        }
+    }
+
+    suspend fun saveManualOutline(bookId: Long, chapterIndex: Int, outline: String): ChapterKnowledgeEntity = withContext(Dispatchers.IO) {
+        BookContentMutation.withBook(bookId) {
+            val key = bookId to chapterIndex
+            check(generating.add(key))
+            try {
+                val clean = outline.trim()
+                require(clean.length in 1..4000)
+                val book = requireNotNull(library.getBook(bookId)?.takeIf { it.removedAt == 0L })
+                val scope = LiveReadingCursor.scope(book)
+                require(scope.allowsChapter(chapterIndex))
+                val chapter = requireNotNull(library.getChapter(bookId, chapterIndex))
+                val body = scope.readableText(chapterIndex, library.readChapterTextStrict(bookId, chapter))
+                require(body.isNotBlank())
+                val revision = library.bookTextRevision(bookId)
+                val hash = ChapterKnowledgeCodec.hash(body)
+                val existing = dao.get(bookId, chapterIndex)?.takeIf { it.sourceEnd == body.length && it.sourceHash == hash }
+                    ?.let { ChapterKnowledgeCodec.visible(it, scope, it.sourceRevision) }
+                val content = (existing?.content ?: ChapterKnowledge(emptyList())).copy(
+                    outline = clean, localSourceOnly = false, userEdited = true)
+                val entry = ChapterKnowledgeEntity(bookId, chapterIndex, revision, body.length, hash,
+                    existing?.entry?.modelKey ?: "user-edited", existing?.entry?.modelLabel ?: context.getString(com.mozhi.reader.R.string.manual_label),
+                    ChapterKnowledgeCodec.PROMPT_VERSION, ChapterKnowledgeCodec.encode(content), System.currentTimeMillis())
+                require(ChapterKnowledgeCodec.allowsSource(LiveReadingCursor.scope(book), chapterIndex, body.length))
+                dao.save(entry)
+                entry
+            } finally { generating.remove(key) }
+        }
+    }
+
     /** Local preview only. Selecting a tab or a chapter never makes a paid model request. */
     suspend fun preview(bookId: Long, chapterIndex: Int): KnowledgeGenerationPlan = withContext(Dispatchers.IO) {
         val source = BookContentMutation.withBook(bookId) {
             val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: error("书籍正文已移除")
-            val scope = ReadingScope.uptoProgress(book)
+            val scope = LiveReadingCursor.scope(book)
             require(scope.allowsChapter(chapterIndex)) { "这一章还没有读到" }
             val chapter = library.getChapter(bookId, chapterIndex) ?: error("章节不存在")
             val body = scope.readableText(chapterIndex, library.readChapterTextStrict(bookId, chapter))
@@ -142,7 +192,8 @@ class ChapterKnowledgeRepository @Inject constructor(
                 verifiedSources.isVerified(existing, ReadingScope.WholeBook)) {
                 error("完整章节已提前整理，读到相应位置后会自动解锁。无需重复生成。")
             }
-            KnowledgeSource(bookId, book.title, chapterIndex, chapter.title, body, chapter.charCount, revision)
+            KnowledgeSource(bookId, book.title, chapterIndex, chapter.title, body, chapter.charCount, revision,
+                manualOutlineAtPreview = existing?.content?.takeIf { it.userEdited }?.outline)
         }
         KnowledgeGenerationPlan(source, clients.forRole(ModelRole.CHEAP))
     }
@@ -163,9 +214,10 @@ class ChapterKnowledgeRepository @Inject constructor(
             // Only a fully covered empty chapter is a valid source node, never an unread prefix.
             if (body.isEmpty() && raw.isNotEmpty()) return@withBook null
             val saved = dao.get(bookId, index)
-            if (saved != null && saved.sourceEnd in body.length..raw.length &&
-                ChapterKnowledgeCodec.hash(raw.take(saved.sourceEnd)) == saved.sourceHash &&
-                ChapterKnowledgeCodec.visible(saved, ReadingScope.WholeBook, saved.sourceRevision) != null) {
+            val cached = saved?.let { ChapterKnowledgeCodec.visible(it, ReadingScope.WholeBook, it.sourceRevision) }
+            if (saved != null && cached != null && saved.sourceEnd <= raw.length &&
+                (saved.sourceEnd >= body.length || cached.content.userEdited) &&
+                ChapterKnowledgeCodec.hash(raw.take(saved.sourceEnd)) == saved.sourceHash) {
                 if (saved.sourceRevision != expectedRevision) dao.save(saved.copy(sourceRevision = expectedRevision))
                 return@withBook null
             }
@@ -234,7 +286,9 @@ class ChapterKnowledgeRepository @Inject constructor(
 
     suspend fun generate(plan: KnowledgeGenerationPlan, onProgress: (Int, Int) -> Unit = { _, _ -> }): ChapterKnowledgeEntity {
         val key = plan.source.bookId to plan.source.chapterIndex
-        check(generating.add(key)) { "这一章正在生成" }
+        BookContentMutation.withBook(plan.source.bookId) {
+            check(generating.add(key)) { "这一章正在生成" }
+        }
         try {
             val source = plan.source
             validate(source)
@@ -243,7 +297,10 @@ class ChapterKnowledgeRepository @Inject constructor(
                 BookContentMutation.withBook(source.bookId) {
                     val saved = dao.get(source.bookId,source.chapterIndex)
                     val v = saved?.let { ChapterKnowledgeCodec.visible(it, ReadingScope.WholeBook, source.revision) }
-                    if (v != null && (source.mapPreparation && v.entry.sourceEnd >= source.text.length ||
+                    if (!source.mapPreparation && v?.content?.userEdited == true) {
+                        check(v.content.outline == source.manualOutlineAtPreview) { context.getString(com.mozhi.reader.R.string.recap_changed) }
+                    }
+                    if (v != null && (source.mapPreparation && (v.content.userEdited || v.entry.sourceEnd >= source.text.length) ||
                             v.entry.sourceEnd > source.text.length) && verifiedSources.isVerified(v,ReadingScope.WholeBook))
                         v.entry else null
                 }
@@ -321,7 +378,8 @@ class ChapterKnowledgeRepository @Inject constructor(
 
     private suspend fun validateLocked(source: KnowledgeSource) {
         val book = library.getBook(source.bookId)?.takeIf { it.removedAt == 0L } ?: error("原书已移除，本次整理已取消")
-        require(source.wholeBookConsent || ChapterKnowledgeCodec.allowsSource(ReadingScope.uptoProgress(book),source.chapterIndex,source.text.length)) { "已读范围已重置，本次整理已取消" }
+        val scope = if (source.mapPreparation) ReadingScope.uptoProgress(book) else LiveReadingCursor.scope(book)
+        require(source.wholeBookConsent || ChapterKnowledgeCodec.allowsSource(scope,source.chapterIndex,source.text.length)) { "已读范围已重置，本次整理已取消" }
         require(library.bookTextRevision(source.bookId) == source.revision) { "正文已变化，请重新整理" }
     }
 

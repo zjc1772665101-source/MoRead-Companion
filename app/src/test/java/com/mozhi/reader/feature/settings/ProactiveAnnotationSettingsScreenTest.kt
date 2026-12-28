@@ -131,8 +131,9 @@ class ProactiveAnnotationSettingsScreenTest {
             assertFalse(state.autonomy.annotationEnabledFor(8))
             assertFalse(state.autonomy.annotationLimitsByBook.getValue(7).enabled)
         }
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText("恢复默认开关"))
-        compose.onNodeWithText("恢复默认开关").performClick()
+        compose.onNodeWithText("恢复默认开关").assertDoesNotExist()
+        compose.onNodeWithText("在本书中随读段评").performClick()
+        compose.runOnIdle { assertEquals(null, state.autonomy.annotationLimitsByBook[7]?.activation) }
         compose.runOnIdle { assertFalse(state.autonomy.annotationEnabledFor(7)) }
     }
 

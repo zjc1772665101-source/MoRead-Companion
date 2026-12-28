@@ -48,7 +48,8 @@ internal fun BookMapControls(
     palette: ReaderPalette? = null,
     coverage: BookStoryCoverage? = null,
     modelConfigured: Boolean = true,
-    modelName: String? = null
+    modelName: String? = null,
+    loadRecap: (suspend () -> com.mozhi.reader.ai.knowledge.KnowledgeSnapshot)? = null
 ) {
     if (book == null || chapters.isEmpty()) return
     val context = LocalContext.current.applicationContext
@@ -97,6 +98,17 @@ internal fun BookMapControls(
         prepare = { BookMapWorker.preview(context, book.id) },
         start = { whole, last, end, revision -> BookMapWorker.start(context, book.id, whole, last, end, revision) }
     )
+    if (loadRecap != null) {
+        val horizontalPadding = if (palette == null) 16.dp else 20.dp
+        RecapExportButton(
+            book = book,
+            chapters = chapters,
+            label = R.string.recap_view,
+            load = loadRecap,
+            color = palette?.accent ?: MaterialTheme.colorScheme.primary,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = horizontalPadding, vertical = 4.dp)
+        )
+    }
 }
 
 internal data class BookMapEstimate(

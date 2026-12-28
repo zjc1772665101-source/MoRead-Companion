@@ -76,7 +76,8 @@ internal fun BookCompanionStatus(
                 chapters = chapters,
                 coverage = coverage,
                 modelConfigured = mapModel != null,
-                modelName = mapModel
+                modelName = mapModel,
+                loadRecap = vm::visibleRecap
             )
         }
         MoReadRowDivider(inset = 16.dp)
@@ -130,6 +131,7 @@ internal fun BookCompanionSearch(vm: BookCompanionViewModel) {
     val state = progress ?: return
     if (book?.removedAt != 0L) return
     val enabled = state.stage != EmbeddingIndexStage.DISABLED
+    val hasEmbeddingModel = !state.modelName.isNullOrBlank()
     val problem = state.stage == EmbeddingIndexStage.BLOCKED || state.stage == EmbeddingIndexStage.FAILED
 
     MoReadSection(
@@ -141,12 +143,14 @@ internal fun BookCompanionSearch(vm: BookCompanionViewModel) {
             title = stringResource(R.string.book_companion_semantic_title),
             subtitle = stringResource(
                 if (enabled) R.string.book_companion_semantic_on_desc
-                else R.string.book_companion_semantic_off_desc
+                else if (hasEmbeddingModel) R.string.book_companion_semantic_off_desc
+                else R.string.vector_no_model
             ),
+            subtitleMaxLines = Int.MAX_VALUE,
             checked = enabled,
-            enabled = !working,
+            enabled = !working && (enabled || hasEmbeddingModel),
             onCheckedChange = { next ->
-                if (!working) {
+                if (!working && (!next || hasEmbeddingModel)) {
                     if (next) confirmation = "enable" else vm.setEmbedding(false)
                 }
             }

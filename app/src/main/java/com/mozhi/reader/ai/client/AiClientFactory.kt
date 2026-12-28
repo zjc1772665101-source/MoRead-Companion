@@ -51,7 +51,8 @@ class AiClientFactory @Inject constructor(
     private val imageApiSettingsStore: ImageApiSettingsStore,
     private val apiKeyStore: ApiKeyStore,
     private val httpClient: OkHttpClient,
-    private val globalPromptPresetStore: GlobalPromptPresetStore
+    private val globalPromptPresetStore: GlobalPromptPresetStore,
+    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context
 ) {
     /** Resolves the model assigned to [role] or throws a guided [AiClientException]. */
     suspend fun forRole(role: ModelRole): ResolvedChatClient {
@@ -320,9 +321,9 @@ class AiClientFactory @Inject constructor(
     private fun ModelRole.label(): String = when (this) {
         ModelRole.CHAT -> "对话模型"
         ModelRole.TRANSLATION -> "阅读翻译模型（或主对话模型）"
-        ModelRole.CHEAP -> "廉价批量模型"
+        ModelRole.CHEAP -> context.getString(com.mozhi.reader.R.string.batch_label)
         ModelRole.SUGGESTION -> "建议回复模型"
-        ModelRole.PROACTIVE_ANNOTATION -> "主动段评模型（或批量任务 cheap 模型）"
+        ModelRole.PROACTIVE_ANNOTATION -> context.getString(com.mozhi.reader.R.string.annotation_role_label)
         ModelRole.EMBEDDING -> "Embedding 模型"
         ModelRole.RERANK -> "重排模型"
         ModelRole.TTS -> "TTS 模型"

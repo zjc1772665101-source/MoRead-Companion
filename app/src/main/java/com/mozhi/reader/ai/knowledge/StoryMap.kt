@@ -5,7 +5,8 @@ import com.mozhi.reader.core.retrieval.RetrievalCandidate
 
 /** Prompt views, not another vector index. Inputs MUST be source-validated before construction. */
 internal data class StoryLeaf(val chapter: Int, val outline: String, val terms: List<String> = emptyList(),
-    val facts: List<KnowledgeFact> = emptyList(), val signature: String = "", val bands: List<StoryBand> = emptyList()) {
+    val facts: List<KnowledgeFact> = emptyList(), val signature: String = "", val bands: List<StoryBand> = emptyList(),
+    val userEdited: Boolean = false) {
     val keyText: String get() = (terms + facts.map { it.text } + outline).joinToString(" ")
 }
 internal object StoryMap {
@@ -108,7 +109,7 @@ internal object StoryMap {
         fun digest(r: StoryLeaf, n: Int): String {
             val facts = r.facts.map { it.text }.filter { it.isNotBlank() }
             val ordered = (listOfNotNull(facts.firstOrNull(), facts.lastOrNull()) + r.terms.take(3)).distinct()
-            val compact = if (ordered.isEmpty()) r.outline else ordered.joinToString("；")
+            val compact = if (r.userEdited || ordered.isEmpty()) r.outline else ordered.joinToString("；")
             if (compact.length <= n) return compact
             if (n < 28) return clip(compact, n)
             val left = clip(compact, n * 2 / 3)
@@ -138,6 +139,6 @@ internal object StoryMap {
     fun from(visible: VisibleChapterKnowledge): StoryLeaf = with(visible.content) {
         StoryLeaf(visible.entry.chapterIndex, readableOutline, (indexTerms + characters.map { it.name }).distinct(),
             (summary + characters.flatMap { it.facts + it.relationships.map { r -> r.fact } }).distinctBy { it.start to it.end },
-            ChapterKnowledgeCodec.hash(visible.entry.sourceHash + "|" + readableOutline + "|" + summary.joinToString { it.text }), bands)
+            ChapterKnowledgeCodec.hash(visible.entry.sourceHash + "|" + readableOutline + "|" + summary.joinToString { it.text }), bands, userEdited)
     }
 }

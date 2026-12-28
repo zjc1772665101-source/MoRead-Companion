@@ -38,7 +38,7 @@ class ReaderKnowledgeVisualTest {
     @get:Rule val compose = createComposeRule()
     private lateinit var root: View
     private val book = BookEntity(id = 1, title = "雨夜里的灯塔", author = "示例作者", coverPath = null, epubPath = "", sourceType = BookSourceType.EPUB,
-        importedAt = 1, totalChapters = 40, maxReachedChapterIndex = 39, maxReachedCharOffset = 80)
+        importedAt = 1, totalChapters = 40, lastReadChapterIndex = 39, lastReadCharOffset = 80, maxReachedChapterIndex = 39, maxReachedCharOffset = 80)
     private val chapters = (0 until 40).map { index ->
         val title = listOf("第一章 灯亮之前", "第二章 雨中来客", "第三章 一封迟到的信", "第四章 海风又起").getOrNull(index) ?: "第 ${index + 1} 章 海岸旅途"
         ChapterEntity(id = index + 1L, bookId = 1, chapterIndex = index, title = title, href = "", charCount = 240)
@@ -129,7 +129,9 @@ class ReaderKnowledgeVisualTest {
     @Test fun savedOutlineUsesConnectedProseAndEvidenceOpensOnlyOnDemand() {
         var generated = 0
         var located = 0
-        show(actions = ReaderKnowledgeActions(preview = { generated++ }, locate = { _, _ -> located++ }))
+        val edited = VisibleChapterKnowledge(row, content.copy(userEdited = true))
+        show(input = { state.copy(snapshot = KnowledgeSnapshot(book, listOf(edited))) },
+            actions = ReaderKnowledgeActions(preview = { generated++ }, locate = { _, _ -> located++ }))
         compose.onNodeWithText(content.outline).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(fact.text).assertDoesNotExist()
         capture("chapter-outline.png")
@@ -143,7 +145,10 @@ class ReaderKnowledgeVisualTest {
         compose.onNode(hasText(chapters[1].title) and hasContentDescription("展开章节大纲")).performClick()
         compose.onNodeWithText(content.outline).assertExists()
         assertEquals(0, generated)
+        compose.onNodeWithText("已手改").assertExists()
         compose.onNodeWithText("重新生成").performScrollTo().performClick()
+        assertEquals(0, generated)
+        compose.onNodeWithText("确认").performClick()
         assertEquals(1, generated)
     }
 
@@ -263,11 +268,18 @@ class ReaderKnowledgeVisualTest {
 
     @Test @Config(qualifiers = "zh-rCN-w320dp-h640dp-mdpi") fun emptyStateHasClearManualEntryOnSmallScreens() {
         var generated = 0
-        show(input = { state.copy(snapshot = KnowledgeSnapshot(book)) }, actions = ReaderKnowledgeActions(preview = { generated++ }))
+        val snapshot = KnowledgeSnapshot(book, readingScope = com.mozhi.reader.core.retrieval.LiveReadingCursor.scope(book))
+        show(input = { state.copy(snapshot = snapshot) },
+            actions = ReaderKnowledgeActions(preview = { generated++ }, loadRecap = { snapshot }))
         compose.onNodeWithText("生成当前章").assertIsDisplayed().performClick()
         assertEquals(1, generated)
         compose.onNode(hasText(chapters[0].title) and hasContentDescription("展开章节大纲")).assertIsDisplayed()
         capture("chapter-outline-small.png")
+        compose.onNodeWithText("Markdown 预览 / 导出").performClick()
+        compose.onNodeWithText("当前阅读位置还没有可用前情。", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("复制 Markdown").assertIsDisplayed()
+        compose.onNodeWithText("保存为文件").assertIsDisplayed()
+        compose.onNodeWithText("分享").assertIsDisplayed()
     }
 
     @Test fun anotherChapterCanBeGeneratedWhileTheCurrentChapterIsRunning() {

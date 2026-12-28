@@ -86,7 +86,7 @@ class AiSettingsVisualTest {
             { role, id -> selection = role to id }) }
         compose.onNodeWithText("已分配模型不可用").assertIsDisplayed()
         compose.onNodeWithText("主动段评").performClick()
-        compose.onNodeWithText("跟随批量任务（cheap）").performClick()
+        compose.onNodeWithText("跟随轻量 / 批量模型").performClick()
         assertEquals(ModelRole.PROACTIVE_ANNOTATION to null, selection)
     }
 

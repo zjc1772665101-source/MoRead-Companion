@@ -88,11 +88,12 @@ class ReadingScope private constructor(
 /** The persisted bookmark may be the beginning of a page. While the reader is visible,
  * only the last genuinely rendered source position (never an estimated page size) is used. */
 internal object LiveReadingCursor {
-    @Volatile private var active: Pair<Long,ReadingScope>? = null
-    fun at(bookId:Long,chapter:Int,end:Int) { if(chapter>=0) active=bookId to ReadingScope.upto(chapter,end.coerceAtLeast(0)) }
-    fun snapshot(bookId: Long): ReadingScope? = active?.takeIf { it.first == bookId }?.second
-    fun leave(bookId:Long) { if(active?.first==bookId) active=null }
-    fun scope(book:BookEntity) = (active?.takeIf { it.first==book.id }?.second ?:
+    private val active = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, ReadingScope>?>(null)
+    val changes: kotlinx.coroutines.flow.StateFlow<Pair<Long, ReadingScope>?> get() = active
+    fun at(bookId:Long,chapter:Int,end:Int) { if(chapter>=0) active.value=bookId to ReadingScope.upto(chapter,end.coerceAtLeast(0)) }
+    fun snapshot(bookId: Long): ReadingScope? = active.value?.takeIf { it.first == bookId }?.second
+    fun leave(bookId:Long) { val before = active.value; if(before?.first==bookId) active.compareAndSet(before,null) }
+    fun scope(book:BookEntity) = (snapshot(book.id) ?:
         ReadingScope.upto(book.lastReadChapterIndex,book.lastReadCharOffset)).intersect(ReadingScope.uptoProgress(book))
 }
 

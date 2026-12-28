@@ -1,6 +1,8 @@
 package com.mozhi.reader.feature.reader
 
 import androidx.compose.foundation.clickable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import com.mozhi.reader.R
 import com.mozhi.reader.ai.knowledge.ExternalCharacterNote
@@ -52,6 +54,8 @@ internal data class ReaderKnowledgeActions(
     val saveCharacter: (String?, String, String) -> Unit = { _, _, _ -> },
     val openLook: (String) -> Unit = {},
     val locateAnchor: (BookCharacterGuideEntity, SourceAnchor) -> Unit = { _, _ -> },
+    val loadRecap: suspend () -> KnowledgeSnapshot = { KnowledgeSnapshot() },
+    val saveOutline: suspend (Int, String) -> Unit = { _, _ -> },
     val openBookCompanion: () -> Unit = {}
 )
 
@@ -91,7 +95,8 @@ internal fun ReaderKnowledgeContentsSheet(
         ReaderKnowledgeActions(viewModel::preview, viewModel::cancel, viewModel::delete, viewModel::locate,
             viewModel::previewCharacters, viewModel::cancelCharacters, viewModel::deleteCharacters, viewModel::locateCharacter,
             viewModel::saveCharacterCard, viewModel::saveCharacter, openLook = { imageCharacter = it },
-            locateAnchor = viewModel::locateAnchor, openBookCompanion = onOpenBookCompanion), initialTab = initialTab,
+            locateAnchor = viewModel::locateAnchor, openBookCompanion = onOpenBookCompanion,
+            loadRecap = viewModel::visibleRecap, saveOutline = viewModel::saveOutline), initialTab = initialTab,
         bookmarks = bookmarks, onBookmarkClick = onBookmarkClick, onDeleteBookmark = onDeleteBookmark)
     // 人物整理会跑好几分钟：开始时顺手要通知权限，切到后台也能在通知栏看到进度（拒绝也不影响整理）。
     val notificationPermission = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -330,19 +335,37 @@ internal fun ChapterKnowledgePanel(
     palette: ReaderPalette, actions: ReaderKnowledgeActions
 ) {
     val snapshot = state.snapshot
-    val scope = snapshot.book?.let(ReadingScope::uptoProgress)
+    val live by com.mozhi.reader.core.retrieval.LiveReadingCursor.changes.collectAsStateWithLifecycle()
+    val scope = remember(snapshot.book, live) { snapshot.book?.let(com.mozhi.reader.core.retrieval.LiveReadingCursor::scope) }
     val eligible = remember(chapters, scope) { chapters.filter { chapter ->
         chapter.charCount > 0 && scope != null && scope.allowsChapter(chapter.chapterIndex) &&
             (chapter.chapterIndex < scope.maxChapterIndex || scope.maxCharOffset > 0)
     } }
     val current = eligible.firstOrNull { it.chapterIndex == currentChapterIndex } ?: eligible.lastOrNull()
-    val savedByChapter = remember(snapshot.chapters) { snapshot.chapters.associateBy { it.entry.chapterIndex } }
+    val savedByChapter = remember(snapshot.chapters, scope) { snapshot.chapters.filter {
+        scope != null && ChapterKnowledgeCodec.allowsSource(scope, it.entry.chapterIndex, it.entry.sourceEnd)
+    }.associateBy { it.entry.chapterIndex } }
+    var editing by remember(scope, state.bookId) { mutableStateOf<Int?>(null) }
+    var overwrite by remember(scope, state.bookId) { mutableStateOf<Int?>(null) }
+    fun preview(index: Int) {
+        if (savedByChapter[index]?.content?.userEdited == true) overwrite = index else actions.preview(index)
+    }
     var expandedChapters by rememberSaveable(state.bookId) { mutableStateOf(listOf(currentChapterIndex)) }
     var deleting by remember { mutableStateOf<Int?>(null) }
     var information by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     Column(Modifier.fillMaxSize()) {
-        KnowledgeHeading("章节大纲", "已读可回顾 ${snapshot.chapters.size} 章 · 展开看前情", palette) { information = true }
+        KnowledgeHeading("章节大纲", stringResource(R.string.recap_subtitle, savedByChapter.size), palette) { information = true }
+        snapshot.book?.let {
+            RecapExportButton(
+                book = it,
+                chapters = chapters,
+                label = R.string.recap_export,
+                load = actions.loadRecap,
+                color = palette.accent,
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp)
+            )
+        }
         TextButton(
             onClick = actions.openBookCompanion,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
@@ -362,7 +385,7 @@ internal fun ChapterKnowledgePanel(
         }
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween) {
-            FilledTonalButton(onClick = { current?.let { actions.preview(it.chapterIndex) } },
+            FilledTonalButton(onClick = { current?.let { preview(it.chapterIndex) } },
                 enabled = current != null && !state.loading && state.tasks[current.chapterIndex]?.active != true && state.previewingChapter == null,
                 colors = ButtonDefaults.filledTonalButtonColors(containerColor = palette.accentContainer, contentColor = palette.accent)) {
                 Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp))
@@ -399,9 +422,18 @@ internal fun ChapterKnowledgePanel(
                         }
                     }
                     if (expanded) Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        Text(if (saved == null) "还没有这一章的大纲。" else if (saved.entry.sourceEnd == chapter.charCount)
-                            "完整章节" else "已读部分 · 前 ${saved.entry.sourceEnd} 字",
-                            color = palette.muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(bottom = 10.dp))
+                        Row(
+                            modifier = Modifier.padding(bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(if (saved == null) "还没有这一章的大纲。" else if (saved.entry.sourceEnd == chapter.charCount)
+                                "完整章节" else "已读部分 · 前 ${saved.entry.sourceEnd} 字",
+                                color = palette.muted, style = MaterialTheme.typography.labelSmall)
+                            if (saved?.content?.userEdited == true) {
+                                Text(stringResource(R.string.recap_edited), color = palette.accent, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                         if (saved != null) {
                             Text(saved.content.readableOutline, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 29.sp),
                                 color = palette.onBackground)
@@ -419,10 +451,12 @@ internal fun ChapterKnowledgePanel(
                                 }
                             }
                         }
-                        // Status shares a fixed action row, so progress updates never resize the item.
                         Row(Modifier.height(52.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { editing = chapter.chapterIndex }, enabled = !busy) {
+                                Text(stringResource(if (saved == null) R.string.recap_write else R.string.recap_edit), color = palette.accent)
+                            }
                             if (busy) TextButton(onClick = { actions.cancel(chapter.chapterIndex) }) { Text("停止本章", color = palette.accent) }
-                            else TextButton(onClick = { actions.preview(chapter.chapterIndex) }, enabled = state.previewingChapter != chapter.chapterIndex) {
+                            else TextButton(onClick = { preview(chapter.chapterIndex) }, enabled = state.previewingChapter != chapter.chapterIndex) {
                                 Text(if (state.previewingChapter == chapter.chapterIndex) "准备中…" else if (saved == null) "生成概括" else "重新生成", color = palette.accent)
                             }
                             if (saved != null) TextButton(onClick = { deleting = chapter.chapterIndex }, enabled = !busy) { Text("删除", color = palette.muted) }
@@ -438,7 +472,33 @@ internal fun ChapterKnowledgePanel(
             }
         }
     }
-    if (information) KnowledgeInfoDialog("章节大纲", "从已经读过的内容生成连贯梗概，长章会整合为完整脉络。\n\n每章独立生成和停止，可同时提交多章，最多同时请求两个模型任务，其余自动排队。离开页面后继续运行；退出应用后需重新生成未完成的章节。\n\n大纲保存在本机，原文依据可展开核对。修改正文或重置已读范围后，旧大纲会隐藏。", { information = false })
+    editing?.let { index ->
+        var draft by remember(index) { mutableStateOf(savedByChapter[index]?.content?.readableOutline.orEmpty()) }
+        val editor = rememberCoroutineScope()
+        var saving by remember(index) { mutableStateOf(false) }
+        var failed by remember(index) { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { if (!saving) editing = null }, title = { Text(stringResource(R.string.recap_edit)) },
+            text = { OutlinedTextField(draft, { draft = it }, minLines = 3, maxLines = 8,
+                enabled = !saving, isError = failed,
+                supportingText = { Text(if (failed) stringResource(R.string.recap_save_failed) else "${draft.trim().length} / 4000") }) },
+            confirmButton = { TextButton(onClick = {
+                saving = true
+                editor.launch {
+                    try { actions.saveOutline(index, draft); editing = null }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { failed = true }
+                    finally { saving = false }
+                }
+            }, enabled = !saving && draft.trim().length in 1..4000) { Text(stringResource(R.string.recap_save)) } },
+            dismissButton = { TextButton(enabled = !saving, onClick = { editing = null }) { Text(stringResource(R.string.action_cancel)) } })
+    }
+    overwrite?.let { index ->
+        AlertDialog(onDismissRequest = { overwrite = null }, text = { Text(stringResource(R.string.recap_overwrite)) },
+            confirmButton = { TextButton(onClick = { overwrite = null; actions.preview(index) }) {
+                Text(stringResource(R.string.book_companion_confirm)) } },
+            dismissButton = { TextButton(onClick = { overwrite = null }) { Text(stringResource(R.string.action_cancel)) } })
+    }
+    if (information) KnowledgeInfoDialog("章节大纲", stringResource(R.string.recap_help), { information = false })
     deleting?.let { index -> ConfirmKnowledgeDelete("删除本章大纲？", "保存的大纲及其原文依据将被删除。", { deleting = null }) {
         deleting = null; actions.delete(index)
     } }

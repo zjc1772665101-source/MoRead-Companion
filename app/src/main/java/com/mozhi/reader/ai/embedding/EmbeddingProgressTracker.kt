@@ -70,7 +70,8 @@ class EmbeddingProgressTracker @Inject constructor(
     private val providerDao: AiProviderDao,
     private val vectorStore: dagger.Lazy<BoxStore>,
     private val scheduler: BookEmbeddingScheduler,
-    private val settingsStore: BookEmbeddingSettingsStore
+    private val settingsStore: BookEmbeddingSettingsStore,
+    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context
 ) {
     private data class RuntimeProgress(
         val stage: EmbeddingIndexStage,
@@ -106,7 +107,7 @@ class EmbeddingProgressTracker @Inject constructor(
                 indexedChapters = 0,
                 totalChapters = total,
                 modelName = model?.modelName,
-                message = "可选向量索引未启用"
+                message = context.getString(com.mozhi.reader.R.string.vector_manage)
             )
 
             model == null -> BookEmbeddingProgress(
@@ -135,7 +136,7 @@ class EmbeddingProgressTracker @Inject constructor(
                 indexedChapters = indexed,
                 totalChapters = total,
                 modelName = model.modelName,
-                message = "全文索引已就绪"
+                message = context.getString(com.mozhi.reader.R.string.vector_ready)
             )
 
             book == null || book.textVersion < LibraryRepository.CURRENT_TEXT_VERSION ->
@@ -154,7 +155,7 @@ class EmbeddingProgressTracker @Inject constructor(
                 indexedChapters = indexed,
                 totalChapters = total,
                 modelName = model.modelName,
-                message = if (indexed > 0) "索引已部分完成，等待后台继续" else "等待建立全文索引"
+                message = if (indexed > 0) "索引已部分完成，等待后台继续" else context.getString(com.mozhi.reader.R.string.vector_wait)
             )
         }
     }.distinctUntilChanged().flowOn(Dispatchers.IO)
@@ -173,7 +174,7 @@ class EmbeddingProgressTracker @Inject constructor(
                 VectorQueries.chaptersWithChunks(vectorStore.get(), book.id).size
             }.getOrDefault(0)
         }
-        // 已有索引来自旧版本时自动纳入“已选书籍”，用户可在书籍详情关闭并清理。
+        // 已有索引来自旧版本时自动纳入“已选书籍”，用户可在本书共读关闭并清理。
         val selectedBooks = books.filter { book ->
             book.id in enabledBookIds || indexedByBook.getValue(book.id) > 0
         }
@@ -207,13 +208,13 @@ class EmbeddingProgressTracker @Inject constructor(
             modelName = model?.modelName,
             activeBookTitle = active?.bookTitle,
             message = when {
-                selectedBooks.isEmpty() -> "请在书籍详情中选择需要语义检索的书"
+                selectedBooks.isEmpty() -> context.getString(com.mozhi.reader.R.string.vector_manage)
                 model == null -> "尚未分配 Embedding 模型"
                 active != null -> active.message
                 problem != null -> problem.message
-                total > 0 && indexed >= total -> "已选书籍索引均已就绪"
+                total > 0 && indexed >= total -> context.getString(com.mozhi.reader.R.string.vector_ready)
                 indexed > 0 -> "索引已部分完成，等待后台继续"
-                else -> "等待建立全文索引"
+                else -> context.getString(com.mozhi.reader.R.string.vector_wait)
             }
         )
     }.distinctUntilChanged().flowOn(Dispatchers.IO)
@@ -244,7 +245,7 @@ class EmbeddingProgressTracker @Inject constructor(
             stage = EmbeddingIndexStage.READY,
             indexedChapters = totalChapters,
             totalChapters = totalChapters,
-            message = "全文索引已就绪"
+            message = context.getString(com.mozhi.reader.R.string.vector_ready)
         )
     }
 

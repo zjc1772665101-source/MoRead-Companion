@@ -19,11 +19,18 @@ class StoryMapTest {
     @Test fun nonLandmarkSurvivesRealIntervalAndUndoRewindInvalidatesIt() {
         val rows=(0..7).map(::leaf)
         val all = rows.toMutableList()
-        val band=StoryBand(0,7,StoryMap.fingerprint(rows),"〔3〕旧蓝绳被系成双结；七盏灯都已点亮。")
+        val entry = com.mozhi.reader.core.database.entity.ChapterKnowledgeEntity(
+            1, 2, "revision", 4, ChapterKnowledgeCodec.hash("蓝绳打结"), "model", "model", 3, "{}", 1)
+        val original = ChapterKnowledge(emptyList(), outline = all[2].outline, indexTerms = listOf("蓝绳"))
+        all[2] = StoryMap.from(VisibleChapterKnowledge(entry, original))
+        val band=StoryBand(0,7,StoryMap.fingerprint(all),"〔3〕旧蓝绳被系成双结；七盏灯都已点亮。")
         all[7]=all[7].copy(bands=listOf(band))
         assertTrue(StoryMap.spine(all,7,160).contains("旧蓝绳"))
         assertFalse(StoryMap.spine(all,3,160).contains("七盏灯"))
-        all[2]=all[2].copy(signature="edited")
+        val edited = original.copy(outline = "铜铃仍在门边。", userEdited = true)
+        all[2] = StoryMap.from(VisibleChapterKnowledge(entry, edited))
+        assertTrue(StoryMap.spine(all, 7, 400).contains(edited.outline))
+        assertTrue(StoryMap.route(all, "铜铃", 1).contains(2))
         assertFalse(StoryMap.validBand(band,all.associateBy { it.chapter }))
         assertFalse(StoryMap.spine(all,7,160).contains("七盏灯"))
     }

@@ -26,7 +26,7 @@ class ChapterKnowledgeRepositoryTest {
     private val sourceText = readText + "凶手身份属于未读部分。"
     private val raw = """{"outline":"林舟在灯塔等候，小满随后送来了一封信。","summary":[{"text":"小满送来一封信。","quote":"小满带来一封信。"}],"characters":[{"name":"林舟","facts":[{"text":"在灯塔等候。","quote":"林舟在灯塔等候。"}]}]}"""
     private var book = BookEntity(id = 1, title = "灯塔来信", author = "示例", coverPath = null, epubPath = "", sourceType = BookSourceType.EPUB,
-        importedAt = 1, totalChapters = 1, maxReachedChapterIndex = 0, maxReachedCharOffset = readText.length)
+        importedAt = 1, totalChapters = 1, lastReadCharOffset = readText.length, maxReachedChapterIndex = 0, maxReachedCharOffset = readText.length)
     private var revision = "a".repeat(64)
     private val chapter = ChapterEntity(id = 1, bookId = 1, chapterIndex = 0, title = "第一章 来信", href = "", charCount = sourceText.length)
     private val library = mockk<LibraryRepository>()
@@ -47,7 +47,8 @@ class ChapterKnowledgeRepositoryTest {
         val provider = AiProviderEntity(id = 1, name = "测试模型", baseUrl = "https://example.test", apiKeyAlias = "alias", type = AiProviderType.CHAT, createdAt = 1)
         coEvery { factory.forRole(ModelRole.CHEAP) } returns ResolvedChatClient(client, ChatOptions.Default, provider, "test-extractor")
         val loop = AgentLoop(chatDao, dagger.Lazy { error("Use resolved model") }, dagger.Lazy { error("No attachments") }, dagger.Lazy { error("No summaries") }, com.mozhi.reader.ai.agent.AgentToolExecutor { })
-        repository = ChapterKnowledgeRepository(library, database, factory, ChapterKnowledgeAgent(loop, KnowledgeRequestLimiter()))
+        repository = ChapterKnowledgeRepository(library, database, factory, ChapterKnowledgeAgent(loop, KnowledgeRequestLimiter()),
+            ApplicationProvider.getApplicationContext())
     }
 
     @After fun close() { database.close() }
@@ -178,7 +179,7 @@ class ChapterKnowledgeRepositoryTest {
     @Test fun longChapterGetsOneConnectedSynthesisAfterItsOrderedParts() = runBlocking {
         val longText = ("段".repeat(9700) + readText + "\n").repeat(2)
         val longChapter = chapter.copy(charCount = longText.length)
-        book = book.copy(maxReachedCharOffset = longText.length)
+        book = book.copy(lastReadCharOffset = longText.length, maxReachedCharOffset = longText.length)
         coEvery { library.getChapter(1, 0) } returns longChapter
         coEvery { library.readChapterTextStrict(1, longChapter) } returns longText
         val synthesis = "林舟在灯塔等来了小满和她带来的信。全章围绕这次送信展开，信件把二人的行动联系在一起。"
@@ -196,7 +197,7 @@ class ChapterKnowledgeRepositoryTest {
 
     @Test fun repositoryDoesNotSerializeDifferentChaptersBehindOneBookMutex() = runBlocking {
         val next = chapter.copy(id = 2, chapterIndex = 1)
-        book = book.copy(totalChapters = 2, maxReachedChapterIndex = 1, maxReachedCharOffset = readText.length)
+        book = book.copy(totalChapters = 2, lastReadChapterIndex = 1, maxReachedChapterIndex = 1, maxReachedCharOffset = readText.length)
         coEvery { library.getChapter(1, 1) } returns next
         coEvery { library.readChapterTextStrict(1, next) } returns sourceText
         val both = CompletableDeferred<Unit>()
@@ -250,6 +251,37 @@ class ChapterKnowledgeRepositoryTest {
             assertTrue(shelf.forChat(1,com.mozhi.reader.core.retrieval.ReadingScope.WholeBook,"灯塔",3000).contains("小满"))
             cursor.at(1,0,1)
             assertEquals("",shelf.forChat(1,com.mozhi.reader.core.retrieval.ReadingScope.WholeBook,"灯塔",3000))
+        } finally { cursor.leave(1) }
+    }
+
+    @Test fun manualPrefixSurvivesQueuedAndResumedWholeBookPreparation() = runBlocking {
+        val queued = repository.previewForMap(1, 0, true, 0, Int.MAX_VALUE, revision)!!
+        val manual = repository.saveManualOutline(1, 0, "  A reader recap  ")
+        assertEquals(manual, repository.generate(queued))
+        assertEquals(setOf(0), repository.verifiedCompleteChapters(1, listOf(chapter)))
+        revision = "updated"
+        assertNull(repository.previewForMap(1, 0, true, 0, Int.MAX_VALUE, revision))
+        val visible = repository.visibleRecap(1).chapters.single()
+        assertEquals("A reader recap", visible.content.outline)
+        assertTrue(visible.content.userEdited)
+        assertEquals(readText.length, visible.entry.sourceEnd)
+        assertEquals(0, client.requests)
+    }
+
+    @Test fun markdownOmitsRecapAndChapterHeadingAfterRewind() = runBlocking {
+        repository.saveManualOutline(1, 0, "Private recap")
+        fun markdown(snapshot: KnowledgeSnapshot) = com.mozhi.reader.feature.reader.recapMarkdown(
+            snapshot, listOf(chapter), "Scope", "Edited", "Partial", "Empty").joinToString("\n")
+        val unlocked = markdown(repository.visibleRecap(1))
+        assertTrue(unlocked.contains("Private recap"))
+        assertTrue(unlocked.contains("Edited · Partial"))
+        val cursor = com.mozhi.reader.core.retrieval.LiveReadingCursor
+        try {
+            cursor.at(1, 0, 1)
+            val hidden = markdown(repository.visibleRecap(1))
+            assertTrue(hidden.contains("Empty"))
+            assertFalse(hidden.contains(chapter.title))
+            assertFalse(hidden.contains("Private recap"))
         } finally { cursor.leave(1) }
     }
 

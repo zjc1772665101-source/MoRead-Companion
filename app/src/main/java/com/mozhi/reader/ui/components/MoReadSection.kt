@@ -157,6 +157,7 @@ fun MoReadRow(
     icon: ImageVector? = null,
     subtitle: String? = null,
     onClick: (() -> Unit)? = null,
+    subtitleMaxLines: Int = 2,
     trailing: (@Composable RowScope.() -> Unit)? = null
 ) {
     val metrics = moReadMetrics()
@@ -202,7 +203,7 @@ fun MoReadRow(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = subtitleMaxLines,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp)
                 )
@@ -271,7 +272,8 @@ fun MoReadSwitchRow(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     subtitle: String? = null,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    subtitleMaxLines: Int = 2
 ) {
     val content = @Composable {
         MoReadRow(
@@ -279,6 +281,7 @@ fun MoReadSwitchRow(
             modifier = modifier,
             icon = icon,
             subtitle = subtitle,
+            subtitleMaxLines = subtitleMaxLines,
             onClick = if (enabled) {
                 { onCheckedChange(!checked) }
             } else {

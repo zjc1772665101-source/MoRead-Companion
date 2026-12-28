@@ -1,5 +1,8 @@
 package com.mozhi.reader.feature.settings
 
+import androidx.compose.ui.res.stringResource
+import com.mozhi.reader.R
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -99,7 +102,7 @@ internal fun AiServiceContent(
         }
         item { ModelAssignmentCard(state.providers, state.models, state.assignments, onAssign) }
         item {
-            Text("主动段评未单独分配时使用批量任务（cheap）模型。重排可不配置；失败时沿用本地检索排序。",
+            Text(stringResource(R.string.ai_hint),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item { EmbeddingLibraryStatusCard(state.embeddingProgress, onRetry, onRebuild) }
@@ -186,9 +189,10 @@ internal fun ModelAssignmentRow(role: ModelRole, models: List<AiModelEntity>, pr
     }
 }
 
+@Composable
 private fun ModelRole.unassignedLabel(): String = when (this) {
     ModelRole.TRANSLATION -> "跟随主对话模型"
-    ModelRole.PROACTIVE_ANNOTATION -> "跟随批量任务（cheap）"
+    ModelRole.PROACTIVE_ANNOTATION -> stringResource(R.string.batch_fallback)
     ModelRole.SUGGESTION -> "跟随默认模型"
     ModelRole.RERANK -> "使用本地排序"
     else -> "选择模型"
@@ -223,13 +227,13 @@ private fun EmbeddingLibraryStatusCard(
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 text = when (progress.stage) {
-                    EmbeddingIndexStage.DISABLED -> "按书籍管理 AI 索引"
-                    EmbeddingIndexStage.NOT_CONFIGURED -> "全文索引未配置"
-                    EmbeddingIndexStage.QUEUED -> "全文索引等待中"
-                    EmbeddingIndexStage.INDEXING -> "正在生成全文索引"
-                    EmbeddingIndexStage.READY -> "全文索引可用"
-                    EmbeddingIndexStage.BLOCKED -> "全文索引需要处理"
-                    EmbeddingIndexStage.FAILED -> "全文索引失败"
+                    EmbeddingIndexStage.DISABLED -> stringResource(R.string.vector_optional)
+                    EmbeddingIndexStage.NOT_CONFIGURED -> stringResource(R.string.vector_assign)
+                    EmbeddingIndexStage.QUEUED -> stringResource(R.string.vector_wait)
+                    EmbeddingIndexStage.INDEXING -> stringResource(R.string.vector_indexing)
+                    EmbeddingIndexStage.READY -> stringResource(R.string.vector_ready)
+                    EmbeddingIndexStage.BLOCKED -> stringResource(R.string.vector_blocked)
+                    EmbeddingIndexStage.FAILED -> stringResource(R.string.vector_failed)
                 },
                 style = MaterialTheme.typography.titleSmall,
                 color = if (problem) {
@@ -280,10 +284,11 @@ private fun EmbeddingLibraryStatusCard(
     }
 }
 
+@Composable
 internal fun ModelRole.label(): String = when (this) {
     ModelRole.TRANSLATION -> "阅读翻译"
     ModelRole.CHAT -> "主对话"
-    ModelRole.CHEAP -> "批量任务"
+    ModelRole.CHEAP -> stringResource(R.string.batch_label)
     ModelRole.SUGGESTION -> "建议回复"
     ModelRole.PROACTIVE_ANNOTATION -> "主动段评"
     ModelRole.EMBEDDING -> "Embedding"
@@ -292,13 +297,14 @@ internal fun ModelRole.label(): String = when (this) {
     ModelRole.IMAGE -> "生图"
 }
 
+@Composable
 private fun ModelRole.purpose(): String = when (this) {
     ModelRole.TRANSLATION -> "中英对照与选文翻译；未分配时使用主对话模型"
     ModelRole.CHAT -> "角色对话与问答"
-    ModelRole.CHEAP -> "摘要、索引等后台任务"
-    ModelRole.SUGGESTION -> "输入框上方的快捷回复，不选就用批量任务模型"
-    ModelRole.PROACTIVE_ANNOTATION -> "自动随读批注，未分配时使用 cheap"
-    ModelRole.EMBEDDING -> "全文与想法检索"
+    ModelRole.CHEAP -> stringResource(R.string.batch_purpose)
+    ModelRole.SUGGESTION -> stringResource(R.string.suggestion_purpose)
+    ModelRole.PROACTIVE_ANNOTATION -> stringResource(R.string.annotation_purpose)
+    ModelRole.EMBEDDING -> stringResource(R.string.embedding_purpose)
     ModelRole.RERANK -> "书内检索候选重排"
     ModelRole.TTS -> "听书语音合成"
     ModelRole.IMAGE -> "角色头像与插图"

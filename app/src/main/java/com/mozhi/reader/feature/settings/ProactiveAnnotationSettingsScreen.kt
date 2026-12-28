@@ -137,7 +137,7 @@ internal fun ProactiveAnnotationSettingsContent(
     val editable = true // Editing a per-book value creates its override; no extra activation switch.
     val title = when (page) {
         "personas" -> "参与段评的伴读"
-        "timing" -> "生成方式"
+        "timing" -> stringResource(R.string.interaction_settings)
         "context" -> "前文与上下文"
         "limits" -> "数量与额度"
         "notice" -> "伴读弹幕"
@@ -185,19 +185,11 @@ internal fun ProactiveAnnotationSettingsContent(
                                     else R.string.book_companion_activation_override
                                 ),
                                 checked = state.autonomy.annotationEnabledFor(bookId),
-                                onCheckedChange = { onSetBookActivation(bookId, it) }
+                                onCheckedChange = { next ->
+                                    onSetBookActivation(bookId, next.takeUnless { it == state.autonomy.proactiveAnnotationsEnabled })
+                                }
                             )
-                            if (override?.activation != null) {
-                                MoReadRowDivider()
-                                MoReadRow(
-                                    title = stringResource(R.string.book_companion_reset_activation),
-                                    subtitle = stringResource(
-                                        if (state.autonomy.proactiveAnnotationsEnabled) R.string.book_companion_default_on
-                                        else R.string.book_companion_default_off
-                                    ),
-                                    onClick = { onSetBookActivation(bookId, null) }
-                                )
-                            }
+
                             MoReadRowDivider()
                             if (perBookActive) {
                                 MoReadRow(
@@ -219,8 +211,15 @@ internal fun ProactiveAnnotationSettingsContent(
                 }
                 item {
                     MoReadSection(title = "生成与用量") {
-                        MoReadRow(title = "生成方式", subtitle = if (editing.timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY)
-                            "进入章节预生成 · 额外提前 ${editing.aheadChapters} 章" else "读完后生成上一章", onClick = { page = "timing" })
+                        val generation = if (editing.timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY)
+                            "进入章节预生成 · 额外提前 ${editing.aheadChapters} 章" else "读完后生成上一章"
+                        val interaction = when {
+                            !state.autonomy.annotationDwell -> stringResource(R.string.dwell_off)
+                            state.autonomy.annotationLiveDecision -> stringResource(R.string.dwell_live, stringResource(state.autonomy.liveCadence.labelRes()))
+                            else -> stringResource(R.string.dwell_saved)
+                        }
+                        MoReadRow(title = stringResource(R.string.interaction_settings), subtitle = "$generation · $interaction",
+                            onClick = { page = "timing" })
                         MoReadRowDivider()
                         MoReadRow(title = "数量与额度", subtitle = editing.summary(), onClick = { page = "limits" })
                         MoReadRowDivider()
@@ -283,7 +282,7 @@ internal fun ProactiveAnnotationSettingsContent(
             }
             if (page == "timing") {
                 item {
-                    MoReadSection(title = "何时生成", footer = "每条段评会调用一次模型。") {
+                    MoReadSection(title = if (bookId == null) "何时生成" else stringResource(R.string.timing_book), footer = "每条段评会调用一次模型。") {
                         ProactiveAnnotationTiming.entries.forEach { timing ->
                             MoReadRow(title = if (timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY) "进入章节预生成" else "读完后生成上一章",
                                 subtitle = if (timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY) "读到对应段落时显示" else "只读取已读正文",
@@ -379,19 +378,24 @@ internal fun ProactiveAnnotationSettingsContent(
                     }
                 }
             }
-            if (page == "notice" && bookId == null) item {
-                MoReadSection(title = "提示方式", footer = "点开页边的原句，可以接着和伴读聊。") {
-                    MoReadSwitchRow(title = "读到再聊", subtitle = "停在有想法的原句时轻轻开口；优先展示已有想法，快翻时保持安静。",
+            if (page == "timing") item {
+                MoReadSection(title = stringResource(R.string.dwell_global)) {
+                    MoReadSwitchRow(title = stringResource(R.string.dwell_title), subtitle = stringResource(R.string.dwell_hint),
                         checked = state.autonomy.annotationDwell, onCheckedChange = onSetDwell)
-                    if (state.autonomy.annotationDwell) MoReadSwitchRow(title = "没有现成想法时，允许即兴",
-                        subtitle = "停读时结合已读前情判断，值得说才开口；同一句不重复请求，沿用段评额度。",
+                    if (state.autonomy.annotationDwell) MoReadSwitchRow(title = stringResource(R.string.dwell_improv),
+                        subtitle = stringResource(R.string.dwell_improv_hint),
                         checked = state.autonomy.annotationLiveDecision, onCheckedChange = onSetLiveDecision)
                     if (state.autonomy.annotationDwell && state.autonomy.annotationLiveDecision) {
                         val choices = com.mozhi.reader.core.datastore.LiveCadence.entries
                         val cadence = state.autonomy.liveCadence
-                        MoReadRow(title = "主动频率 · ${cadence.label}", subtitle = "至少间隔 ${cadence.pauseMs/60_000} 分钟，每天最多 ${cadence.maxDecisions} 次判断；点按切换。",
+                        MoReadRow(title = stringResource(R.string.cadence_title, stringResource(cadence.labelRes())),
+                            subtitle = stringResource(R.string.cadence_hint, cadence.pauseMs / 60_000, cadence.maxDecisions),
                             onClick = { onSetCadence(choices[(cadence.ordinal+1)%choices.size]) })
                     }
+                }
+            }
+            if (page == "notice" && bookId == null) item {
+                MoReadSection(title = "提示方式", footer = "点开页边的原句，可以接着和伴读聊。") {
                     ProactiveAnnotationNotice.entries.forEach { mode ->
                         MoReadRow(title = noticeLabel(mode), subtitle = when (mode) {
                             ProactiveAnnotationNotice.OFF -> "静默写入"
@@ -416,17 +420,23 @@ internal fun ProactiveAnnotationSettingsContent(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(when (page) {
-                    "timing" -> "预生成会提前读取未读段落，每条段评只使用截至目标段落的内容。生成后即可查看，由你决定是否打开。\n\n每条段评一次模型调用；使用主动段评分配，未配置时使用 cheap。本章与提前章节轮流生成，额外提前的章节会提前消耗额度。"
-                    "context" -> "预算包含本章正文、前文片段和梗概，不含角色设定与写作提示词。按字符计算，实际发送量可能更少。\n\n本地检索不增加模型调用，提高预算会增加单次发送量。"
-                    "limits" -> "下限是给模型的请求，无合适内容时可以少生成。不限制上限时会逐个处理候选段落，仍受每日额度约束。\n\n同一角色与正文版本完成后不重复生成。提高上限不会给已完成章节补生成。失败最多两轮，切换设置或离开不占失败次数。"
-                    "notice" -> "快速模型根据角色性格说一句共读感想，不发送正文、段评或聊天记录。失败或超时回落为内置短句。"
-                    "personas" -> "每章条数对每位伴读分别生效；每日额度由所有伴读共享，并为后续伴读预留份额。未单独选择时跟随当前伴读。"
+                    "timing" -> stringResource(R.string.timing_help)
+                    "context" -> stringResource(R.string.annotation_help_context)
+                    "limits" -> stringResource(R.string.annotation_help_limits)
+                    "notice" -> stringResource(R.string.annotation_help_notice)
+                    "personas" -> stringResource(R.string.annotation_help_personas)
                     else -> stringResource(R.string.book_companion_help_overview)
                 })
             }
         },
         confirmButton = { TextButton(onClick = { help = false }) { Text("知道了") } }
     )
+}
+
+private fun com.mozhi.reader.core.datastore.LiveCadence.labelRes(): Int = when (this) {
+    com.mozhi.reader.core.datastore.LiveCadence.QUIET -> R.string.cadence_quiet
+    com.mozhi.reader.core.datastore.LiveCadence.BALANCED -> R.string.cadence_balanced
+    com.mozhi.reader.core.datastore.LiveCadence.LIVELY -> R.string.cadence_lively
 }
 
 private fun noticeLabel(mode: ProactiveAnnotationNotice): String = when (mode) {

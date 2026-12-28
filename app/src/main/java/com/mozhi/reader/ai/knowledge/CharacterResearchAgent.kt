@@ -126,7 +126,7 @@ class CharacterResearchAgent @Inject internal constructor(
         val people = results.filterNotNull()
         require(people.isNotEmpty()) {
             val reason = firstFailure?.let { "（$it）" }.orEmpty()
-            "没有整理出人物档案$reason，可以稍后继续，或在设置里换一个批量任务模型"
+            "没有整理出人物档案$reason，可以稍后继续"
         }
         val notes = if (request.webModel != null) {
             onProgress(KnowledgeProgress(KnowledgeProgress.Stage.WEB, people.size, people.size, finished = finished.toList()))

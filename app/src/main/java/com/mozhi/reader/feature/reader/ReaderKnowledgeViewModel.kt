@@ -63,6 +63,12 @@ class ReaderKnowledgeViewModel @Inject constructor(
         }
     }
 
+    suspend fun visibleRecap() = repository.visibleRecap(mutable.value.bookId)
+
+    suspend fun saveOutline(chapterIndex: Int, outline: String) {
+        repository.saveManualOutline(mutable.value.bookId, chapterIndex, outline)
+    }
+
     fun preview(chapterIndex: Int) {
         if (mutable.value.tasks[chapterIndex]?.active == true) return
         prepare(chapterIndex) { book ->

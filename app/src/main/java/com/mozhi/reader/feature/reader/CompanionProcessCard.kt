@@ -673,10 +673,10 @@ internal fun EmbeddingProgressCapsule(
                         text = buildString {
                             append(
                                 when (progress.stage) {
-                                    EmbeddingIndexStage.QUEUED -> "全文索引等待中"
-                                    EmbeddingIndexStage.INDEXING -> "正在建立全文索引"
-                                    EmbeddingIndexStage.BLOCKED -> "全文索引需要处理"
-                                    EmbeddingIndexStage.FAILED -> "全文索引失败"
+                                    EmbeddingIndexStage.QUEUED -> stringResource(R.string.vector_wait)
+                                    EmbeddingIndexStage.INDEXING -> stringResource(R.string.vector_indexing)
+                                    EmbeddingIndexStage.BLOCKED -> stringResource(R.string.vector_blocked)
+                                    EmbeddingIndexStage.FAILED -> stringResource(R.string.vector_failed)
                                     else -> ""
                                 }
                             )

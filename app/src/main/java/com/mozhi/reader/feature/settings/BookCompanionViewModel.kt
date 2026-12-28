@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 class BookCompanionViewModel @Inject constructor(
     saved: SavedStateHandle,
     private val library: LibraryRepository,
-    knowledge: ChapterKnowledgeRepository,
+    private val knowledge: ChapterKnowledgeRepository,
     private val embeddingTracker: EmbeddingProgressTracker,
     private val annotationScheduler: ProactiveAnnotationScheduler,
     database: MoReadDatabase
@@ -63,6 +63,8 @@ class BookCompanionViewModel @Inject constructor(
             }
         }
     }
+
+    suspend fun visibleRecap() = knowledge.visibleRecap(bookId)
 
     fun setEmbedding(enabled: Boolean) = action(R.string.book_companion_err_embedding_save) {
         if (enabled) embeddingTracker.enable(bookId) else embeddingTracker.disable(bookId)

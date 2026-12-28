@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertHasNoClickAction
 import com.mozhi.reader.ai.embedding.BookEmbeddingProgress
 import com.mozhi.reader.ai.embedding.EmbeddingIndexStage
 import com.mozhi.reader.ai.knowledge.BookStoryCoverage
@@ -86,18 +87,20 @@ class BookCompanionIntegrationTest {
         )
         every { vm.book } returns MutableStateFlow(book)
         every { vm.working } returns MutableStateFlow(false)
-        every { vm.embedding } returns MutableStateFlow(
-            BookEmbeddingProgress(bookId = 7, stage = EmbeddingIndexStage.DISABLED, totalChapters = 8)
-        )
+        val progress = MutableStateFlow(BookEmbeddingProgress(bookId = 7, stage = EmbeddingIndexStage.DISABLED, totalChapters = 8))
+        every { vm.embedding } returns progress
         compose.setContent {
             MoReadTheme { BookCompanionSearch(vm) }
         }
-        compose.onNodeWithText("为本书开启语义搜索").performClick()
-        compose.onNodeWithText("开启语义搜索？").assertExists()
+        compose.onNodeWithText("为本书开启向量模糊搜索").assertHasNoClickAction()
+        compose.onNodeWithText("未配置 Embedding 模型，无需理会。", substring = true).assertExists()
+        compose.runOnIdle { progress.value = progress.value.copy(modelName = "fixture") }
+        compose.onNodeWithText("为本书开启向量模糊搜索").performClick()
+        compose.onNodeWithText("开启向量模糊搜索？").assertExists()
         compose.onNodeWithText("取消").performClick()
         verify(exactly = 0) { vm.setEmbedding(true) }
 
-        compose.onNodeWithText("为本书开启语义搜索").performClick()
+        compose.onNodeWithText("为本书开启向量模糊搜索").performClick()
         compose.onNodeWithText("确认").performClick()
         verify(exactly = 1) { vm.setEmbedding(true) }
     }

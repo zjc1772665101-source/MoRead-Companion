@@ -1,5 +1,8 @@
 package com.mozhi.reader.feature.settings
 
+import androidx.compose.ui.res.stringResource
+import com.mozhi.reader.R
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -157,7 +160,7 @@ fun DataSettingsScreen(
             { speechTarget = null }, { speechTarget = null; viewModel.clearSpeech(row.book.id) })
     }
     indexTarget?.let { book ->
-        StorageConfirmation("停用《${book.title}》的 AI 索引？", "取消后台索引并删除现有向量，之后使用本地关键词检索。重新启用需重新生成向量，可能产生费用；数据库文件不一定立即缩小。",
+        StorageConfirmation(stringResource(R.string.disable_vector_book, book.title), "取消后台索引并删除现有向量，之后使用本地关键词检索。重新启用需重新生成向量，可能产生费用；数据库文件不一定立即缩小。",
             { indexTarget = null }, { indexTarget = null; viewModel.disableIndex(book.id) })
     }
     removeTarget?.let { book ->
@@ -184,7 +187,7 @@ private fun BookStorageCard(row: BookStorageUsage, working: Boolean, onOpen: () 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onOpen, enabled = !working) { Text("查看记录与插图") }
                 if (row.speech > 0) TextButton(onClick = onSpeech, enabled = !working) { Text("清理语音") }
-                if (row.indexEnabled && row.book.removedAt == 0L) TextButton(onClick = onIndex, enabled = !working) { Text("停用 AI 索引") }
+                if (row.indexEnabled && row.book.removedAt == 0L) TextButton(onClick = onIndex, enabled = !working) { Text(stringResource(R.string.disable_vector)) }
                 TextButton(onClick = onRemove, enabled = !working) {
                     Text(if (row.book.removedAt == 0L) "移除书籍" else "彻底删除记录", color = MaterialTheme.colorScheme.error)
                 }
