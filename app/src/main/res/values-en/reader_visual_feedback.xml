@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="listen_orb_controls">Listening controls</string>
+    <string name="listen_orb_expand">Show playback controls</string>
+    <string name="listen_orb_collapse">Hide playback controls</string>
+    <string name="listen_orb_open_player">Open full player</string>
+    <string name="recap_preview_loading">Loading recap…</string>
+    <string name="recap_preview_retry">Retry</string>
+    <string name="recap_preview_error">The recap could not be loaded. You can retry here.</string>
+</resources>

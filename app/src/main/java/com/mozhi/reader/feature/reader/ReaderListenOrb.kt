@@ -16,7 +16,7 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
@@ -50,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -64,10 +64,20 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.mozhi.reader.R
 import com.mozhi.reader.ai.listen.ListenState
 import com.mozhi.reader.core.speech.SleepTimerPlanner
 import com.mozhi.reader.core.speech.SleepTimerState
@@ -132,7 +142,24 @@ fun ReaderListenOrb(
 
         // 展开方向永远朝屏幕内侧：贴右边时胶囊向左长。
         val screenWidthPx = constraints.maxWidth.toFloat()
-        val onLeftEdge = offsetX.value + orbSizePx / 2 < screenWidthPx / 2f
+        val onLeftEdge by remember(screenWidthPx, orbSizePx) {
+            derivedStateOf { offsetX.value + orbSizePx / 2 < screenWidthPx / 2f }
+        }
+        val coreFirst = onLeftEdge == (LocalLayoutDirection.current == LayoutDirection.Ltr)
+        // Anchor the cover, not the expanding panel. Placement sees its current animated size;
+        // no extra measurement frame, and the controls remain touchable at either edge.
+        val anchor = remember(orbSizePx, offsetX, offsetY) {
+            object : Alignment {
+                override fun align(size: IntSize, space: IntSize, layoutDirection: LayoutDirection): IntOffset {
+                    val x = offsetX.value.roundToInt()
+                    val left = if (x + orbSizePx / 2 < space.width / 2f) x else x + orbSizePx.roundToInt() - size.width
+                    return IntOffset(
+                        left.coerceIn(0, (space.width - size.width).coerceAtLeast(0)),
+                        offsetY.value.roundToInt().coerceIn(0, (space.height - size.height).coerceAtLeast(0))
+                    )
+                }
+            }
+        }
         val idleAlpha by animateFloatAsState(
             targetValue = if (expanded || dragging) 1f else 0.88f,
             animationSpec = tween(200),
@@ -141,7 +168,7 @@ fun ReaderListenOrb(
 
         Box(
             modifier = Modifier
-                .offset { IntOffset(offsetX.value.roundToInt(), offsetY.value.roundToInt()) }
+                .align(anchor)
                 .graphicsLayer { alpha = idleAlpha }
                 .pointerInput(maxXPx, maxYPx, topLimitPx, screenWidthPx) {
                     detectDragGestures(
@@ -175,7 +202,7 @@ fun ReaderListenOrb(
                     .widthIn(min = ORB_SIZE)
             ) {
                 Column(
-                    horizontalAlignment = if (onLeftEdge) {
+                    horizontalAlignment = if (coreFirst) {
                         Alignment.Start
                     } else {
                         Alignment.End
@@ -189,7 +216,7 @@ fun ReaderListenOrb(
                             vertical = 0.dp
                         )
                     ) {
-                        if (!onLeftEdge) {
+                        if (!coreFirst) {
                             ListenOrbControls(
                                 expanded = expanded,
                                 showMore = showMore,
@@ -204,6 +231,7 @@ fun ReaderListenOrb(
                         ListenOrbCore(
                             coverPath = state.coverPath,
                             playing = state.isPlaying,
+                            expanded = expanded,
                             palette = palette,
                             onClick = {
                                 if (expanded) {
@@ -215,7 +243,7 @@ fun ReaderListenOrb(
                             },
                             onDoubleClick = onOpenPlayer
                         )
-                        if (onLeftEdge) {
+                        if (coreFirst) {
                             ListenOrbControls(
                                 expanded = expanded,
                                 showMore = showMore,
@@ -328,26 +356,33 @@ private fun ListenOrbControls(
 private fun ListenOrbCore(
     coverPath: String?,
     playing: Boolean,
+    expanded: Boolean,
     palette: ReaderPalette,
     onClick: () -> Unit,
     onDoubleClick: () -> Unit
 ) {
-    val transition = rememberInfiniteTransition(label = "listen-orb-pulse")
-    val pulse by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = if (playing) 1f else 0f,
-        animationSpec = infiniteRepeatable(tween(1_900), repeatMode = RepeatMode.Reverse),
-        label = "listen-orb-pulse-value"
-    )
+    val openPlayer = stringResource(R.string.listen_orb_open_player)
+    val controls = stringResource(R.string.listen_orb_controls)
+    val toggle = stringResource(if (expanded) R.string.listen_orb_collapse else R.string.listen_orb_expand)
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(ORB_SIZE)
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = { onClick() }, onDoubleTap = { onDoubleClick() })
+            .semantics {
+                contentDescription = controls
+                customActions = listOf(CustomAccessibilityAction(openPlayer) { onDoubleClick(); true })
             }
+            .combinedClickable(
+                interactionSource = null, indication = null, role = Role.Button,
+                onClickLabel = toggle, onClick = onClick, onDoubleClick = onDoubleClick
+            )
     ) {
         if (playing) {
+            val pulse by rememberInfiniteTransition(label = "listen-orb-pulse").animateFloat(
+                initialValue = 0f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(1_900), repeatMode = RepeatMode.Reverse),
+                label = "listen-orb-pulse-value"
+            )
             Canvas(Modifier.size(ORB_SIZE)) {
                 drawCircle(
                     color = palette.accent.copy(alpha = 0.10f + 0.16f * pulse),
@@ -362,7 +397,7 @@ private fun ListenOrbCore(
             if (!coverPath.isNullOrBlank() && File(coverPath).isFile) {
                 AsyncImage(
                     model = File(coverPath),
-                    contentDescription = "听书控制",
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.size(32.dp)
                 )
@@ -370,7 +405,7 @@ private fun ListenOrbCore(
                 Surface(shape = CircleShape, color = palette.accentContainer) {
                     Icon(
                         imageVector = Icons.Outlined.Headphones,
-                        contentDescription = "听书控制",
+                        contentDescription = null,
                         tint = palette.accent,
                         modifier = Modifier.padding(7.dp).size(18.dp)
                     )

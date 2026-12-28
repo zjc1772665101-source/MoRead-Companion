@@ -98,7 +98,7 @@ feature/reader/ReaderEpubImageDialog.kt	12
 feature/reader/ReaderHardwareKeys.kt	16
 feature/reader/ReaderKnowledgeSheet.kt	108
 feature/reader/ReaderKnowledgeViewModel.kt	5
-feature/reader/ReaderListenOrb.kt	13
+feature/reader/ReaderListenOrb.kt	11
 feature/reader/ReaderNavigationSheets.kt	9
 feature/reader/ReaderPane.kt	2
 feature/reader/ReaderPhysicalKeysSheet.kt	35

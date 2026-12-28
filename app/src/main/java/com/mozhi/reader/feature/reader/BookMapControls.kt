@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -198,46 +199,30 @@ internal fun BookMapPanel(
     }
     val horizontalPadding = if (palette == null) 16.dp else 20.dp
     val verticalPadding = if (palette == null) 13.dp else 4.dp
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
-        verticalAlignment = Alignment.CenterVertically
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = verticalPadding)
     ) {
-        Column(Modifier.weight(1f)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 stringResource(R.string.story_map_title),
+                modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleSmall,
                 color = palette?.onBackground ?: MaterialTheme.colorScheme.onSurface
             )
-            Text(
-                status,
-                style = MaterialTheme.typography.bodySmall,
-                color = palette?.muted ?: MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        if (!active) {
             TextButton(
-                onClick = { whole = false; consent = null; sourceFailed = false; open = true },
-                enabled = available,
+                onClick = {
+                    if (active) pause() else { whole = false; consent = null; sourceFailed = false; open = true }
+                },
+                enabled = active || available,
+                colors = ButtonDefaults.textButtonColors(contentColor = palette?.accent ?: MaterialTheme.colorScheme.primary),
                 modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-            ) {
-                Text(
-                    stringResource(R.string.story_map_action_prepare),
-                    color = palette?.accent ?: MaterialTheme.colorScheme.primary
-                )
-            }
-        } else {
-            TextButton(
-                onClick = pause,
-                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-            ) {
-                Text(
-                    stringResource(R.string.story_map_action_pause),
-                    color = palette?.accent ?: MaterialTheme.colorScheme.primary
-                )
-            }
+            ) { Text(stringResource(if (active) R.string.story_map_action_pause else R.string.story_map_action_prepare)) }
         }
+        Text(
+            status,
+            style = MaterialTheme.typography.bodySmall,
+            color = palette?.muted ?: MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
     if (open) {
         val confirmed = consent

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="listen_orb_controls">听书控制</string>
+    <string name="listen_orb_expand">展开播放控制</string>
+    <string name="listen_orb_collapse">收起播放控制</string>
+    <string name="listen_orb_open_player">打开听书页</string>
+    <string name="recap_preview_loading">正在读取前情…</string>
+    <string name="recap_preview_retry">重新读取</string>
+    <string name="recap_preview_error">暂时读不到前情，可以在这里重试。</string>
+</resources>
