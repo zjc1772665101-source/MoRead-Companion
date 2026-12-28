@@ -14,6 +14,8 @@
   <img src="https://img.shields.io/badge/AI-BYOK-555" alt="自带模型服务" />
 </p>
 
+**[下载 Android 安装包（26.6 MB）](https://github.com/zjc1772665101-source/MoRead-Companion/releases/download/v1.6.0-companion.1/MoRead-Companion-1.6.0-companion.1-vc90.apk)** · [版本说明及校验文件](https://github.com/zjc1772665101-source/MoRead-Companion/releases/tag/v1.6.0-companion.1)
+
 [使用指南](COMPANION.md) · [功能与设计细节](README.zh-CN.md) · [原版项目](https://github.com/ovo066/MoRead)
 
 ## 为什么做这个分支？
@@ -52,7 +54,7 @@
 
 ## 立即开始
 
-1. 从源码构建并安装应用，手机上的名称为「墨汁 · 共读」。它拥有独立包名，可与原版并存。
+1. 从 [Release](https://github.com/zjc1772665101-source/MoRead-Companion/releases/tag/v1.6.0-companion.1) 下载并安装 APK，手机上的名称为「墨汁 · 共读」。它拥有独立包名，可与原版并存。
 2. 导入一本 TXT 或 EPUB 电子书，配置自己的 AI 服务。
 3. 在阅读页打开 **目录 → 大纲 → 故事地图**，按需整理已读或预处理整本。
 4. 在 AI 主动行为设置中开启随读段评与「读到再聊」，根据喜好调整频率。
@@ -61,9 +63,9 @@
 
 详细配置路径见[使用指南](COMPANION.md)。
 
-## 从源码构建
+首个公开版本为 `v1.6.0-companion.1`，目前标记为预发布，采用本分支独立正式签名。若此前装过不同签名的共读 Debug 测试包，Android 不允许直接覆盖；请先确认个人数据能够备份恢复，不要直接卸载。正式版以后可在应用内「检查更新」查看本仓库的发布版本。
 
-当前公开的是源码，尚未发布本分支的正式签名安装包。
+## 从源码构建
 
 需要 JDK 21、Android SDK 37 和 Build Tools 37.0.0。在 Windows 项目根目录执行：
 
@@ -79,7 +81,7 @@
 
 ## 项目状态
 
-当前增强版为 `1.6.0-companion.1`。Windows 原生构建及 97 项相关回归测试通过，Android 15 模拟器已验证故事地图断点恢复、回读防剧透、句级批注与继续聊天的基本链路。长篇真实作品中的记忆质量、发言分寸和设备耗电仍需要实际使用检验。更多细节见[功能与设计细节](README.zh-CN.md)。
+当前增强版为 `1.6.0-companion.1`。Windows 原生构建及 204 项相关回归测试通过。正式签名的 R8 优化包已在 Android 15 模拟器验证与原版并存、整书故事地图、跨章检索、回读防剧透、更新检查入口和同签名覆盖安装后数据保留。长篇真实作品中的记忆质量、发言分寸和设备耗电仍需要实际使用检验。更多细节见[功能与设计细节](README.zh-CN.md)。
 
 ## 致谢与许可
 
