@@ -1,5 +1,6 @@
 package com.mozhi.reader.ai.companion
 
+import com.mozhi.reader.ai.client.AiTask
 import com.mozhi.reader.ai.agent.AgentEvent
 import com.mozhi.reader.ai.agent.AgentLoop
 import com.mozhi.reader.ai.agent.LibraryCompanionToolset
@@ -57,7 +58,7 @@ class LibraryCompanionRunnerTest {
     }
 
     @Test fun eventFirstCommitRemainsVisibleAndCannotDuplicateOnReplay() = runBlocking {
-        every { loop.run(any(), any(), any(), any(), any(), any()) } returns flow {
+        every { loop.run(any(), any(), any(), any(), 4, any(), task = AiTask.LIBRARY) } returns flow {
             emit(AgentEvent.RoundStarted("r1"))
             emit(AgentEvent.Text("完整回复"))
             emit(AgentEvent.RoundCommitted(committed))
@@ -74,7 +75,7 @@ class LibraryCompanionRunnerTest {
     }
 
     @Test fun stoppingPersistsPartialOnceAndWaitsBeforeRemovingGenerationOwnership() = runBlocking {
-        every { loop.run(any(), any(), any(), any(), any(), any()) } returns flow {
+        every { loop.run(any(), any(), any(), any(), 4, any(), task = AiTask.LIBRARY) } returns flow {
             emit(AgentEvent.RoundStarted("r1"))
             emit(AgentEvent.Text("未完的回复"))
             awaitCancellation()
@@ -97,13 +98,13 @@ class LibraryCompanionRunnerTest {
         assertTrue(runCatching { runner.send(conversation, "问题") }.isFailure)
         assertTrue(runner.states.value.isEmpty())
         coVerify(exactly = 0) { chats.appendUserMessage(any(), any(), any(), any(), any(), any(), any()) }
-        verify(exactly = 0) { loop.run(any(), any(), any(), any(), any(), any()) }
+        verify { loop wasNot Called }
     }
 
     @Test fun reloadedConversationOwnsPersonaAndInvalidTypesFailBeforeAppending() = runBlocking {
         coEvery { chats.getConversation(1) } returns conversation.copy(personaId = 8)
         coEvery { personas.getPersona(8) } returns PersonaEntity(id = 8, name = "此刻的角色", personality = "安静", isRoleplay = true, createdAt = 1)
-        every { loop.run(any(), any(), any(), any(), any(), any()) } returns flow {
+        every { loop.run(any(), any(), any(), any(), 4, any(), task = AiTask.LIBRARY) } returns flow {
             emit(AgentEvent.RoundStarted("r1")); emit(AgentEvent.RoundCommitted(committed))
         }
         runner.send(conversation, "你好")
@@ -116,7 +117,7 @@ class LibraryCompanionRunnerTest {
     }
 
     @Test fun stopDoesNotPersistUnverifiedTextAfterTheSourceIsRevised() = runBlocking {
-        every { loop.run(any(), any(), any(), any(), any(), any()) } returns flow {
+        every { loop.run(any(), any(), any(), any(), 4, any(), task = AiTask.LIBRARY) } returns flow {
             emit(AgentEvent.RoundStarted("r1")); emit(AgentEvent.Text("尚未核实")); awaitCancellation()
         }
         runner.send(conversation, "问题")
@@ -134,7 +135,7 @@ class LibraryCompanionRunnerTest {
         coEvery { chats.getMessages(1) } returns listOf(user)
         coEvery { chats.prepareRetry(2) } returns 1
         coEvery { chats.ensureUserRoundId(2) } returns "original-user"
-        every { loop.run(any(), any(), any(), any(), any(), any()) } returns flow {
+        every { loop.run(any(), any(), any(), any(), 4, any(), task = AiTask.LIBRARY) } returns flow {
             emit(AgentEvent.RoundStarted("r1")); emit(AgentEvent.RoundCommitted(committed))
         }
         runner.retry(1)
@@ -149,11 +150,11 @@ class LibraryCompanionRunnerTest {
         coEvery { guard.refresh(any()) } throws IllegalStateException("阅读范围已重置")
         assertTrue(runCatching { runner.reroll(1, 9) }.isFailure)
         coVerify(exactly = 0) { chats.prepareReroll(any()) }
-        verify(exactly = 0) { loop.run(any(), any(), any(), any(), any(), any()) }
+        verify { loop wasNot Called }
     }
 
     @Test fun editingAnAssistantClearsEventFirstCopiesAndRunningHistoryIsLocked() = runBlocking {
-        every { loop.run(any(), any(), any(), any(), any(), any()) } returns flow {
+        every { loop.run(any(), any(), any(), any(), 4, any(), task = AiTask.LIBRARY) } returns flow {
             emit(AgentEvent.RoundStarted("r1")); emit(AgentEvent.RoundCommitted(committed))
         }
         runner.send(conversation, "问题")
@@ -162,7 +163,7 @@ class LibraryCompanionRunnerTest {
         coEvery { chats.editMessage(9, "新版回答") } returns com.mozhi.reader.ai.chat.MessageEditResult(1, "assistant", false)
         runner.editMessage(1, 9, "新版回答")
         assertNull(runner.states.value[1])
-        every { loop.run(any(), any(), any(), any(), any(), any()) } returns flow { awaitCancellation() }
+        every { loop.run(any(), any(), any(), any(), 4, any(), task = AiTask.LIBRARY) } returns flow { awaitCancellation() }
         runner.send(conversation, "新问题")
         assertTrue(runCatching { runner.deleteMessage(1, 9) }.isFailure)
         coVerify(exactly = 0) { chats.deleteMessage(any()) }
