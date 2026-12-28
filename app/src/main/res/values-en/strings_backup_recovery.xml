@@ -1,0 +1,5 @@
+<resources>
+    <string name="restore_recovery_title">Library recovery paused</string>
+    <string name="restore_recovery_message">Your files remain on this device. Check available storage, then restart to retry recovery.</string>
+    <string name="restore_recovery_retry">Restart and retry</string>
+</resources>

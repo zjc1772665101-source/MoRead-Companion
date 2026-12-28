@@ -38,6 +38,21 @@ object StorageModule {
             MoReadDatabase::class.java,
             "moread.db"
         )
+            .apply {
+                // Restoring failed before reaching a coherent catalog. Workers can resolve DAOs,
+                // but no worker, activity or service may open a partly restored DB.
+                if (com.mozhi.reader.core.backup.BackupRestoreBootstrap.recoveryBlocked) {
+                    openHelperFactory { config ->
+                        val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(config)
+                        object : androidx.sqlite.db.SupportSQLiteOpenHelper by helper {
+                            override val readableDatabase: androidx.sqlite.db.SupportSQLiteDatabase
+                                get() = error("书库恢复尚未完成")
+                            override val writableDatabase: androidx.sqlite.db.SupportSQLiteDatabase
+                                get() = error("书库恢复尚未完成")
+                        }
+                    }
+                }
+            }
             .addMigrations(
                 DatabaseMigrations.Migration1To2,
                 DatabaseMigrations.Migration2To3,

@@ -59,6 +59,48 @@ class CompanionRestoreTest {
         assertFalse(stage.exists())
     }
 
+    @Test fun unrecoverableRollbackPreservesBothCopiesAndBlocksLibraryUntilRetry() {
+        val stage = BackupArchiveManager.preparedRestoreDirectory(context)
+        val db = context.getDatabasePath(BackupArchiveManager.DATABASE_NAME)
+        val incoming = File(stage, BackupArchiveManager.DATABASE_ENTRY)
+        val saved = File(stage, ".previous/db")
+        for ((f, body) in listOf(db to "unexpected-target", incoming to "incoming", saved to "old")) {
+            f.parentFile!!.mkdirs(); f.writeText(body)
+        }
+        assertFalse(BackupRestoreBootstrap.applyPending(context))
+        assertTrue(BackupRestoreBootstrap.recoveryBlocked)
+        assertEquals("old", saved.readText())
+        assertEquals("incoming", incoming.readText())
+        val guarded = com.mozhi.reader.core.di.StorageModule.provideDatabase(context)
+        try {
+            assertTrue(runCatching { guarded.openHelper.writableDatabase }.isFailure)
+            assertEquals("unexpected-target", db.readText())
+        } finally { guarded.close() }
+        assertTrue(File(context.noBackupFilesDir, "restore/restore-error.txt").isFile)
+        assertTrue(db.delete()) // clear synthetic conflict only
+        assertTrue(BackupRestoreBootstrap.applyPending(context))
+        assertFalse(BackupRestoreBootstrap.recoveryBlocked)
+        assertEquals("incoming", db.readText())
+    }
+
+    @Test fun invalidLegacyArchiveCannotReplaceCurrentDatabase() {
+        val db = context.getDatabasePath(BackupArchiveManager.DATABASE_NAME)
+        db.parentFile!!.mkdirs(); db.writeText("original")
+        val legacy = BackupArchiveManager.pendingRestoreFile(context)
+        legacy.parentFile!!.mkdirs()
+        java.util.zip.ZipOutputStream(legacy.outputStream()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry(BackupArchiveManager.MANIFEST_ENTRY))
+            zip.write("""{"createdAt":1,"databaseVersion":1,"appVersion":"old"}""".toByteArray())
+            zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry(BackupArchiveManager.DATABASE_ENTRY))
+            zip.closeEntry()
+        }
+        assertTrue(BackupRestoreBootstrap.applyPending(context))
+        assertEquals("original", db.readText())
+        assertFalse(BackupArchiveManager.preparedRestoreDirectory(context).exists())
+        assertTrue(File(context.noBackupFilesDir, "restore/restore-error.txt").isFile)
+    }
+
     @Test fun archiveWithEmptyDatabaseDoesNotDisplacePreparedOrCurrentLibrary() = runBlocking {
         val db = Room.databaseBuilder(context, MoReadDatabase::class.java, BackupArchiveManager.DATABASE_NAME)
             .allowMainThreadQueries().build()

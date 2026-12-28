@@ -166,54 +166,6 @@ class BackupArchiveManager @Inject constructor(
         validateArchive(file)
     }
 
-    // Opening a partial SQLite file as a live Room database can destroy the only good copy.
-    // Verify the actual staged payload, not just its ZIP entry and the manifest's claimed version.
-    private fun verifyStagedDatabase(file: File, expectedVersion: Int) {
-        require(file.isFile && file.length() >= 100) { "备份数据库为空或不完整" }
-        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-            require(db.version == expectedVersion && db.version > 0) { "备份数据库版本与清单不一致" }
-            db.rawQuery("PRAGMA quick_check(1)", null).use {
-                require(it.moveToFirst() && it.getString(0) == "ok") { "备份数据库损坏" }
-            }
-            db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='books'", null).use {
-                require(it.moveToFirst()) { "备份缺少书库数据表" }
-            }
-        }
-    }
-
-    private fun validateArchive(file: File): BackupManifest {
-        require(file.isFile) { "备份文件不存在" }
-        var entryCount = 0
-        var expandedBytes = 0L
-        var manifest: BackupManifest? = null
-        var hasDatabase = false
-        ZipFile(file).use { zip ->
-            val entries = zip.entries()
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                entryCount++
-                require(entryCount <= MAX_ENTRIES) { "备份文件包含过多条目" }
-                require(isSafeBackupEntry(entry.name)) { "备份文件包含非法路径" }
-                entry.size.takeIf { it > 0 }?.let {
-                    expandedBytes += it
-                    require(expandedBytes <= MAX_EXPANDED_BYTES) { "备份文件过大" }
-                }
-                if (entry.name == DATABASE_ENTRY) hasDatabase = true
-                if (entry.name == MANIFEST_ENTRY) {
-                    manifest = zip.getInputStream(entry).bufferedReader().use { reader ->
-                        JSON.decodeFromString(BackupManifest.serializer(), reader.readText())
-                    }
-                }
-            }
-        }
-        val value = manifest ?: error("不是墨知备份：缺少清单")
-        require(value.formatVersion <= CURRENT_FORMAT_VERSION) { "备份格式来自更新版本，请先升级应用" }
-        require(value.databaseVersion <= CURRENT_DATABASE_VERSION) { "数据库来自更新版本，请先升级应用" }
-        require(value.packageName == BuildConfig.APPLICATION_ID) { "备份不属于墨知" }
-        require(hasDatabase) { "备份缺少数据库" }
-        return value
-    }
-
     private fun ZipOutputStream.writeText(path: String, value: String) {
         putNextEntry(ZipEntry(path))
         write(value.toByteArray())
@@ -252,6 +204,54 @@ class BackupArchiveManager @Inject constructor(
     }
 
     companion object {
+        // Opening a partial SQLite file as a live Room database can destroy the only good copy.
+        // Verify the actual staged payload, not just its ZIP entry and the manifest's claimed version.
+        internal fun verifyStagedDatabase(file: File, expectedVersion: Int) {
+            require(file.isFile && file.length() >= 100) { "备份数据库为空或不完整" }
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                require(db.version == expectedVersion && db.version > 0) { "备份数据库版本与清单不一致" }
+                db.rawQuery("PRAGMA quick_check(1)", null).use {
+                    require(it.moveToFirst() && it.getString(0) == "ok") { "备份数据库损坏" }
+                }
+                db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='books'", null).use {
+                    require(it.moveToFirst()) { "备份缺少书库数据表" }
+                }
+            }
+        }
+
+        internal fun validateArchive(file: File): BackupManifest {
+            require(file.isFile) { "备份文件不存在" }
+            var entryCount = 0
+            var expandedBytes = 0L
+            var manifest: BackupManifest? = null
+            var hasDatabase = false
+            ZipFile(file).use { zip ->
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    entryCount++
+                    require(entryCount <= MAX_ENTRIES) { "备份文件包含过多条目" }
+                    require(isSafeBackupEntry(entry.name)) { "备份文件包含非法路径" }
+                    entry.size.takeIf { it > 0 }?.let {
+                        expandedBytes += it
+                        require(expandedBytes <= MAX_EXPANDED_BYTES) { "备份文件过大" }
+                    }
+                    if (entry.name == DATABASE_ENTRY) hasDatabase = true
+                    if (entry.name == MANIFEST_ENTRY) {
+                        manifest = zip.getInputStream(entry).bufferedReader().use { reader ->
+                            JSON.decodeFromString(BackupManifest.serializer(), reader.readText())
+                        }
+                    }
+                }
+            }
+            val value = manifest ?: error("不是墨知备份：缺少清单")
+            require(value.formatVersion <= CURRENT_FORMAT_VERSION) { "备份格式来自更新版本，请先升级应用" }
+            require(value.databaseVersion <= CURRENT_DATABASE_VERSION) { "数据库来自更新版本，请先升级应用" }
+            require(value.packageName == BuildConfig.APPLICATION_ID) { "备份不属于墨知" }
+            require(hasDatabase) { "备份缺少数据库" }
+            return value
+        }
+
         internal const val TASK_ENTRY = "files/.companion-backup/tasks.json"
         internal const val USAGE_ENTRY = "files/.companion-backup/usage.db"
         internal const val CLEAN_USAGE = "usage-restored.db"
@@ -409,7 +409,24 @@ object BackupRestoreBootstrap {
         }
     }
 
-    fun applyPending(context: Context) {
+    @Volatile var recoveryBlocked: Boolean = false
+        private set
+
+    fun applyPending(context: Context): Boolean {
+        recoveryBlocked = try {
+            applyPendingOrThrow(context)
+            false
+        } catch (error: Exception) {
+            // Only reach here when we cannot establish a coherent library. Leave the journal
+            // and both copies alone; writing diagnostics must not itself abort startup.
+            runCatching { File(context.noBackupFilesDir, "restore/restore-error.txt").writeText(error.stackTraceToString()) }
+            android.util.Log.e("BackupRestore", "Restore paused; library unavailable until retry")
+            true
+        }
+        return !recoveryBlocked
+    }
+
+    private fun applyPendingOrThrow(context: Context) {
         val root = File(context.noBackupFilesDir, "restore")
         val prepared = BackupArchiveManager.preparedRestoreDirectory(context)
         val legacy = BackupArchiveManager.pendingRestoreFile(context)
@@ -424,8 +441,9 @@ object BackupRestoreBootstrap {
             try {
                 unpacking.deleteRecursively()
                 unpacking.mkdirs()
+                val manifest = BackupArchiveManager.validateArchive(legacy)
                 extractArchive(legacy, unpacking)
-                check(File(unpacking, BackupArchiveManager.DATABASE_ENTRY).isFile) { "恢复包缺少数据库" }
+                BackupArchiveManager.verifyStagedDatabase(File(unpacking, BackupArchiveManager.DATABASE_ENTRY), manifest.databaseVersion)
                 move(unpacking, prepared)
             } catch (error: Exception) {
                 File(root, "restore-error.txt").writeText(error.message ?: "恢复失败")

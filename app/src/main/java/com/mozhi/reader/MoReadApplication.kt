@@ -33,7 +33,11 @@ class MoReadApplication : Application() {
 
     override fun onCreate() {
         // 待恢复包必须先于 Hilt component 创建；否则 Room/DataStore 可能已经持有旧文件句柄。
-        BackupRestoreBootstrap.applyPending(this)
+        if (!BackupRestoreBootstrap.applyPending(this)) {
+            // UI can explain the interruption. Do not start indexing, imports or other book work.
+            super.onCreate()
+            return
+        }
         // 早于任何经 Application Context 取字符串的组件（Worker、通知、Hilt 单例）。
         AppLocales.applyToApplication(this)
         super.onCreate()

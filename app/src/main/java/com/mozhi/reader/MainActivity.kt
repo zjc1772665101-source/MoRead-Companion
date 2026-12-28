@@ -91,6 +91,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (com.mozhi.reader.core.backup.BackupRestoreBootstrap.recoveryBlocked) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.restore_recovery_title)
+                .setMessage(R.string.restore_recovery_message)
+                .setPositiveButton(R.string.restore_recovery_retry) { _, _ ->
+                    com.mozhi.reader.feature.settings.scheduleRestart(this)
+                }
+                .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
+                .setCancelable(false)
+                .show()
+            return
+        }
         externalDictionaryVisible.value = savedInstanceState?.getBoolean("external-dictionary-visible") ?: false
         externalDictionaryConsumed = savedInstanceState?.getBoolean("external-dictionary-consumed") ?: false
         if (!externalDictionaryConsumed) acceptFileIntent(intent)
@@ -192,6 +204,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (com.mozhi.reader.core.backup.BackupRestoreBootstrap.recoveryBlocked) return
         setIntent(intent)
         externalDictionaryConsumed = false
         acceptFileIntent(intent)

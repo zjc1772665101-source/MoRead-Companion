@@ -385,7 +385,7 @@ private fun RemoteBackupRow(backup: RemoteBackup, onRestore: () -> Unit) {
     }
 }
 
-private fun scheduleRestart(context: Context) {
+internal fun scheduleRestart(context: Context) {
     val intent = Intent(context, MainActivity::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
     val pending = PendingIntent.getActivity(

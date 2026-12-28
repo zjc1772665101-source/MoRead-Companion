@@ -1,0 +1,5 @@
+<resources>
+    <string name="restore_recovery_title">书库恢复尚未完成</string>
+    <string name="restore_recovery_message">资料仍保留在本机。请确认存储空间充足，再重新启动以继续恢复。</string>
+    <string name="restore_recovery_retry">重启并重试</string>
+</resources>
