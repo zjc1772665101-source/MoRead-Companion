@@ -89,7 +89,12 @@ class AnnotationDiscussionService @Inject constructor(
             val transcript = buildDiscussionTranscript(annotation, replies, personaNames)
             val story = try {
                 val budget = settingsRepository.companionAutonomySettings.first().annotationLimitsFor(bookId).context.budgetChars / 3
-                storyMemoryShelf.forChat(bookId, scope, listOf(annotation.selectedText, replies.lastOrNull()?.contentMarkdown.orEmpty()).joinToString("\n"), budget.coerceIn(2000,12000))
+                val query = listOf(
+                    annotation.selectedText,
+                    annotation.note,
+                    replies.lastOrNull()?.contentMarkdown.orEmpty()
+                ).filter { it.isNotBlank() }.joinToString("\n")
+                storyMemoryShelf.forChat(bookId, scope, query, budget.coerceIn(2000, 12000))
             } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { "" }
             guard.validate()
             val system = buildDiscussionSystemPrompt(

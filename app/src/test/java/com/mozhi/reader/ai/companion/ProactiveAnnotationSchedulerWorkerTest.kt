@@ -149,6 +149,40 @@ class ProactiveAnnotationSchedulerWorkerTest {
         f.scheduler.requestLiveDecision(1,0,9,29);runCurrent()
         coVerify(exactly=0) { f.service.generateForChapter(any(),any(),any(),any(),any(),any(),any()) }
     }
+
+    @Test fun explicitRetryUnblocksExhaustedFailedJobAndPreservesCommittedParagraphs() = runTest {
+        val f = Fixture(backgroundScope)
+        f.autonomy.value = f.autonomy.value.copy(annotationLimits = f.autonomy.value.annotationLimits.copy(aheadChapters = 0))
+        val rev = ProactiveAnnotationParagraphs.revision(f.body)
+        val exhausted = ProactiveAnnotationJobEntity(
+            id = 1, bookId = 1, chapterIndex = 0, personaId = 3, sourceRevision = rev,
+            status = "FAILED", attempts = 2, doneParagraphEnds = "[12]", failureReason = "generation_failed",
+            createdAt = 1, updatedAt = 10
+        )
+        val corrupt = ProactiveAnnotationJobEntity(
+            id = 2, bookId = 1, chapterIndex = 1, personaId = 3, sourceRevision = rev,
+            status = "FAILED", attempts = 2, doneParagraphEnds = "broken", failureReason = "invalid_paragraph_ledger",
+            createdAt = 1, updatedAt = 20
+        )
+        f.ledger.rows[1] = exhausted
+        f.ledger.rows[2] = corrupt
+        val requests = mutableListOf<ProactiveAnnotationRequest>()
+        coEvery { f.service.generateForChapter(capture(requests), any(), any(), any(), any(), any(), any()) } returns
+            ProactiveAnnotationGenerationResult(false, false)
+
+        f.scheduler.onChapterEntered(1, 0); runCurrent()
+        assertTrue(requests.isEmpty())
+
+        assertEquals(1, f.ledger.allowRetry(1))
+        assertEquals("FAILED", f.ledger.rows[2]?.status)
+        assertEquals("invalid_paragraph_ledger", f.ledger.rows[2]?.failureReason)
+
+        f.scheduler.resumeBook(1); runCurrent()
+        assertEquals(1, requests.size)
+        assertEquals(setOf(12), requests.single().doneParagraphEnds)
+        assertEquals("DONE", f.ledger.rows[1]?.status)
+    }
+
     private class Ledger : ProactiveAnnotationJobDao {
         val rows = linkedMapOf<Long, ProactiveAnnotationJobEntity>()
         var dailyCount = 0
@@ -159,6 +193,22 @@ class ProactiveAnnotationSchedulerWorkerTest {
         override suspend fun deleteForBook(bookId: Long) { rows.entries.removeAll { it.value.bookId == bookId } }
         override suspend fun find(bookId: Long, chapterIndex: Int, personaId: Long, revision: String) =
             rows.values.firstOrNull { it.bookId == bookId && it.chapterIndex == chapterIndex && it.personaId == personaId && it.sourceRevision == revision }
+        override fun observeLatest(bookId: Long) = kotlinx.coroutines.flow.flowOf(
+            rows.values.filter { it.bookId == bookId }.maxWithOrNull(compareBy<ProactiveAnnotationJobEntity>({ it.updatedAt }, { it.id }))
+        )
+        override fun observeRetryableFailedCount(bookId: Long) = kotlinx.coroutines.flow.flowOf(
+            rows.values.count { it.bookId == bookId && it.status == "FAILED" && it.failureReason != "invalid_paragraph_ledger" }
+        )
+        override suspend fun allowRetry(bookId: Long): Int {
+            var count = 0
+            rows.replaceAll { _, job ->
+                if (job.bookId == bookId && job.status == "FAILED" && job.failureReason != "invalid_paragraph_ledger") {
+                    count++
+                    job.copy(attempts = 0, status = "PAUSED", failureReason = null)
+                } else job
+            }
+            return count
+        }
         override suspend fun insert(job: ProactiveAnnotationJobEntity): Long {
             if (find(job.bookId, job.chapterIndex, job.personaId, job.sourceRevision) != null) return -1
             val id = rows.size + 1L; rows[id] = job.copy(id = id); return id

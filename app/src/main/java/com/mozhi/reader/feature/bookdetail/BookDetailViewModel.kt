@@ -5,6 +5,8 @@ import com.mozhi.reader.ui.requireBookId
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mozhi.reader.ai.knowledge.BookStoryCoverage
+import com.mozhi.reader.ai.knowledge.ChapterKnowledgeRepository
 import com.mozhi.reader.core.database.entity.AnnotationEntity
 import com.mozhi.reader.core.database.entity.BookEntity
 import com.mozhi.reader.core.database.entity.BookReadState
@@ -43,11 +45,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
@@ -75,8 +79,10 @@ data class BookDetailUiState(
     val audiobookRoleNames: List<String> = emptyList(),
     /** 按字符算全书进度所需的累计值；null 时进度环自动回落按章公式。 */
     val readSpan: BookReadSpan? = null,
-    /** 段评主动行为开关与本书生效额度，详情页那张「本书随读段评」卡要用。 */
+    /** 段评主动行为开关与本书生效额度，详情页「本书共读」卡要用。 */
     val autonomy: CompanionAutonomySettings = CompanionAutonomySettings(),
+    /** 本书故事地图已验证覆盖进度；未完成核对或读取失败时为 null，不阻断详情页首屏。 */
+    val storyCoverage: BookStoryCoverage? = null,
     val description: String = "",
     val isLoading: Boolean = true,
     val isWorking: Boolean = false
@@ -110,6 +116,7 @@ class BookDetailViewModel @Inject constructor(
     private val noteExporter: NoteExporter,
     private val shelfRepository: ShelfOrganizationRepository,
     private val audiobookRepository: AudiobookRepository,
+    private val chapterKnowledgeRepository: ChapterKnowledgeRepository,
     personaDao: com.mozhi.reader.core.database.dao.PersonaDao
 ) : ViewModel() {
     private val bookId: Long = savedStateHandle.requireBookId()
@@ -186,7 +193,8 @@ class BookDetailViewModel @Inject constructor(
         val audiobookChapters: List<com.mozhi.reader.core.database.entity.AudiobookChapterEntity>,
         val audiobookRoles: List<com.mozhi.reader.core.database.entity.AudiobookRoleEntity>,
         val readSpan: BookReadSpan?,
-        val autonomy: CompanionAutonomySettings
+        val autonomy: CompanionAutonomySettings,
+        val storyCoverage: BookStoryCoverage?
     )
 
     private val bookDescription = combine(
@@ -212,13 +220,24 @@ class BookDetailViewModel @Inject constructor(
         DetailExtras(
             settings, shelf, audiobookChapters, audiobookRoles,
             readSpan = null,
-            autonomy = CompanionAutonomySettings()
+            autonomy = CompanionAutonomySettings(),
+            storyCoverage = null
         )
     }.combine(libraryRepository.observeBookReadSpan(bookId)) { extras, readSpan ->
         // combine 的强类型重载只到五元，后面的流各自再并一次。
         extras.copy(readSpan = readSpan)
     }.combine(settingsRepository.companionAutonomySettings) { extras, autonomy ->
         extras.copy(autonomy = autonomy)
+    }.combine(
+        chapterKnowledgeRepository.observeCoverage(bookId)
+            .map<BookStoryCoverage, BookStoryCoverage?> { it }
+            .catch { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                emit(null)
+            }
+            .onStart { emit(null) }
+    ) { extras, storyCoverage ->
+        extras.copy(storyCoverage = storyCoverage)
     }
 
     init {
@@ -259,6 +278,7 @@ class BookDetailViewModel @Inject constructor(
             audiobookRoleNames = extras.audiobookRoles.map { it.name },
             readSpan = extras.readSpan,
             autonomy = extras.autonomy,
+            storyCoverage = extras.storyCoverage,
             description = description,
             isLoading = false,
             isWorking = isWorking

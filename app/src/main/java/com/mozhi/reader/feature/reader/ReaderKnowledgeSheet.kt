@@ -177,19 +177,15 @@ internal fun ReaderKnowledgePages(
     val book = state.snapshot.book
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            ReaderKnowledgeTabs(tab, palette, onDismiss,
+            ReaderKnowledgeTabs(
+                selectedTab = tab,
+                palette = palette,
+                onDismiss = onDismiss,
                 bookTitle = book?.title.orEmpty(),
                 position = if (chapters.isEmpty()) "" else stringResource(R.string.toc_position, currentChapterIndex + 1, chapters.size),
-                coverPath = book?.coverPath
+                coverPath = book?.coverPath,
+                onOpenBookCompanion = actions.openBookCompanion
             ) { tab = it }
-            Row(Modifier.fillMaxWidth().clickable(onClick = actions.openBookCompanion).padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("本书共读", color = palette.onBackground, style = MaterialTheme.typography.titleSmall)
-                    Text("前情整理、主动段评与检索", color = palette.muted, style = MaterialTheme.typography.bodySmall)
-                }
-                Icon(Icons.Outlined.ChevronRight, null, tint = palette.muted)
-            }
             Box(Modifier.weight(1f)) {
                 pages.SaveableStateProvider("${state.bookId}:$tab") {
                     when (tab) {
@@ -215,7 +211,9 @@ internal const val KNOWLEDGE_BOOKMARKS_TAB = 3
 @Composable
 internal fun ReaderKnowledgeTabs(
     selectedTab: Int, palette: ReaderPalette, onDismiss: () -> Unit = {},
-    bookTitle: String = "", position: String = "", coverPath: String? = null, onSelect: (Int) -> Unit
+    bookTitle: String = "", position: String = "", coverPath: String? = null,
+    onOpenBookCompanion: (() -> Unit)? = null,
+    onSelect: (Int) -> Unit
 ) {
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().height(92.dp).padding(start = 22.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -230,7 +228,36 @@ internal fun ReaderKnowledgeTabs(
                     Text(position, style = MaterialTheme.typography.labelSmall, color = palette.muted, maxLines = 1)
                 }
             }
-            Spacer(Modifier.width(8.dp))
+            if (onOpenBookCompanion != null) {
+                Spacer(Modifier.width(6.dp))
+                Surface(
+                    onClick = onOpenBookCompanion,
+                    shape = CircleShape,
+                    color = palette.accentContainer,
+                    modifier = Modifier.heightIn(min = 44.dp).testTag("toc-book-companion")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.AutoAwesome,
+                            contentDescription = stringResource(R.string.book_companion_toc_chip_desc),
+                            tint = palette.accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            stringResource(R.string.book_companion_toc_chip),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(6.dp))
             Surface(shape = CircleShape, color = palette.onBackground.copy(alpha = if (palette.isDark) 0.10f else 0.05f)) {
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Outlined.Close, stringResource(R.string.toc_close), tint = palette.muted, modifier = Modifier.size(20.dp))
@@ -316,6 +343,23 @@ internal fun ChapterKnowledgePanel(
     val listState = rememberLazyListState()
     Column(Modifier.fillMaxSize()) {
         KnowledgeHeading("章节大纲", "已读可回顾 ${snapshot.chapters.size} 章 · 展开看前情", palette) { information = true }
+        TextButton(
+            onClick = actions.openBookCompanion,
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(R.string.book_companion_outline_hint),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(Icons.Outlined.ChevronRight, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+            }
+        }
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween) {
             FilledTonalButton(onClick = { current?.let { actions.preview(it.chapterIndex) } },

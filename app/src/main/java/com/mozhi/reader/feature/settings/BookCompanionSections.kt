@@ -1,18 +1,35 @@
 package com.mozhi.reader.feature.settings
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.mozhi.reader.core.database.entity.ModelRole
+import com.mozhi.reader.R
+import com.mozhi.reader.ai.embedding.EmbeddingIndexStage
 import com.mozhi.reader.core.database.entity.AiModelType
-import com.mozhi.reader.feature.bookdetail.BookIndexCard
+import com.mozhi.reader.core.database.entity.ModelRole
 import com.mozhi.reader.feature.reader.BookMapControls
-import com.mozhi.reader.ui.components.MoReadSection
 import com.mozhi.reader.ui.components.MoReadBlock
 import com.mozhi.reader.ui.components.MoReadRowDivider
+import com.mozhi.reader.ui.components.MoReadSection
+import com.mozhi.reader.ui.components.MoReadSwitchRow
+import com.mozhi.reader.ui.components.asString
+import com.mozhi.reader.ui.theme.SemanticSlot
 
 internal fun SettingsUiState.assignedChat(role: ModelRole): String? {
     val id = assignments[role] ?: if (role == ModelRole.PROACTIVE_ANNOTATION) assignments[ModelRole.CHEAP] else null
@@ -20,48 +37,86 @@ internal fun SettingsUiState.assignedChat(role: ModelRole): String? {
 }
 
 @Composable
-internal fun BookCompanionStatus(vm: BookCompanionViewModel, settings: SettingsUiState) {
+internal fun BookCompanionStatus(
+    vm: BookCompanionViewModel,
+    settings: SettingsUiState,
+    onEnableShowAiAnnotations: () -> Unit = {}
+) {
     val book by vm.book.collectAsStateWithLifecycle()
     val chapters by vm.chapters.collectAsStateWithLifecycle()
     val coverage by vm.coverage.collectAsStateWithLifecycle()
     val latest by vm.latestJob.collectAsStateWithLifecycle()
+    val retryableFailedCount by vm.retryableFailedCount.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val working by vm.working.collectAsStateWithLifecycle()
     val current = book
     val mapModel = settings.assignedChat(ModelRole.CHEAP)
     val annotationModel = settings.assignedChat(ModelRole.PROACTIVE_ANNOTATION)
     val chatModel = settings.assignedChat(ModelRole.CHAT)
-    MoReadSection(title = current?.title ?: "前情与共读状态") {
+    val unassigned = stringResource(R.string.book_companion_model_unassigned)
+
+    MoReadSection(title = current?.title ?: stringResource(R.string.book_companion_status_section_fallback)) {
         MoReadBlock {
-            Text("一份前情，贯穿聊天、段评和讨论", style = MaterialTheme.typography.titleMedium)
-            Text("未整理也可共读：先检索已读原文；整理后更容易记住人物关系、跨章伏笔和事件。提前整理的未读内容不会提前显示。",
-                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text(
+                stringResource(R.string.book_companion_shared_memory_title),
+                style = MaterialTheme.typography.titleMedium
+            )
+            Text(
+                stringResource(R.string.book_companion_shared_memory_body),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
+            )
         }
-        MoReadRowDivider()
+        MoReadRowDivider(inset = 16.dp)
         when {
-            current == null -> MoReadBlock { Text("正在读取本书…") }
-            current.removedAt != 0L -> MoReadBlock { Text("正文已移除，不能继续生成。") }
-            else -> BookMapControls(current, chapters, coverage = coverage, modelConfigured = mapModel != null)
+            current == null -> MoReadBlock { Text(stringResource(R.string.book_companion_loading_book)) }
+            current.removedAt != 0L -> MoReadBlock { Text(stringResource(R.string.book_companion_book_removed)) }
+            else -> BookMapControls(
+                book = current,
+                chapters = chapters,
+                coverage = coverage,
+                modelConfigured = mapModel != null,
+                modelName = mapModel
+            )
         }
-        MoReadRowDivider()
+        MoReadRowDivider(inset = 16.dp)
         MoReadBlock {
             val enabled = current != null && settings.autonomy.annotationEnabledFor(current.id)
             val status = when {
-                current == null -> "正在读取设置"
-                !enabled -> "主动段评关闭；仍能聊天和查前情"
-                annotationModel == null -> "等待分配主动段评或轻量模型"
-                settings.personas.isEmpty() -> "等待创建伴读角色"
-                latest?.status == "FAILED" -> "最近一次段评未完成；检查模型或网络后可以重试"
-                latest?.status == "PAUSED" || latest?.status == "PENDING" -> "已有未完成段评，返回阅读后继续"
-                !settings.showAiAnnotations -> "段评已开启，但阅读批注显示关闭"
-                else -> "已开启，按本书生成方式处理"
+                current == null -> stringResource(R.string.book_companion_annotation_loading)
+                !enabled -> stringResource(R.string.book_companion_annotation_off)
+                annotationModel == null -> stringResource(R.string.book_companion_annotation_no_model)
+                settings.personas.isEmpty() -> stringResource(R.string.book_companion_annotation_no_persona)
+                retryableFailedCount > 0 -> stringResource(R.string.book_companion_annotation_failed_count, retryableFailedCount)
+                latest?.status == "FAILED" -> stringResource(R.string.book_companion_annotation_failed_latest)
+                latest?.status == "PAUSED" || latest?.status == "PENDING" -> stringResource(R.string.book_companion_annotation_pending)
+                !settings.showAiAnnotations -> stringResource(R.string.book_companion_annotation_hidden_in_reader)
+                else -> stringResource(R.string.book_companion_annotation_ready)
             }
             Text(status, style = MaterialTheme.typography.bodyMedium)
-            Text("聊天：${chatModel ?: "未分配"}；前情：${mapModel ?: "未分配"}；段评：${annotationModel ?: "未分配"}",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (latest?.status == "FAILED" && latest?.failureReason != "invalid_paragraph_ledger" && enabled)
-                TextButton(onClick = vm::retryAnnotations, enabled = !working) { Text("恢复失败段评") }
-            if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
+            Text(
+                stringResource(
+                    R.string.book_companion_models_summary,
+                    chatModel ?: unassigned,
+                    mapModel ?: unassigned,
+                    annotationModel ?: unassigned
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (enabled && !settings.showAiAnnotations) {
+                TextButton(onClick = onEnableShowAiAnnotations) {
+                    Text(stringResource(R.string.book_companion_show_annotations_now))
+                }
+            }
+            if (retryableFailedCount > 0 && enabled && current?.removedAt == 0L) {
+                TextButton(onClick = vm::retryAnnotations, enabled = !working) {
+                    Text(stringResource(R.string.book_companion_retry_annotations))
+                }
+            }
+            message?.let { notice ->
+                Text(notice.asString(), style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }
@@ -74,20 +129,93 @@ internal fun BookCompanionSearch(vm: BookCompanionViewModel) {
     var confirmation by remember { mutableStateOf<String?>(null) }
     val state = progress ?: return
     if (book?.removedAt != 0L) return
-    BookIndexCard(state,
-        onEnabledChange = { enabled ->
-            if (!working) { if (enabled) confirmation = "enable" else vm.setEmbedding(false) }
-        },
-        onRetry = { if (!working) vm.retryEmbedding() },
-        onRebuild = { if (!working) confirmation = "rebuild" })
+    val enabled = state.stage != EmbeddingIndexStage.DISABLED
+    val problem = state.stage == EmbeddingIndexStage.BLOCKED || state.stage == EmbeddingIndexStage.FAILED
+
+    MoReadSection(
+        title = stringResource(R.string.book_companion_semantic_section),
+        icon = Icons.Outlined.Search,
+        tone = SemanticSlot.AI
+    ) {
+        MoReadSwitchRow(
+            title = stringResource(R.string.book_companion_semantic_title),
+            subtitle = stringResource(
+                if (enabled) R.string.book_companion_semantic_on_desc
+                else R.string.book_companion_semantic_off_desc
+            ),
+            checked = enabled,
+            enabled = !working,
+            onCheckedChange = { next ->
+                if (!working) {
+                    if (next) confirmation = "enable" else vm.setEmbedding(false)
+                }
+            }
+        )
+        if (enabled) {
+            MoReadRowDivider(inset = 16.dp)
+            MoReadBlock {
+                val progressLine = when {
+                    state.totalChapters > 0 && state.stage != EmbeddingIndexStage.NOT_CONFIGURED && state.message.isNotBlank() ->
+                        stringResource(R.string.book_companion_semantic_progress, state.indexedChapters, state.totalChapters, state.message)
+                    state.totalChapters > 0 && state.stage != EmbeddingIndexStage.NOT_CONFIGURED ->
+                        stringResource(R.string.book_companion_semantic_chapters, state.indexedChapters, state.totalChapters)
+                    else -> state.message
+                }
+                if (progressLine.isNotBlank()) {
+                    Text(
+                        text = progressLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (problem) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (state.stage == EmbeddingIndexStage.INDEXING || state.stage == EmbeddingIndexStage.QUEUED) {
+                    LinearProgressIndicator(
+                        progress = { state.fraction },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (state.stage != EmbeddingIndexStage.INDEXING && state.stage != EmbeddingIndexStage.NOT_CONFIGURED) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        if (state.stage != EmbeddingIndexStage.READY) {
+                            TextButton(onClick = { if (!working) vm.retryEmbedding() }, enabled = !working) {
+                                Text(stringResource(R.string.book_companion_semantic_retry))
+                            }
+                        }
+                        TextButton(onClick = { if (!working) confirmation = "rebuild" }, enabled = !working) {
+                            Text(stringResource(R.string.book_companion_semantic_rebuild))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     confirmation?.let { action ->
-        AlertDialog(onDismissRequest = { confirmation = null },
-            title = { Text(if (action == "rebuild") "重新建立语义索引？" else "开启语义搜索？") },
-            text = { Text("语义搜索会把本书正文分块发送给 Embedding 服务，可能包括尚未阅读的章节，并可能产生费用。聊天、段评和前情本身不需要它。未读结果仍受防剧透过滤。") },
-            confirmButton = { TextButton(onClick = {
-                confirmation = null
-                if (action == "rebuild") vm.rebuildEmbedding() else vm.setEmbedding(true)
-            }) { Text("确认") } },
-            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("取消") } })
+        AlertDialog(
+            onDismissRequest = { confirmation = null },
+            title = {
+                Text(
+                    stringResource(
+                        if (action == "rebuild") R.string.book_companion_semantic_dialog_rebuild_title
+                        else R.string.book_companion_semantic_dialog_enable_title
+                    )
+                )
+            },
+            text = { Text(stringResource(R.string.book_companion_semantic_dialog_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmation = null
+                    if (action == "rebuild") vm.rebuildEmbedding() else vm.setEmbedding(true)
+                }) { Text(stringResource(R.string.book_companion_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmation = null }) {
+                    Text(stringResource(R.string.book_companion_cancel))
+                }
+            }
+        )
     }
 }

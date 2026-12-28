@@ -248,6 +248,15 @@ class ProactiveAnnotationScheduler @Inject constructor(
         enqueue(trigger)
     }
 
+    /** Re-enqueue active triggers for [bookId] after explicit retry; committed ledgers are preserved. */
+    fun resumeBook(bookId: Long) {
+        val triggers = synchronized(lock) {
+            if (readerBook != bookId) return
+            listOfNotNull(lastEntered, lastCompleted)
+        }
+        triggers.forEach(::enqueue)
+    }
+
     private fun enqueue(trigger: Trigger) {
         val readerEpoch = synchronized(lock) { readerVersion }
         applicationScope.launch {

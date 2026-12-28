@@ -24,11 +24,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mozhi.reader.BuildConfig
+import com.mozhi.reader.R
 import com.mozhi.reader.core.update.AppUpdateInstaller
 
 @Composable
@@ -51,7 +53,7 @@ fun AppUpdatePrompt(viewModel: AppUpdateViewModel = hiltViewModel()) {
     val release = state.update.available?.takeIf { it.tag != dismissedTag } ?: return
     AlertDialog(
         onDismissRequest = { dismissedTag = release.tag },
-        title = { Text("发现新版本 ${release.tag}" + if (release.isPrerelease) "（预发布）" else "") },
+        title = { Text("发现新版本 ${release.tag}" + if (release.isPrerelease) stringResource(R.string.app_update_prerelease_suffix) else "") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(release.title, style = MaterialTheme.typography.titleSmall)
@@ -115,9 +117,9 @@ internal fun AppUpdateCard(viewModel: AppUpdateViewModel = hiltViewModel()) {
                     Text(
                         when {
                             update.error != null -> update.error
-                            update.available != null -> "可更新到 ${update.available.tag}" + if (update.available.isPrerelease) "（预发布）" else ""
-                            update.noReleases -> "共读仓库暂未发布可用安装包"
-                            update.upToDate -> "当前 ${BuildConfig.VERSION_NAME} 已是最新版本" + if (update.latestRelease?.isPrerelease == true) "（预发布）" else ""
+                            update.available != null -> "可更新到 ${update.available.tag}" + if (update.available.isPrerelease) stringResource(R.string.app_update_prerelease_suffix) else ""
+                            update.noReleases -> stringResource(R.string.app_update_no_releases)
+                            update.upToDate -> "当前 ${BuildConfig.VERSION_NAME} 已是最新版本" + if (update.latestRelease?.isPrerelease == true) stringResource(R.string.app_update_prerelease_suffix) else ""
                             else -> "当前版本 ${BuildConfig.VERSION_NAME}"
                         },
                         style = MaterialTheme.typography.bodySmall,

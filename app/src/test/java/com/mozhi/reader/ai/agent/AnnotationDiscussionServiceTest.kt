@@ -24,6 +24,7 @@ class AnnotationDiscussionServiceTest {
     private val masks = mockk<UserMaskStore>()
     private val shelf = mockk<com.mozhi.reader.ai.knowledge.StoryMemoryShelf>()
     private val storyScope = slot<ReadingScope>()
+    private val storyQuery = slot<String>()
     private val history = slot<List<ChatMessage>>()
     private val names = slot<Collection<String>>()
     private val scope = slot<ReadingScope>()
@@ -54,7 +55,7 @@ class AnnotationDiscussionServiceTest {
         every { toolset.forBook(bookId = 1, personaId = 7, enabledTools = capture(names),
             readingScope = capture(scope), memoryScope = capture(memory), readingGuard = any()) } returns emptyList()
         every { loop.runDetached(capture(history), any(), maxRounds = 5, readingGuard = any()) } returns flowOf(AgentEvent.Text("他还记得那份承诺。"))
-        coEvery { shelf.forChat(1, capture(storyScope), any(), any()) } returns "前一章银钥匙的承诺"
+        coEvery { shelf.forChat(1, capture(storyScope), capture(storyQuery), any()) } returns "前一章银钥匙的承诺"
         return AnnotationDiscussionService(loop, toolset, library, annotations, personas, settings, masks, shelf)
     }
 
@@ -66,6 +67,8 @@ class AnnotationDiscussionServiceTest {
         assertEquals(ReadingScope.upto(2, 8), scope.captured)
         assertEquals(MemoryScope(true, false, 42), memory.captured)
         assertEquals(ReadingScope.upto(2, 8), storyScope.captured)
+        assertTrue(storyQuery.captured.contains("承诺"))
+        assertTrue(storyQuery.captured.contains("他怎么又这样了？"))
         assertTrue(history.captured.first().content.orEmpty().contains("前一章银钥匙的承诺"))
         assertTrue(history.captured.first().content.orEmpty().contains("当前可阅读范围截至第 3 章"))
         assertTrue(history.captured.first().content.orEmpty().contains("章未读部分及之后"))

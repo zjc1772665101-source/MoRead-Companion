@@ -121,8 +121,6 @@ import com.mozhi.reader.core.datastore.ReaderImageAsset
 import com.mozhi.reader.core.datastore.PendingReaderImage
 import com.mozhi.reader.ai.media.BookCoverGenerationProgress
 import com.mozhi.reader.ai.media.OnlineBookCover
-import com.mozhi.reader.ai.embedding.BookEmbeddingProgress
-import com.mozhi.reader.ai.embedding.EmbeddingIndexStage
 import com.mozhi.reader.core.library.NoteRepository
 import com.mozhi.reader.ui.components.FrostedSurface
 import com.mozhi.reader.ui.components.ReadingHeatmap
@@ -228,83 +226,6 @@ internal fun ImageLibraryPickerDialog(
             TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
-}
-
-@Composable
-internal fun BookIndexCard(
-    progress: BookEmbeddingProgress,
-    onEnabledChange: (Boolean) -> Unit,
-    onRetry: () -> Unit,
-    onRebuild: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val enabled = progress.stage != EmbeddingIndexStage.DISABLED
-    val problem = progress.stage == EmbeddingIndexStage.BLOCKED ||
-        progress.stage == EmbeddingIndexStage.FAILED
-    FrostedSurface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(moReadMetrics().radiusFor(24)),
-        shadowElevation = 6.dp
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "语义搜索（可选）",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        if (enabled) {
-                            "补充同义词检索。开启会使用 Embedding 服务处理正文分块，可能计费；关闭删除向量，不影响故事地图和本地检索。"
-                        } else {
-                            "已使用本地关键词和故事地图，无需 Embedding 也能共读。"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 3.dp)
-                    )
-                }
-                Switch(checked = enabled, onCheckedChange = onEnabledChange)
-            }
-            if (enabled) {
-                Text(
-                    text = buildString {
-                        if (progress.totalChapters > 0 && progress.stage != EmbeddingIndexStage.NOT_CONFIGURED) {
-                            append("${progress.indexedChapters}/${progress.totalChapters} 章")
-                            if (progress.message.isNotBlank()) append(" · ")
-                        }
-                        append(progress.message)
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (problem) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 10.dp)
-                )
-                if (progress.stage == EmbeddingIndexStage.INDEXING ||
-                    progress.stage == EmbeddingIndexStage.QUEUED
-                ) {
-                    LinearProgressIndicator(
-                        progress = { progress.fraction },
-                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
-                    )
-                }
-                if (progress.stage != EmbeddingIndexStage.INDEXING &&
-                    progress.stage != EmbeddingIndexStage.NOT_CONFIGURED
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        if (progress.stage != EmbeddingIndexStage.READY) {
-                            TextButton(onClick = onRetry) { Text("继续 / 重试") }
-                        }
-                        TextButton(onClick = onRebuild) { Text("重新建立") }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable

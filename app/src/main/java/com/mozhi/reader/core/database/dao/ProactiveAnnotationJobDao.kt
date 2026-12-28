@@ -18,6 +18,9 @@ interface ProactiveAnnotationJobDao {
     @Query("SELECT * FROM proactive_annotation_jobs WHERE bookId = :bookId ORDER BY updatedAt DESC, id DESC LIMIT 1")
     fun observeLatest(bookId: Long): kotlinx.coroutines.flow.Flow<ProactiveAnnotationJobEntity?>
 
+    @Query("SELECT COUNT(*) FROM proactive_annotation_jobs WHERE bookId = :bookId AND status = 'FAILED' AND (failureReason IS NULL OR failureReason != 'invalid_paragraph_ledger')")
+    fun observeRetryableFailedCount(bookId: Long): kotlinx.coroutines.flow.Flow<Int>
+
     @Query("UPDATE proactive_annotation_jobs SET attempts = 0, status = 'PAUSED', failureReason = NULL WHERE bookId = :bookId AND status = 'FAILED' AND (failureReason IS NULL OR failureReason != 'invalid_paragraph_ledger')")
     suspend fun allowRetry(bookId: Long): Int
 

@@ -83,7 +83,15 @@ fun ProactiveAnnotationSettingsScreen(
         viewModel::setAnnotationNotice, viewModel::setAnnotationPersonas, onOpenPrompts, viewModel::toggleAnnotationPersona,
         usedToday, mediaToday, viewModel::setAnnotationInterplay, viewModel::setAnnotationDwell, viewModel::setAnnotationLiveDecision, viewModel::setAnnotationLiveCadence,
         onSetBookActivation = viewModel::setBookAnnotationActivation,
-        bookStatus = { bookViewModel?.let { BookCompanionStatus(it, state) } },
+        bookStatus = {
+            bookViewModel?.let {
+                BookCompanionStatus(
+                    vm = it,
+                    settings = state,
+                    onEnableShowAiAnnotations = { viewModel.setShowAiAnnotations(true) }
+                )
+            }
+        },
         bookSearch = { bookViewModel?.let { BookCompanionSearch(it) } }
     )
 }
@@ -119,7 +127,7 @@ internal fun ProactiveAnnotationSettingsContent(
         if (bookId == null) {
             onSetLimits(next)
         } else {
-            onSetBookLimits(bookId, BookProactiveAnnotationLimits(true, next))
+            onSetBookLimits(bookId, BookProactiveAnnotationLimits(true, next, override?.activation))
         }
     }
 
@@ -133,7 +141,7 @@ internal fun ProactiveAnnotationSettingsContent(
         "context" -> "前文与上下文"
         "limits" -> "数量与额度"
         "notice" -> "伴读弹幕"
-        else -> if (bookId == null) "随读段评" else "本书共读"
+        else -> if (bookId == null) "随读段评" else stringResource(R.string.book_companion_page_title)
     }
     BackHandler(page != "overview") { page = "overview" }
     pages.SaveableStateProvider(page) {
@@ -141,37 +149,69 @@ internal fun ProactiveAnnotationSettingsContent(
             title = title,
             onBack = { if (page == "overview") onBack() else page = "overview" },
             listState = rememberLazyListState(),
-            actions = { IconButton(onClick = { help = true }) { Icon(Icons.Outlined.Info, if (bookId != null && page == "overview") "共读说明" else "段评说明") } }
+            actions = {
+                IconButton(onClick = { help = true }) {
+                    Icon(
+                        Icons.Outlined.Info,
+                        if (bookId != null && page == "overview") stringResource(R.string.book_companion_info_desc) else "段评说明"
+                    )
+                }
+            }
         ) {
             if (!state.isLoaded) return@MoReadSecondaryPage
             if (page == "overview") {
                 if (bookId == null) item {
-                    MoReadSection(title = "默认设置") {
-                        MoReadSwitchRow(icon = Icons.Outlined.BorderColor, title = "随读段评",
-                            subtitle = "各书的默认开关；可以为单本书覆盖",
-                            checked = state.autonomy.proactiveAnnotationsEnabled, onCheckedChange = onSetEnabled)
+                    MoReadSection(title = stringResource(R.string.book_companion_default_section)) {
+                        MoReadSwitchRow(
+                            icon = Icons.Outlined.BorderColor,
+                            title = stringResource(R.string.settings_proactive_annotations),
+                            subtitle = stringResource(R.string.book_companion_default_switch_subtitle),
+                            checked = state.autonomy.proactiveAnnotationsEnabled,
+                            onCheckedChange = onSetEnabled
+                        )
                     }
                 } else {
                     item(key = "book-companion-status") { bookStatus() }
                     item(key = "book-companion-activation") {
-                        MoReadSection(title = "主动段评", footer = "聊天、段评、段内讨论共用已读前情；不需要向量模型。开启段评会调用 AI 并计费。") {
-                            MoReadSwitchRow(icon = Icons.Outlined.BorderColor, title = "在本书中随读段评",
-                                subtitle = if (override?.activation == null) "跟随默认开关" else "仅改变本书，不影响其他书",
+                        MoReadSection(
+                            title = stringResource(R.string.book_companion_activation_section),
+                            footer = stringResource(R.string.book_companion_activation_footer)
+                        ) {
+                            MoReadSwitchRow(
+                                icon = Icons.Outlined.BorderColor,
+                                title = stringResource(R.string.book_companion_activation_title),
+                                subtitle = stringResource(
+                                    if (override?.activation == null) R.string.book_companion_activation_follow
+                                    else R.string.book_companion_activation_override
+                                ),
                                 checked = state.autonomy.annotationEnabledFor(bookId),
-                                onCheckedChange = { onSetBookActivation(bookId, it) })
+                                onCheckedChange = { onSetBookActivation(bookId, it) }
+                            )
                             if (override?.activation != null) {
                                 MoReadRowDivider()
-                                MoReadRow(title = "恢复默认开关", subtitle = if (state.autonomy.proactiveAnnotationsEnabled) "默认开启" else "默认关闭",
-                                    onClick = { onSetBookActivation(bookId, null) })
+                                MoReadRow(
+                                    title = stringResource(R.string.book_companion_reset_activation),
+                                    subtitle = stringResource(
+                                        if (state.autonomy.proactiveAnnotationsEnabled) R.string.book_companion_default_on
+                                        else R.string.book_companion_default_off
+                                    ),
+                                    onClick = { onSetBookActivation(bookId, null) }
+                                )
                             }
                             MoReadRowDivider()
                             if (perBookActive) {
-                                MoReadRow(title = "恢复默认段评参数", subtitle = "本书当前使用自定义频率与额度",
-                                    onClick = { onSetBookLimits(bookId, null) })
+                                MoReadRow(
+                                    title = stringResource(R.string.book_companion_reset_limits),
+                                    subtitle = stringResource(R.string.book_companion_custom_limits_summary),
+                                    onClick = { onSetBookLimits(bookId, null) }
+                                )
                             } else {
                                 MoReadBlock {
-                                    Text("当前使用默认参数。修改下方生成方式、额度或上下文，只影响本书。",
-                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        stringResource(R.string.book_companion_default_limits_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
@@ -184,8 +224,12 @@ internal fun ProactiveAnnotationSettingsContent(
                         MoReadRowDivider()
                         MoReadRow(title = "数量与额度", subtitle = editing.summary(), onClick = { page = "limits" })
                         MoReadRowDivider()
-                        MoReadValueRow(title = "今日已生成（所有书籍）", value = if (editing.dailyUnlimited) "$usedToday 条"
-                            else "$usedToday / ${editing.dailyMax} 条" + if (usedToday >= editing.dailyMax) " · 明天恢复" else "")
+                        MoReadValueRow(
+                            title = stringResource(R.string.book_companion_used_today_title),
+                            subtitle = stringResource(R.string.book_companion_used_today_shared),
+                            value = if (editing.dailyUnlimited) "$usedToday 条"
+                            else "$usedToday / ${editing.dailyMax} 条" + if (usedToday >= editing.dailyMax) " · 明天恢复" else ""
+                        )
                     }
                 }
                 if (bookId == null) item {
@@ -202,7 +246,10 @@ internal fun ProactiveAnnotationSettingsContent(
                     }
                 }
                 item {
-                    MoReadSection(title = "更多设置") {
+                    MoReadSection(
+                        title = "更多设置",
+                        footer = if (bookId != null) stringResource(R.string.book_companion_global_scope_note) else null
+                    ) {
                         MoReadRow(title = "前文与上下文", subtitle = "${editing.context.mode.label} · 每次 ${editing.context.budgetChars} 字符",
                             onClick = { page = "context" })
                     }
@@ -363,18 +410,23 @@ internal fun ProactiveAnnotationSettingsContent(
             }
         }
     }
-    if (help) AlertDialog(onDismissRequest = { help = false }, title = { Text(if (bookId != null && page == "overview") "共读说明" else "段评说明") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text(when (page) {
-                "timing" -> "预生成会提前读取未读段落，每条段评只使用截至目标段落的内容。生成后即可查看，由你决定是否打开。\n\n每条段评一次模型调用；使用主动段评分配，未配置时使用 cheap。本章与提前章节轮流生成，额外提前的章节会提前消耗额度。"
-                "context" -> "预算包含本章正文、前文片段和梗概，不含角色设定与写作提示词。按字符计算，实际发送量可能更少。\n\n本地检索不增加模型调用，提高预算会增加单次发送量。"
-                "limits" -> "下限是给模型的请求，无合适内容时可以少生成。不限制上限时会逐个处理候选段落，仍受每日额度约束。\n\n同一角色与正文版本完成后不重复生成。提高上限不会给已完成章节补生成。失败最多两轮，切换设置或离开不占失败次数。"
-                "notice" -> "快速模型根据角色性格说一句共读感想，不发送正文、段评或聊天记录。失败或超时回落为内置短句。"
-                "personas" -> "每章条数对每位伴读分别生效；每日额度由所有伴读共享，并为后续伴读预留份额。未单独选择时跟随当前伴读。"
-                else -> "开启随读段评会使用你配置的 AI 服务并消耗 API 额度。\n\n生成方式决定何时开始；数量与额度控制调用量；前文与上下文控制每次发送的阅读资料量。\n\n本书段评有独立开关，也可使用默认开关。额度继承与启停互相独立；伴读角色与提示词仍使用全局配置。故事地图供主聊天、段评、段内讨论和检索共用，语义搜索是可选增强。"
-            })
-        }
-    }, confirmButton = { TextButton(onClick = { help = false }) { Text("知道了") } })
+    if (help) AlertDialog(
+        onDismissRequest = { help = false },
+        title = { Text(if (bookId != null && page == "overview") stringResource(R.string.book_companion_info_desc) else "段评说明") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(when (page) {
+                    "timing" -> "预生成会提前读取未读段落，每条段评只使用截至目标段落的内容。生成后即可查看，由你决定是否打开。\n\n每条段评一次模型调用；使用主动段评分配，未配置时使用 cheap。本章与提前章节轮流生成，额外提前的章节会提前消耗额度。"
+                    "context" -> "预算包含本章正文、前文片段和梗概，不含角色设定与写作提示词。按字符计算，实际发送量可能更少。\n\n本地检索不增加模型调用，提高预算会增加单次发送量。"
+                    "limits" -> "下限是给模型的请求，无合适内容时可以少生成。不限制上限时会逐个处理候选段落，仍受每日额度约束。\n\n同一角色与正文版本完成后不重复生成。提高上限不会给已完成章节补生成。失败最多两轮，切换设置或离开不占失败次数。"
+                    "notice" -> "快速模型根据角色性格说一句共读感想，不发送正文、段评或聊天记录。失败或超时回落为内置短句。"
+                    "personas" -> "每章条数对每位伴读分别生效；每日额度由所有伴读共享，并为后续伴读预留份额。未单独选择时跟随当前伴读。"
+                    else -> stringResource(R.string.book_companion_help_overview)
+                })
+            }
+        },
+        confirmButton = { TextButton(onClick = { help = false }) { Text("知道了") } }
+    )
 }
 
 private fun noticeLabel(mode: ProactiveAnnotationNotice): String = when (mode) {

@@ -75,16 +75,43 @@ class ChapterKnowledgeRepository @Inject constructor(
             Triple(book, chapters, rows)
         }.mapLatest { (book, chapters, rows) -> withContext(Dispatchers.IO) {
             if (book == null || book.removedAt != 0L) return@withContext BookStoryCoverage()
-            val revision = library.bookTextRevision(bookId)
             val nonEmpty = chapters.filter { it.charCount > 0 }.associateBy { it.chapterIndex }
+            if (rows.isEmpty()) return@withContext BookStoryCoverage(total = nonEmpty.size)
+            val revision = library.bookTextRevision(bookId)
             val cursor = com.mozhi.reader.core.retrieval.LiveReadingCursor.scope(book)
-            val valid = rows.mapNotNull { ChapterKnowledgeCodec.visible(it, ReadingScope.WholeBook, revision) }
-                .filter { it.entry.chapterIndex in nonEmpty && verifiedSources.isVerified(it, ReadingScope.WholeBook) }
+            val valid = buildList {
+                for (row in rows) {
+                    currentCoroutineContext().ensureActive()
+                    if (row.chapterIndex !in nonEmpty) continue
+                    val visible = ChapterKnowledgeCodec.visible(row, ReadingScope.WholeBook, revision) ?: continue
+                    if (verifiedSources.isVerified(visible, ReadingScope.WholeBook)) add(visible)
+                }
+            }
             val complete = valid.count { it.entry.sourceEnd == nonEmpty[it.entry.chapterIndex]?.charCount }
             BookStoryCoverage(nonEmpty.size, complete, valid.size-complete,
                 valid.count { ChapterKnowledgeCodec.allowsSource(cursor,it.entry.chapterIndex,it.entry.sourceEnd) },
                 rows.count { it.chapterIndex in nonEmpty }-valid.size)
         } }
+
+    /** Chapters with verified complete knowledge that [previewForMap] will reuse without billing again. */
+    internal suspend fun verifiedCompleteChapters(
+        bookId: Long,
+        chapters: List<com.mozhi.reader.core.database.entity.ChapterEntity>
+    ): Set<Int> = withContext(Dispatchers.IO) {
+        if (chapters.isEmpty()) return@withContext emptySet()
+        val byIndex = chapters.associateBy { it.chapterIndex }
+        val last = chapters.maxOf { it.chapterIndex }
+        val rows = dao.range(bookId, 0, last)
+        buildSet {
+            for (row in rows) {
+                currentCoroutineContext().ensureActive()
+                val chapter = byIndex[row.chapterIndex] ?: continue
+                if (row.sourceEnd != chapter.charCount) continue
+                val visible = ChapterKnowledgeCodec.visible(row, ReadingScope.WholeBook, row.sourceRevision) ?: continue
+                if (verifiedSources.isVerified(visible, ReadingScope.WholeBook)) add(row.chapterIndex)
+            }
+        }
+    }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observe(bookId: Long): Flow<KnowledgeSnapshot> = combine(library.observeBook(bookId), dao.observe(bookId)) { book, rows -> book to rows }

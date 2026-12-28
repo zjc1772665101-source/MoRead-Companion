@@ -510,12 +510,10 @@ class ReaderCompanionViewModel @Inject constructor(
 
     fun retryEmbedding() {
         val book = bookId.value ?: return
+        // 语义搜索为可选增强，须在本书共读页确认后开启；聊天页仅重试已启用的索引任务。
+        if (uiState.value.embeddingProgress?.stage == EmbeddingIndexStage.DISABLED) return
         viewModelScope.launch {
-            if (uiState.value.embeddingProgress?.stage == EmbeddingIndexStage.DISABLED) {
-                embeddingProgressTracker.enable(book)
-            } else {
-                embeddingProgressTracker.retry(book)
-            }
+            embeddingProgressTracker.retry(book)
         }
     }
 

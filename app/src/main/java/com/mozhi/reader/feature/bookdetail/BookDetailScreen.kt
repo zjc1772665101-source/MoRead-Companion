@@ -324,6 +324,8 @@ fun BookDetailScreen(
                     BookCompanionEntry(
                         autonomy = state.autonomy,
                         bookId = bookId,
+                        storyCoverage = state.storyCoverage,
+                        removed = book.removedAt != 0L,
                         onOpen = { onOpenAnnotationLimits(bookId) },
                         modifier = Modifier.padding(horizontal = 20.dp)
                     )

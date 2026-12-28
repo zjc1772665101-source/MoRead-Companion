@@ -127,11 +127,10 @@ import com.mozhi.reader.core.datastore.CompanionAutonomySettings
 import com.mozhi.reader.core.datastore.PendingReaderImage
 import com.mozhi.reader.ai.media.BookCoverGenerationProgress
 import com.mozhi.reader.ai.media.OnlineBookCover
-import com.mozhi.reader.ai.embedding.BookEmbeddingProgress
+import com.mozhi.reader.ai.knowledge.BookStoryCoverage
 import com.mozhi.reader.core.library.BookReadSpan
 import com.mozhi.reader.core.library.readFraction
 import com.mozhi.reader.core.library.readPercent
-import com.mozhi.reader.ai.embedding.EmbeddingIndexStage
 import com.mozhi.reader.core.library.NoteRepository
 import com.mozhi.reader.ui.components.FrostedSurface
 import com.mozhi.reader.ui.components.ReadingHeatmap
@@ -578,10 +577,27 @@ internal fun BookCompanionEntry(
     autonomy: CompanionAutonomySettings,
     bookId: Long,
     onOpen: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    storyCoverage: BookStoryCoverage? = null,
+    removed: Boolean = false
 ) {
     val perBook = autonomy.annotationLimitsByBook[bookId]?.enabled == true
     val effective = autonomy.annotationLimitsFor(bookId)
+    val summary = if (removed) {
+        stringResource(R.string.book_companion_entry_removed)
+    } else {
+        val storyPart = when {
+            storyCoverage != null && storyCoverage.total > 0 ->
+                stringResource(R.string.book_companion_entry_status_story_done, storyCoverage.complete, storyCoverage.total)
+            else -> stringResource(R.string.book_companion_entry_status_story_none)
+        }
+        val annotationPart = when {
+            !autonomy.annotationEnabledFor(bookId) -> stringResource(R.string.book_companion_entry_status_annotations_off)
+            perBook -> stringResource(R.string.book_companion_entry_status_annotations_on_custom, effective.summary())
+            else -> stringResource(R.string.book_companion_entry_status_annotations_on)
+        }
+        stringResource(R.string.book_companion_entry_summary_pair, storyPart, annotationPart)
+    }
     FrostedSurface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(moReadMetrics().radiusFor(24)),
@@ -596,16 +612,12 @@ internal fun BookCompanionEntry(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    "本书共读",
+                    stringResource(R.string.book_companion_entry_title),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = when {
-                        !autonomy.annotationEnabledFor(bookId) -> "段评未开启 · 前情整理与检索"
-                        perBook -> "段评已开启 · ${effective.summary()}"
-                        else -> "段评已开启 · 前情整理与检索"
-                    },
+                    text = summary,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 3.dp)

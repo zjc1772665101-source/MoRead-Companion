@@ -634,7 +634,8 @@ internal fun EmbeddingProgressCapsule(
     onRetry: () -> Unit
 ) {
     if (progress.stage == EmbeddingIndexStage.READY ||
-        progress.stage == EmbeddingIndexStage.NOT_CONFIGURED
+        progress.stage == EmbeddingIndexStage.NOT_CONFIGURED ||
+        progress.stage == EmbeddingIndexStage.DISABLED
     ) {
         return
     }
@@ -672,7 +673,6 @@ internal fun EmbeddingProgressCapsule(
                         text = buildString {
                             append(
                                 when (progress.stage) {
-                                    EmbeddingIndexStage.DISABLED -> "可选向量索引未启用"
                                     EmbeddingIndexStage.QUEUED -> "全文索引等待中"
                                     EmbeddingIndexStage.INDEXING -> "正在建立全文索引"
                                     EmbeddingIndexStage.BLOCKED -> "全文索引需要处理"
@@ -680,7 +680,7 @@ internal fun EmbeddingProgressCapsule(
                                     else -> ""
                                 }
                             )
-                            if (progress.totalChapters > 0 && !isProblem && progress.stage != EmbeddingIndexStage.DISABLED) {
+                            if (progress.totalChapters > 0 && !isProblem) {
                                 append(" · ${progress.indexedChapters}/${progress.totalChapters}")
                             }
                         },
@@ -691,7 +691,7 @@ internal fun EmbeddingProgressCapsule(
                         modifier = Modifier.padding(start = 6.dp)
                     )
                     Text(
-                        text = if (progress.stage == EmbeddingIndexStage.DISABLED) "启用" else "重试",
+                        text = "重试",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.accent,

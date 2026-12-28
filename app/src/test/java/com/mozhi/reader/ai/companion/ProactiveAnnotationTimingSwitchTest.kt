@@ -88,6 +88,22 @@ class ProactiveAnnotationTimingSwitchTest {
         override suspend fun deleteForBook(bookId: Long) { rows.entries.removeAll { it.value.bookId == bookId } }
         override suspend fun find(bookId: Long, chapterIndex: Int, personaId: Long, revision: String) =
             rows.values.firstOrNull { it.bookId == bookId && it.chapterIndex == chapterIndex && it.personaId == personaId && it.sourceRevision == revision }
+        override fun observeLatest(bookId: Long) = kotlinx.coroutines.flow.flowOf(
+            rows.values.filter { it.bookId == bookId }.maxWithOrNull(compareBy<ProactiveAnnotationJobEntity>({ it.updatedAt }, { it.id }))
+        )
+        override fun observeRetryableFailedCount(bookId: Long) = kotlinx.coroutines.flow.flowOf(
+            rows.values.count { it.bookId == bookId && it.status == "FAILED" && it.failureReason != "invalid_paragraph_ledger" }
+        )
+        override suspend fun allowRetry(bookId: Long): Int {
+            var count = 0
+            rows.replaceAll { _, job ->
+                if (job.bookId == bookId && job.status == "FAILED" && job.failureReason != "invalid_paragraph_ledger") {
+                    count++
+                    job.copy(attempts = 0, status = "PAUSED", failureReason = null)
+                } else job
+            }
+            return count
+        }
         override suspend fun insert(job: ProactiveAnnotationJobEntity): Long {
             if (find(job.bookId, job.chapterIndex, job.personaId, job.sourceRevision) != null) return -1
             val id = rows.size + 1L; rows[id] = job.copy(id = id); return id

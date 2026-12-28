@@ -42,7 +42,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class, qualifiers = "w411dp-h891dp-mdpi")
+@Config(sdk = [35], application = Application::class, qualifiers = "zh-rCN-w411dp-h891dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ProactiveAnnotationSettingsScreenTest {
     @get:Rule val compose = createComposeRule()
@@ -56,13 +56,17 @@ class ProactiveAnnotationSettingsScreenTest {
             ProactiveAnnotationSettingsContent(bookId, state, {}, { limits ->
                 state = state.copy(autonomy = state.autonomy.copy(annotationLimits = limits))
             }, { id, limits ->
+                val activation = state.autonomy.annotationLimitsByBook[id]?.activation
+                val next = limits?.copy(activation = activation) ?: BookProactiveAnnotationLimits(activation = activation)
                 state = state.copy(autonomy = state.autonomy.copy(annotationLimitsByBook =
-                    if (limits == null) state.autonomy.annotationLimitsByBook - id
-                    else state.autonomy.annotationLimitsByBook + (id to limits)))
+                    if (!next.enabled && next.activation == null) state.autonomy.annotationLimitsByBook - id
+                    else state.autonomy.annotationLimitsByBook + (id to next)))
             }, {}, {}, onSetBookActivation = { id, enabled ->
                 val existing = state.autonomy.annotationLimitsByBook[id] ?: BookProactiveAnnotationLimits()
+                val next = existing.copy(activation = enabled)
                 state = state.copy(autonomy = state.autonomy.copy(annotationLimitsByBook =
-                    state.autonomy.annotationLimitsByBook + (id to existing.copy(activation=enabled))))
+                    if (!next.enabled && next.activation == null) state.autonomy.annotationLimitsByBook - id
+                    else state.autonomy.annotationLimitsByBook + (id to next)))
             })
         }
     }
@@ -180,11 +184,34 @@ class ProactiveAnnotationSettingsScreenTest {
 
     @Test fun coldEntryDoesNotRenderDefaultsBeforeSavedSettings() {
         mount()
-        compose.onNodeWithText("总开关").assertDoesNotExist()
+        compose.onNodeWithText("默认设置").assertDoesNotExist()
         compose.runOnIdle {
             state = SettingsUiState(isLoaded = true, autonomy = CompanionAutonomySettings(proactiveAnnotationsEnabled = true))
         }
-        compose.onNodeWithText("总开关").assertExists()
+        compose.onNodeWithText("默认设置").assertExists()
+    }
+
+    @Config(qualifiers = "zh-rCN-w320dp-h640dp-mdpi")
+    @Test fun narrowPhoneBookCompanionKeepsActivationAndCustomLimitsIndependent() {
+        state = SettingsUiState(isLoaded = true)
+        mount(7)
+        assertTrue(compose.onAllNodesWithText("本书共读").fetchSemanticsNodes().isNotEmpty())
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("在本书中随读段评"))
+        compose.onNodeWithText("在本书中随读段评").performClick()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("前文与上下文"))
+        compose.onNodeWithText("前文与上下文").performClick()
+        compose.onNodeWithText("充分").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertTrue(state.autonomy.annotationEnabledFor(7))
+            assertEquals(32_000, state.autonomy.annotationLimitsFor(7).context.budgetChars)
+        }
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("恢复默认段评参数"))
+        compose.onNodeWithText("恢复默认段评参数").performClick()
+        compose.runOnIdle {
+            assertTrue(state.autonomy.annotationEnabledFor(7))
+            assertEquals(state.autonomy.annotationLimits, state.autonomy.annotationLimitsFor(7))
+        }
     }
 
     @Test fun fastModelPreviewIsCharacterSpeechNotACompletionCount() {

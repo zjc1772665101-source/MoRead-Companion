@@ -32,7 +32,12 @@ interface BookMapEntryPoint {
 
 /** Durable collection boundary: only a fully stored chapter (and any complete interval)
  * advances the cursor. Old range/source identities never resume blindly at the previous index. */
-internal data class BookMapConsent(val book: BookEntity, val chapters: List<ChapterEntity>, val revision: String)
+internal data class BookMapConsent(
+    val book: BookEntity,
+    val chapters: List<ChapterEntity>,
+    val revision: String,
+    val cachedCompleteChapters: Set<Int> = emptySet()
+)
 
 internal class BookMapConsentChanged : IllegalStateException("正文已变化，请重新确认处理范围")
 
@@ -116,9 +121,19 @@ class BookMapWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         // Capture the exact source identity and range that will be displayed in the dialog.
         internal suspend fun preview(context: Context, bookId: Long): BookMapConsent =
             BookContentMutation.withBook(bookId) {
-                val library = EntryPointAccessors.fromApplication(context,BookMapEntryPoint::class.java).library()
+                val entry = EntryPointAccessors.fromApplication(context, BookMapEntryPoint::class.java)
+                val library = entry.library()
                 val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: error("原书已移除")
-                BookMapConsent(book,library.getChapters(bookId),library.bookTextRevision(bookId))
+                val chapters = library.getChapters(bookId)
+                val revision = library.bookTextRevision(bookId)
+                val cached = try {
+                    entry.chapterKnowledge().verifiedCompleteChapters(bookId, chapters)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptySet()
+                }
+                BookMapConsent(book, chapters, revision, cached)
             }
 
         fun start(context: Context, bookId: Long, all: Boolean, last: Int, end: Int, revision: String) {

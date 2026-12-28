@@ -2,11 +2,11 @@
 feature/bookdetail/AnnotationIndex.kt	21
 feature/bookdetail/BookDescriptionExtractor.kt	12
 feature/bookdetail/BookDetailAssets.kt	26
-feature/bookdetail/BookDetailContent.kt	37
-feature/bookdetail/BookDetailCover.kt	42
+feature/bookdetail/BookDetailContent.kt	33
+feature/bookdetail/BookDetailCover.kt	36
 feature/bookdetail/BookDetailMetadata.kt	20
 feature/bookdetail/BookDetailScreen.kt	31
-feature/bookdetail/BookDetailViewModel.kt	41
+feature/bookdetail/BookDetailViewModel.kt	35
 feature/bookshelf/BookCollectionComponents.kt	18
 feature/bookshelf/BookCovers.kt	1
 feature/bookshelf/BookshelfHeader.kt	36
@@ -74,7 +74,7 @@ feature/reader/CompanionCitation.kt	3
 feature/reader/CompanionComposer.kt	6
 feature/reader/CompanionMessageParts.kt	4
 feature/reader/CompanionOrb.kt	1
-feature/reader/CompanionProcessCard.kt	8
+feature/reader/CompanionProcessCard.kt	6
 feature/reader/CompanionTokenUsage.kt	1
 feature/reader/CompanionToolPresentation.kt	49
 feature/reader/CompanionVoiceBubble.kt	5

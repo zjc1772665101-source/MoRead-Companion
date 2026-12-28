@@ -113,6 +113,19 @@ class ReaderKnowledgeVisualTest {
         assertEquals(Triple(false,1,25),started)
         assertEquals("changed-while-dialog-open",chosenRevision)
     }
+
+    @Test fun storyMapEstimateExcludesVerifiedCachedChaptersAndTocChipOpensUnifiedCompanion() {
+        val estimate = estimateBookMapWork(chapters.take(4), whole = true, last = 3, end = Int.MAX_VALUE, cachedCompleteChapters = setOf(0, 1))
+        assertEquals(4, estimate.totalItems)
+        assertEquals(2, estimate.cachedItems)
+        assertEquals(2, estimate.pendingItems)
+        assertEquals(480L, estimate.pendingChars)
+
+        var opened = 0
+        show(tab = 0, actions = ReaderKnowledgeActions(openBookCompanion = { opened++ }))
+        compose.onNodeWithTag("toc-book-companion").performClick()
+        assertEquals(1, opened)
+    }
     @Test fun savedOutlineUsesConnectedProseAndEvidenceOpensOnlyOnDemand() {
         var generated = 0
         var located = 0

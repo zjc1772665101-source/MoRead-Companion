@@ -259,8 +259,11 @@ fun ProactiveBehaviorSettingsScreen(
                 MoReadRowDivider()
                 MoReadSwitchRow(
                     icon = Icons.Outlined.BorderColor,
-                    title = "默认随读段评",
-                    subtitle = "单本书可单独开关 · " + state.autonomy.annotationLimits.timingSummary(),
+                    title = stringResource(R.string.settings_proactive_annotations_default),
+                    subtitle = stringResource(
+                        R.string.settings_proactive_annotations_default_summary,
+                        state.autonomy.annotationLimits.timingSummary()
+                    ),
                     checked = state.autonomy.proactiveAnnotationsEnabled,
                     onCheckedChange = viewModel::setProactiveAnnotations
                 )
