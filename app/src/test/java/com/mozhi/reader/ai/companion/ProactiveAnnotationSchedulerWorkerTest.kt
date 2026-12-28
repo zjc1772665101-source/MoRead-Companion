@@ -97,6 +97,58 @@ class ProactiveAnnotationSchedulerWorkerTest {
         assertEquals(listOf(prompt), requests.last().prompts)
         assertEquals(0, f.ledger.rows.values.single().attempts)
     }
+    @Test fun freshInstallFollowsTheSameFirstCardAsChatWithoutManualRoleSelection() = runTest {
+        val f = Fixture(backgroundScope)
+        f.persona.value = null
+        coEvery { f.personas.getPersonas() } returns listOf(PersonaEntity(id=12, name="默认伴读", personality="", isRoleplay=false, createdAt=0))
+        f.autonomy.value=f.autonomy.value.copy(annotationLimits=f.autonomy.value.annotationLimits.copy(aheadChapters=0))
+        val calls=mutableListOf<ProactiveAnnotationRequest>()
+        coEvery { f.service.generateForChapter(capture(calls),any(),any(),any(),any(),any(),any()) } returns ProactiveAnnotationGenerationResult(false,false)
+        assertEquals(12L,f.scheduler.currentReadingPersona())
+        f.scheduler.onChapterEntered(1,0);runCurrent()
+        assertEquals(listOf(12L),calls.map { it.persona.id })
+    }
+    @Test fun dwellSharesQuotaNeverSendsTheUnseenSuffixAndDiscardsObsoleteViewport() = runTest {
+        val f = Fixture(backgroundScope)
+        f.autonomy.value = f.autonomy.value.copy(annotationLiveDecision = true,
+            annotationLimits = f.autonomy.value.annotationLimits.copy(timing = ProactiveAnnotationTiming.AFTER_CHAPTER_COMPLETE))
+        val prefix="林舟把信藏在第三块石板的下面。"
+        f.body=prefix+"这个未读真相不得进入模型。"
+        val requests=mutableListOf<ProactiveAnnotationRequest>()
+        val gate=CompletableDeferred<Unit>()
+        var permitWasRevoked=false
+        coEvery { f.settings.seenDwellNotes(1) } returns emptySet()
+        coEvery { f.settings.claimLiveDecision(any(),any(),any(),any(),any()) } returns true
+        coEvery { f.service.generateForChapter(capture(requests),any(),any(),any(),any(),any(),any()) } coAnswers {
+            val req=firstArg<ProactiveAnnotationRequest>()
+            assertEquals(prefix,req.body);assertEquals(prefix.length,req.liveTarget!!.end)
+            assertFalse(req.interplay);assertEquals(1,req.maxSlotsPerPass)
+            assertTrue(req.claimLive!!.invoke())
+            gate.await()
+            permitWasRevoked=arg<suspend () -> ProactiveAnnotationAllowance?>(1).invoke() == null
+            ProactiveAnnotationGenerationResult(false,true)
+        }
+        f.scheduler.onChapterEntered(1,0); runCurrent()
+        f.scheduler.noteViewport(1,0,0,prefix.length)
+        f.scheduler.requestLiveDecision(1,0,0,prefix.length)
+        f.scheduler.requestLiveDecision(1,0,0,prefix.length);runCurrent()
+        assertEquals(1,requests.size)
+        f.scheduler.noteViewport(1,0,prefix.length,f.body.length)
+        gate.complete(Unit);runCurrent()
+        assertTrue(permitWasRevoked)
+        assertEquals("PAUSED",f.ledger.rows.values.single().status)
+        coVerify(exactly=1) { f.settings.claimLiveDecision(1,any(),any(),any(),120_000L) }
+    }
+
+    @Test fun continuousFlipsNeverEnqueuePaidThinkingAndTheLiveSwitchIsOptional() = runTest {
+        val f=Fixture(backgroundScope)
+        f.autonomy.value=f.autonomy.value.copy(annotationLiveDecision = false,
+            annotationLimits=f.autonomy.value.annotationLimits.copy(timing=ProactiveAnnotationTiming.AFTER_CHAPTER_COMPLETE))
+        f.scheduler.onChapterEntered(1,0);runCurrent()
+        repeat(10) { f.scheduler.noteViewport(1,0,it,it+20) }
+        f.scheduler.requestLiveDecision(1,0,9,29);runCurrent()
+        coVerify(exactly=0) { f.service.generateForChapter(any(),any(),any(),any(),any(),any(),any()) }
+    }
     private class Ledger : ProactiveAnnotationJobDao {
         val rows = linkedMapOf<Long, ProactiveAnnotationJobEntity>()
         var dailyCount = 0

@@ -24,6 +24,9 @@ data class ReaderUiState(
     /** 有讨论回复的批注 id：纯高亮有讨论时也要显示评论小点。 */
     val repliedAnnotationIds: Set<Long> = emptySet(),
     val showAiAnnotations: Boolean = true,
+    /** End of the actually visible source text, not the furthest ever read or a prefetched page. */
+    val visibleSourceChapter: Int = -1,
+    val visibleSourceEnd: Int = 0,
     val annotationNotice: ReaderAnnotationNotice? = null,
     /** 即划即改：上次使用的划线样式与颜色。 */
     val lastAnnotationStyle: AnnotationStyle = AnnotationStyle.HIGHLIGHT,

@@ -1259,6 +1259,9 @@ class ReaderSettingsRepository @Inject constructor(
                 proactiveAnnotationImageEnabled =
                     preferences[Keys.CompanionProactiveAnnotationImage] ?: false,
                 annotationInterplay = preferences[Keys.CompanionAnnotationInterplay] ?: true,
+                annotationLiveDecision = preferences[Keys.CompanionAnnotationLiveDecision] ?: false,
+                liveCadence = enumValues<LiveCadence>().firstOrNull { it.name == preferences[Keys.CompanionLiveCadence] } ?: LiveCadence.BALANCED,
+                annotationDwell = preferences[Keys.CompanionAnnotationDwell] ?: true,
                 annotationNotice = preferences[Keys.CompanionAnnotationNotice]
                     ?.let { runCatching { ProactiveAnnotationNotice.valueOf(it) }.getOrNull() }
                     ?: ProactiveAnnotationNotice.BUILT_IN,
@@ -1296,6 +1299,58 @@ class ReaderSettingsRepository @Inject constructor(
 
     suspend fun setCompanionAnnotationInterplay(enabled: Boolean) {
         dataStore.edit { it[Keys.CompanionAnnotationInterplay] = enabled }
+    }
+
+    suspend fun setCompanionAnnotationDwell(enabled: Boolean) {
+        dataStore.edit { it[Keys.CompanionAnnotationDwell] = enabled }
+    }
+
+    suspend fun setCompanionLiveDecision(enabled: Boolean) {
+        dataStore.edit { it[Keys.CompanionAnnotationLiveDecision] = enabled }
+    }
+
+    suspend fun setCompanionLiveCadence(value: LiveCadence) {
+        dataStore.edit { it[Keys.CompanionLiveCadence] = value.name }
+    }
+
+    /** Reserve before a paid decision even if it stays quiet. Store only source hashes. */
+    suspend fun claimLiveDecision(bookId: Long, identity: String, cap: Int, now: Long, pauseMs: Long = LiveCadence.BALANCED.pauseMs): Boolean {
+        val seen=stringPreferencesKey("companion_live_seen_"+bookId)
+        val clock=longPreferencesKey("companion_live_last")
+        val dayKey=longPreferencesKey("companion_live_day")
+        val countKey=intPreferencesKey("companion_live_count")
+        val today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay()
+        var claimed=false
+        dataStore.edit { p ->
+            val previous=p[clock] ?: 0L
+            val ids=p[seen].orEmpty().split(',').filter(String::isNotEmpty)
+            val count=if (p[dayKey]==today) p[countKey] ?: 0 else 0
+            if (identity !in ids && count < cap.coerceIn(0,LiveCadence.LIVELY.maxDecisions) && (previous<=0 || now-previous>=pauseMs.coerceAtLeast(60_000L))) {
+                p[seen]=(ids.takeLast(255)+identity).joinToString(",")
+                p[clock]=now; p[dayKey]=today; p[countKey]=count+1; claimed=true
+            }
+        }
+        return claimed
+    }
+
+    suspend fun seenDwellNotes(bookId:Long):Set<Long> = dataStore.data.first()[
+        stringPreferencesKey("companion_dwell_seen_"+bookId)].orEmpty().split(',').mapNotNull(String::toLongOrNull).toSet()
+
+    /** Local per-book replay guard and global cooldown; no passage or book text is stored. */
+    suspend fun claimDwell(bookId: Long, annotationId: Long, now: Long): Boolean {
+        val key = stringPreferencesKey("companion_dwell_seen_" + bookId)
+        val time = longPreferencesKey("companion_dwell_last")
+        var claimed = false
+        dataStore.edit { pref ->
+            val ids = pref[key].orEmpty().split(',').mapNotNull(String::toLongOrNull)
+            val previous = pref[time] ?: 0L
+            if (annotationId !in ids && (previous <= 0 || now < previous || now-previous >= 90_000L)) {
+                pref[key] = (ids.takeLast(511) + annotationId).joinToString(",")
+                pref[time] = now
+                claimed = true
+            }
+        }
+        return claimed
     }
 
     suspend fun setCompanionAnnotationNotice(value: ProactiveAnnotationNotice) {
@@ -1414,6 +1469,9 @@ class ReaderSettingsRepository @Inject constructor(
         val Theme = stringPreferencesKey("reader_theme")
         val WidePageLayout = stringPreferencesKey("reader_wide_page_layout")
         val CompanionSidePaneEnabled = booleanPreferencesKey("reader_companion_side_pane")
+        val CompanionLiveCadence = stringPreferencesKey("companion_annotation_live_cadence")
+        val CompanionAnnotationLiveDecision = booleanPreferencesKey("companion_annotation_live_decision")
+        val CompanionAnnotationDwell = booleanPreferencesKey("companion_annotation_dwell")
         val CompanionAnnotationNotice = stringPreferencesKey("companion_annotation_notice")
         val PageMode = stringPreferencesKey("reader_page_mode")
         val AutoReadMode = stringPreferencesKey("auto_read_mode")

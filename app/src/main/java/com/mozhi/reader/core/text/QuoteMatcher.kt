@@ -56,6 +56,18 @@ object QuoteMatcher {
         return source.span(bestEnd - bestLength, bestEnd)
     }
 
+    /** Never silently attach a thought to the wrong occurrence of a repeated sentence. */
+    fun uniqueInTarget(text: String, quote: String): Span? {
+        if (quote.length !in 6..512) return null
+        val span = find(text, quote) ?: bestOverlap(text, quote, 8) ?: return null
+        val a = Normalized.of(text).value
+        val b = Normalized.of(text.substring(span.start, span.end)).value
+        val requested = Normalized.of(quote).value
+        if (b.length < 5 || b.length * 5 < requested.length * 4) return null
+        val index = a.indexOf(b)
+        return span.takeIf { index >= 0 && a.indexOf(b, index + 1) < 0 }
+    }
+
     private const val MIN_NORMALIZED_CHARS = 4
 
     private class Normalized(val value: String, private val origin: IntArray) {

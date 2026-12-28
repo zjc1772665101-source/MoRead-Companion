@@ -34,6 +34,40 @@ class AnnotationSettingsPersistenceTest {
         scope = scope
     )
 
+    @Test fun storyDwellIsLocalDeduplicatedAndSurvivesSettingsRecreation() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = createStore("dwell.preferences_pb", scope)
+            val repo = ReaderSettingsRepository(store)
+            assertTrue(repo.companionAutonomySettings.first().annotationDwell)
+            repo.setCompanionAnnotationDwell(false)
+            assertFalse(ReaderSettingsRepository(store).companionAutonomySettings.first().annotationDwell)
+            assertTrue(repo.claimDwell(1, 8, 1_000_000))
+            assertFalse(repo.claimDwell(1, 9, 1_000_001))
+            assertFalse(ReaderSettingsRepository(store).claimDwell(1, 8, 1_100_000))
+            assertTrue(repo.claimDwell(1, 9, 1_100_000))
+            assertFalse(repo.claimDwell(2, 10, 1_100_001))
+        } finally { scope.coroutineContext.job.cancelAndJoin() }
+    }
+
+    @Test fun liveDecisionsCanBeQuietBalancedOrLivelyAndReserveBeforeTheModelSpeaks() = runTest {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+        try {
+            val store=createStore("live.preferences_pb",scope)
+            val r=ReaderSettingsRepository(store)
+            assertFalse(r.companionAutonomySettings.first().annotationLiveDecision)
+            r.setCompanionLiveDecision(true);r.setCompanionLiveCadence(LiveCadence.LIVELY)
+            assertEquals(LiveCadence.LIVELY,ReaderSettingsRepository(store).companionAutonomySettings.first().liveCadence)
+            val t=java.time.LocalDate.of(2026,12,1).atTime(12,0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            assertTrue(r.claimLiveDecision(1,"a",3,t))
+            assertFalse(r.claimLiveDecision(1,"b",3,t+1000))
+            assertFalse(ReaderSettingsRepository(store).claimLiveDecision(1,"a",3,t+120000))
+            assertTrue(r.claimLiveDecision(2,"b",3,t+120000))
+            assertTrue(r.claimLiveDecision(1,"c",3,t+240000))
+            assertFalse(r.claimLiveDecision(1,"d",3,t+360000))
+            assertTrue(r.claimLiveDecision(1,"d",3,t+86_400_000))
+        } finally { scope.coroutineContext.job.cancelAndJoin() }
+    }
     @Test fun failedPicturesAreCountedForTheDayAndObservedLive() = runTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {

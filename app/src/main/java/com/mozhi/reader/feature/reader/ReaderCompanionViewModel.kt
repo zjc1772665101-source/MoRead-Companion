@@ -166,7 +166,7 @@ class ReaderCompanionViewModel @Inject constructor(
             withContext(Dispatchers.IO) {
                 val currentBookId = bookId.value ?: return@withContext null
                 val book = libraryRepository.getBook(currentBookId) ?: return@withContext null
-                val scope = ReadingScopeResolver.resolve(settingsRepository.companionSpoilerProtectionEnabled.first(), book)
+                val scope = ReadingScopeResolver.forLiveReader(settingsRepository.companionSpoilerProtectionEnabled.first(), book)
                 val chapters = libraryRepository.getChapters(currentBookId).filter { scope.allowsChapter(it.chapterIndex) }
                 val requested = chapterNumber?.minus(1)
                 val ordered = chapters.partition { it.chapterIndex == requested }.let { (first, rest) -> first + rest }
@@ -718,7 +718,7 @@ class ReaderCompanionViewModel @Inject constructor(
                     }
                 }
                 val bookEntity = libraryRepository.getBook(book) ?: error("未找到当前书籍")
-                val readingScope = ReadingScopeResolver.resolve(
+                val readingScope = ReadingScopeResolver.forLiveReader(
                     settingsRepository.companionSpoilerProtectionEnabled.first(),
                     bookEntity
                 )
@@ -861,7 +861,7 @@ class ReaderCompanionViewModel @Inject constructor(
                     persona = persona,
                     bookId = book,
                     readingScope = libraryRepository.getBook(book)?.let { entity ->
-                        ReadingScopeResolver.resolve(
+                        ReadingScopeResolver.forLiveReader(
                             settingsRepository.companionSpoilerProtectionEnabled.first(),
                             entity
                         )
@@ -990,7 +990,7 @@ class ReaderCompanionViewModel @Inject constructor(
 
         val currentBookId = bookId.value ?: return emptyMap()
         val book = libraryRepository.getBook(currentBookId) ?: return emptyMap()
-        val scope = ReadingScopeResolver.resolve(
+        val scope = ReadingScopeResolver.forLiveReader(
             settingsRepository.companionSpoilerProtectionEnabled.first(), book
         )
         val chapters = libraryRepository.getChapters(currentBookId)
@@ -1054,7 +1054,7 @@ class ReaderCompanionViewModel @Inject constructor(
                 val (tools, systemPrompt) = prepareCompanionContext {
                     val webSearchEnabled = webSearchSettingsStore.current().enabled
                     val readingScope = libraryRepository.getBook(book)?.let { entity ->
-                        ReadingScopeResolver.resolve(
+                        ReadingScopeResolver.forLiveReader(
                             settingsRepository.companionSpoilerProtectionEnabled.first(),
                             entity
                         )

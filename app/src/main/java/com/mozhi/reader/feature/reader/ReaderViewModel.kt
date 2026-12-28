@@ -223,18 +223,19 @@ class ReaderViewModel @Inject constructor(
                 if (result.bookId != bookId) return@collect
                 val epoch = readerVisibilityEpoch
                 val autonomy = settingsRepository.companionAutonomySettings.first()
-                if (result.personaId !in autonomy.annotationPersonasFor(settingsRepository.activePersonaId.first())) return@collect
+                if (result.personaId !in autonomy.annotationPersonasFor(annotationScheduler.currentReadingPersona())) return@collect
                 val text = if (result.dailyBudgetExhausted) {
                     if (!readerVisible || !autonomy.noticeActive) return@collect
                     dailyAnnotationBudgetNotice(autonomy.annotationLimitsFor(bookId).dailyMax)
                 } else {
+                    if (autonomy.annotationDwell) return@collect
                     if (!annotationNoticeEligible(autonomy, result.createdCount, readerVisible)) return@collect
                     annotationNoticeComposer.compose(result, autonomy.annotationNotice) ?: return@collect
                 }
                 val latest = settingsRepository.companionAutonomySettings.first()
                 if (readerVisible && readerVisibilityEpoch == epoch && latest.noticeActive &&
                     latest.annotationNotice == autonomy.annotationNotice &&
-                    result.personaId in latest.annotationPersonasFor(settingsRepository.activePersonaId.first())) {
+                    result.personaId in latest.annotationPersonasFor(annotationScheduler.currentReadingPersona())) {
                     mutableState.update { it.copy(annotationNotice = ReaderAnnotationNotice(result, text)) }
                 }
             }
@@ -781,7 +782,10 @@ class ReaderViewModel @Inject constructor(
         if (readerVisible == visible) return
         readerVisible = visible
         readerVisibilityEpoch++
-        if (visible) annotationScheduler.setReaderBook(bookId) else annotationScheduler.clearReaderBook(bookId)
+        if (visible) annotationScheduler.setReaderBook(bookId) else {
+            com.mozhi.reader.core.retrieval.LiveReadingCursor.leave(bookId)
+            annotationScheduler.clearReaderBook(bookId)
+        }
         if (!visible) {
             enqueuedReadyChapter = null
             visibleReadJob?.cancel()
@@ -832,12 +836,49 @@ class ReaderViewModel @Inject constructor(
         val body = source.displayedBody
         val mode = conversionMode
         visibleReadJob?.cancel()
+        annotationScheduler.noteViewport(bookId,-1,0,0)
+        com.mozhi.reader.core.retrieval.LiveReadingCursor.at(bookId,chapterIndex,0)
         visibleReadJob = viewModelScope.launch {
             val point = snapshot.displayEnd.coerceIn(0, body.length)
             val anchor = ReaderTextAnchors.create(body, point, point, mode)
             val sourceEnd = sourceOffsetForCapturedPresentation(point, anchor, source) ?: return@launch
             if (readerVisible && readerVisibilityEpoch == epoch && mode == conversionMode && isCurrent()) {
+                mutableState.update { it.copy(visibleSourceChapter = chapterIndex, visibleSourceEnd = sourceEnd,
+                    annotationNotice = it.annotationNotice?.takeIf { n -> n.result.chapterIndex == chapterIndex || n.result.dailyBudgetExhausted }) }
+                com.mozhi.reader.core.retrieval.LiveReadingCursor.at(bookId,chapterIndex,sourceEnd)
                 libraryRepository.markVisibleReadEnd(bookId, chapterIndex, sourceEnd)
+                // On a page flip merely track the viewport. Prefer an existing, grounded thought;
+                // only an opted-in, sustained dwell with no such thought may ask the shared worker.
+                val preferences = settingsRepository.companionAutonomySettings.first()
+                if (!preferences.annotationDwell || !preferences.noticeActive || !mutableState.value.showAiAnnotations) return@launch
+                val displayStart = (if (mutableState.value.settings.pageMode == PageMode.SCROLL)
+                    scrollPaneHolder.visibleSourceRange(chapterIndex)?.first else snapshot.pages.firstOrNull()?.page?.chapterPosition)
+                    ?.coerceIn(0, point) ?: return@launch
+                val firstAnchor = ReaderTextAnchors.create(body, displayStart, displayStart, mode)
+                val sourceStart = sourceOffsetForCapturedPresentation(displayStart, firstAnchor, source) ?: return@launch
+                annotationScheduler.noteViewport(bookId,chapterIndex,sourceStart,sourceEnd)
+                delay(4_500)
+                fun stillHere() = readerVisible && readerVisibilityEpoch == epoch && mode == conversionMode && isCurrent()
+                    && mutableState.value.showAiAnnotations
+                if (!stillHere()) return@launch
+                val ids = preferences.annotationPersonasFor(annotationScheduler.currentReadingPersona()).toSet()
+                val shown=settingsRepository.seenDwellNotes(bookId)
+                val existing = StoryDwellGate.choose(uiState.value.annotations,ids,chapterIndex,sourceStart,sourceEnd,shown)
+                if (existing == null && preferences.annotationLiveDecision && stillHere())
+                    annotationScheduler.requestLiveDecision(bookId,chapterIndex,sourceStart,sourceEnd)
+                val note = existing ?: kotlinx.coroutines.withTimeoutOrNull(if (preferences.annotationLiveDecision) 65_000L else 18_000L) {
+                    uiState.first { state -> StoryDwellGate.choose(state.annotations, ids, chapterIndex, sourceStart, sourceEnd, shown) != null }
+                        .let { StoryDwellGate.choose(it.annotations, ids, chapterIndex, sourceStart, sourceEnd, shown) }
+                } ?: return@launch
+                val latest = settingsRepository.companionAutonomySettings.first()
+                if (!stillHere() || !latest.annotationDwell || !latest.noticeActive ||
+                    note.personaId !in latest.annotationPersonasFor(annotationScheduler.currentReadingPersona())) return@launch
+                val persona = annotationScheduler.dwellPersona(note.personaId ?: return@launch) ?: return@launch
+                if (!stillHere() || !settingsRepository.claimDwell(bookId, note.id, System.currentTimeMillis()) || !stillHere()) return@launch
+                val event = com.mozhi.reader.ai.companion.ProactiveAnnotationBatchResult(bookId, chapterIndex,
+                    persona.name, persona.avatarPath, 1, listOf(note.id), persona.id)
+                mutableState.update { it.copy(annotationNotice = ReaderAnnotationNotice(event,
+                    com.mozhi.reader.ai.knowledge.StoryMap.clip(note.note.trim(), 78))) }
             }
         }
     }
@@ -1921,7 +1962,10 @@ class ReaderViewModel @Inject constructor(
         contentHook = null
         if (paneHolderDelegate.isInitialized()) paneHolder.release()
         if (scrollPaneHolderDelegate.isInitialized()) scrollPaneHolder.release()
-        if (readerVisible) annotationScheduler.clearReaderBook(bookId)
+        if (readerVisible) {
+            com.mozhi.reader.core.retrieval.LiveReadingCursor.leave(bookId)
+            annotationScheduler.clearReaderBook(bookId)
+        }
         visibleReadJob?.cancel()
         progressSaveJob?.cancel()
     }

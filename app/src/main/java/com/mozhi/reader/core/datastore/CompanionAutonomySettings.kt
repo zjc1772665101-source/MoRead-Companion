@@ -1,5 +1,9 @@
 package com.mozhi.reader.core.datastore
 
+enum class LiveCadence(val label: String, val maxDecisions: Int, val pauseMs: Long) {
+    QUIET("克制", 10, 300_000L), BALANCED("自然", 30, 120_000L), LIVELY("活跃", 100, 60_000L)
+}
+
 enum class ProactiveAnnotationNotice { OFF, BUILT_IN, FAST_MODEL }
 
 /**
@@ -36,7 +40,10 @@ data class CompanionAutonomySettings(
     val annotationPersonaIds: Set<Long> = emptySet(),
     val annotationPrompts: List<GlobalPromptPreset> = ProactiveAnnotationPrompts.DEFAULTS,
     /** 多个角色参与段评时互相看得见并偶尔接话；关＝各写各的，沿用旧行为。 */
-    val annotationInterplay: Boolean = true
+    val annotationInterplay: Boolean = true,
+    val annotationDwell: Boolean = true,
+    val annotationLiveDecision: Boolean = false,
+    val liveCadence: LiveCadence = LiveCadence.BALANCED
 ) {
     fun annotationPersonasFor(activePersonaId: Long?): List<Long> =
         if (annotationPersonaIds.isEmpty()) listOfNotNull(activePersonaId)

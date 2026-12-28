@@ -65,7 +65,8 @@ class CompanionContextBuilder @Inject constructor(
     private val clientFactory: dagger.Lazy<AiClientFactory>,
     private val vectorStore: dagger.Lazy<BoxStore>,
     private val userMaskStore: UserMaskStore,
-    private val settingsRepository: ReaderSettingsRepository
+    private val settingsRepository: ReaderSettingsRepository,
+    private val storyMemoryShelf: com.mozhi.reader.ai.knowledge.StoryMemoryShelf
 ) {
     /**
      * @param scene 调用方备好的场景原文（选段及其邻域，或章节开头），可空
@@ -98,8 +99,11 @@ class CompanionContextBuilder @Inject constructor(
             }
         }
         val promptAnnotations = if (bookId != null && progress != null) {
+            val currentBook = libraryRepository.getBook(bookId)
+            val safe = currentBook?.let { com.mozhi.reader.core.retrieval.ReadingScopeResolver.forLiveReader(true, it) }
+                ?: ReadingScope.upto(0, 0)
             formatPromptAnnotations(annotationRepository.getForChapter(bookId, progress.currentChapterIndex)
-                .filter { com.mozhi.reader.core.retrieval.AnnotationVisibility.isVisible(it, readingScope) })
+                .filter { com.mozhi.reader.core.retrieval.AnnotationVisibility.isVisible(it, if (it.proactiveJobId != null) readingScope.intersect(safe) else readingScope) })
         } else {
             emptyList()
         }
@@ -124,7 +128,11 @@ class CompanionContextBuilder @Inject constructor(
         } else {
             emptyList()
         }
+        val story = if (bookId == null) "" else try {
+            storyMemoryShelf.forChat(bookId, readingScope, listOfNotNull(memoryQuery, scene?.takeLast(320)).joinToString(" "), budgetChars / 3)
+        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { "" }
         return assemble(
+            storyMemory = story,
             persona = persona,
             userMask = userMask,
             progress = progress,
@@ -196,7 +204,8 @@ class CompanionContextBuilder @Inject constructor(
             readingScope: ReadingScope,
             conversationShape: ConversationShape = ConversationShape(),
             loreTrigger: String = "",
-            budgetChars: Int = DEFAULT_BUDGET_CHARS
+            budgetChars: Int = DEFAULT_BUDGET_CHARS,
+            storyMemory: String = ""
         ): String {
             val genUiBlock = com.mozhi.reader.ai.genui.GenUiPrompt.section(conversationShape.genUi)
             val fixedBlocks = listOfNotNull(
@@ -226,16 +235,22 @@ class CompanionContextBuilder @Inject constructor(
                     append("\n互不依赖的多个查询（例如同时查两个人物，或检索与读目录）请在同一轮里一起发起工具调用，它们会并行执行；需要前一步结果才能决定的查询再分轮。")
                 }
             }
+            var storyBlock: String? = storyMemory.takeIf { it.isNotBlank() }?.let { "【截至读到此处的故事地图：梗概和读者观点不是原文】\n$it" }
             var memoryBlock = memoryBlock(memories)
             var annotationBlock = annotationBlock(annotations)
             var sceneBlock = sceneBlock(scene, SCENE_MAX_CHARS)
 
             fun render(): String =
-                (fixedBlocks + listOfNotNull(memoryBlock, annotationBlock, sceneBlock) + closing)
+                (fixedBlocks + listOfNotNull(storyBlock, memoryBlock, annotationBlock, sceneBlock) + closing)
                     .joinToString(SEPARATOR)
 
             if (render().length > budgetChars) memoryBlock = null
             if (render().length > budgetChars) annotationBlock = null
+            if (render().length > budgetChars && storyBlock != null) {
+                val original = storyBlock!!; storyBlock = null
+                val room = budgetChars - render().length - SEPARATOR.length
+                if (room >= 120) storyBlock = com.mozhi.reader.ai.knowledge.StoryMap.clip(original, room)
+            }
             if (render().length > budgetChars && sceneBlock != null) {
                 val roomForScene = budgetChars -
                     (fixedBlocks + closing).sumOf { it.length + SEPARATOR.length } -

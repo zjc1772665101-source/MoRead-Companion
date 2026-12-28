@@ -167,7 +167,9 @@ class BookDetailViewModel @Inject constructor(
         settingsRepository.companionSpoilerProtectionEnabled) { library, assets, names, protected ->
         val scope = library.first?.let { com.mozhi.reader.core.retrieval.ReadingScopeResolver.resolve(protected, it) }
             ?: com.mozhi.reader.core.retrieval.ReadingScope.upto(0, 0)
-        val visible = assets.second
+        val read = library.first?.let { com.mozhi.reader.core.retrieval.ReadingScope.uptoProgress(it) }
+            ?: com.mozhi.reader.core.retrieval.ReadingScope.upto(0, 0)
+        val visible = assets.second.filter { it.proactiveJobId == null || com.mozhi.reader.core.retrieval.AnnotationVisibility.isVisible(it, read) }
         BookContent(
             book = library.first,
             chapters = library.second,
@@ -175,8 +177,8 @@ class BookDetailViewModel @Inject constructor(
             notes = assets.first,
             annotations = visible,
             illustrations = assets.third.filter { image ->
-                com.mozhi.reader.core.retrieval.AnnotationVisibility.isIllustrationVisible(image, assets.second, scope,
-                    spoilerProtection = false)
+                com.mozhi.reader.core.retrieval.AnnotationVisibility.isIllustrationVisible(image, assets.second, scope.intersect(read),
+                    spoilerProtection = true)
             },
             personaNames = names
         )

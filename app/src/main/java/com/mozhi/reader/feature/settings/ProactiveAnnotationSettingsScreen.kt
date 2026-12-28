@@ -80,7 +80,7 @@ fun ProactiveAnnotationSettingsScreen(
         bookId, state, onBack, viewModel::setAnnotationLimits,
         viewModel::setBookAnnotationLimits, viewModel::setProactiveAnnotations,
         viewModel::setAnnotationNotice, viewModel::setAnnotationPersonas, onOpenPrompts, viewModel::toggleAnnotationPersona,
-        usedToday, mediaToday, viewModel::setAnnotationInterplay
+        usedToday, mediaToday, viewModel::setAnnotationInterplay, viewModel::setAnnotationDwell, viewModel::setAnnotationLiveDecision, viewModel::setAnnotationLiveCadence
     )
 }
 
@@ -98,7 +98,10 @@ internal fun ProactiveAnnotationSettingsContent(
     onTogglePersona: (Long) -> Unit = {},
     usedToday: Int = 0,
     mediaToday: com.mozhi.reader.core.datastore.ProactiveAnnotationQuotaState? = null,
-    onSetInterplay: (Boolean) -> Unit = {}
+    onSetInterplay: (Boolean) -> Unit = {},
+    onSetDwell: (Boolean) -> Unit = {},
+    onSetLiveDecision: (Boolean) -> Unit = {},
+    onSetCadence: (com.mozhi.reader.core.datastore.LiveCadence) -> Unit = {}
 ) {
     val global = state.autonomy.annotationLimits
     val override = bookId?.let { state.autonomy.annotationLimitsByBook[it] }
@@ -249,6 +252,15 @@ internal fun ProactiveAnnotationSettingsContent(
             }
             if (page == "limits") {
                 item { AnnotationUsageCard(editing, usedToday, mediaToday) }
+                if (editable) item {
+                    val preset = editing.copy(minPerChapter=5, maxPerChapter=8, dailyMax=100,
+                        timing=ProactiveAnnotationTiming.ON_CHAPTER_ENTRY, aheadChapters=1).normalized()
+                    MoReadSection(title = "常用搭配") {
+                        MoReadRow(title = "丰富共读", subtitle = if (editing == preset) "已采用 · 每章 5–8 条、每日上限 100 条，提前准备下一章"
+                            else "采用每章 5–8 条、每日上限 100 条，并将下一章发给已配置的模型提前生成。",
+                            onClick = { if (editing != preset) commit(preset) })
+                    }
+                }
                 item {
                     val unit = stringResource(R.string.annotation_unit_count)
                     MoReadSection(title = stringResource(R.string.annotation_limits_chapter_section),
@@ -301,7 +313,18 @@ internal fun ProactiveAnnotationSettingsContent(
                 }
             }
             if (page == "notice" && bookId == null) item {
-                MoReadSection(title = "提示方式", footer = "5 秒自动收起，生成后即可查看段评。") {
+                MoReadSection(title = "提示方式", footer = "点开页边的原句，可以接着和伴读聊。") {
+                    MoReadSwitchRow(title = "读到再聊", subtitle = "停在有想法的原句时轻轻开口；优先展示已有想法，快翻时保持安静。",
+                        checked = state.autonomy.annotationDwell, onCheckedChange = onSetDwell)
+                    if (state.autonomy.annotationDwell) MoReadSwitchRow(title = "没有现成想法时，允许即兴",
+                        subtitle = "停读时结合已读前情判断，值得说才开口；同一句不重复请求，沿用段评额度。",
+                        checked = state.autonomy.annotationLiveDecision, onCheckedChange = onSetLiveDecision)
+                    if (state.autonomy.annotationDwell && state.autonomy.annotationLiveDecision) {
+                        val choices = com.mozhi.reader.core.datastore.LiveCadence.entries
+                        val cadence = state.autonomy.liveCadence
+                        MoReadRow(title = "主动频率 · ${cadence.label}", subtitle = "至少间隔 ${cadence.pauseMs/60_000} 分钟，每天最多 ${cadence.maxDecisions} 次判断；点按切换。",
+                            onClick = { onSetCadence(choices[(cadence.ordinal+1)%choices.size]) })
+                    }
                     ProactiveAnnotationNotice.entries.forEach { mode ->
                         MoReadRow(title = noticeLabel(mode), subtitle = when (mode) {
                             ProactiveAnnotationNotice.OFF -> "静默写入"

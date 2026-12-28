@@ -106,7 +106,7 @@ class EmbeddingProgressTracker @Inject constructor(
                 indexedChapters = 0,
                 totalChapters = total,
                 modelName = model?.modelName,
-                message = "本书未启用 AI 索引"
+                message = "可选向量索引未启用"
             )
 
             model == null -> BookEmbeddingProgress(

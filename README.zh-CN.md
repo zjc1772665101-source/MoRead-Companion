@@ -1,10 +1,12 @@
+> **本页保留上游中文使用手册。** 本分支新增的故事地图、句级共读、构建与验证见[共读分支首页](README.md)。
+
 <p align="center">
   <img src="docs/images/icon.png" width="112" alt="墨知 MoRead 图标" />
 </p>
 
 <h1 align="center">墨知 MoRead</h1>
 
-<p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
+<p align="center"><a href="https://github.com/ovo066/MoRead/blob/c95ee3d9ef4455b4d22b7f3ec92e3d88bd3ca503/README.md">上游 English</a> · <b>简体中文</b></p>
 
 <p align="center">极简的原生 Android 本地小说阅读器，内建可深度定制的 AI 伴读。</p>
 

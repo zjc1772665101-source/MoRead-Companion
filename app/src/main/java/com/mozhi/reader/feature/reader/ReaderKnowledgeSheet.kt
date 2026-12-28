@@ -305,7 +305,8 @@ internal fun ChapterKnowledgePanel(
     var information by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     Column(Modifier.fillMaxSize()) {
-        KnowledgeHeading("章节大纲", "已保存 ${snapshot.chapters.size} 章 · 展开回顾本章来龙去脉", palette) { information = true }
+        BookMapControls(snapshot.book, chapters, palette)
+        KnowledgeHeading("章节大纲", "已读可回顾 ${snapshot.chapters.size} 章 · 展开看前情", palette) { information = true }
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween) {
             FilledTonalButton(onClick = { current?.let { actions.preview(it.chapterIndex) } },
@@ -380,7 +381,7 @@ internal fun ChapterKnowledgePanel(
                 }
             }
             if (snapshot.staleChapters > 0) item(key = "stale") {
-                Text("有 ${snapshot.staleChapters} 章大纲因正文或已读范围变化而隐藏，可重新生成。", color = palette.muted, style = MaterialTheme.typography.bodySmall)
+                Text("另有 ${snapshot.staleChapters} 章暂不显示：未读的大纲会在读到后解锁，正文有改动的可重新整理。", color = palette.muted, style = MaterialTheme.typography.bodySmall)
             }
         }
     }

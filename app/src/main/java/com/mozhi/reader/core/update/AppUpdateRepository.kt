@@ -55,6 +55,11 @@ class AppUpdateRepository @Inject constructor(
     val state = mutableState.asStateFlow()
 
     suspend fun check(force: Boolean = false) = mutex.withLock {
+        // This locally signed companion has its own package; an upstream APK can never update it.
+        if (BuildConfig.APPLICATION_ID == "com.mozhi.reader.companion") {
+            mutableState.value = AppUpdateState(error = if (force) "共读版通过本地安装包更新；原版墨汁的安装包不适用于共读版。" else null)
+            return@withLock
+        }
         if (!force && !preferences.shouldCheck()) return@withLock
         mutableState.value = mutableState.value.copy(checking = true, error = null, upToDate = false)
         try {

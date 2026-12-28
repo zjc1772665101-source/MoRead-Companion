@@ -85,7 +85,21 @@ class ReadingScope private constructor(
 }
 
 /** The sole conversion point from the legacy UI switch to a concrete boundary. */
+/** The persisted bookmark may be the beginning of a page. While the reader is visible,
+ * only the last genuinely rendered source position (never an estimated page size) is used. */
+internal object LiveReadingCursor {
+    @Volatile private var active: Pair<Long,ReadingScope>? = null
+    fun at(bookId:Long,chapter:Int,end:Int) { if(chapter>=0) active=bookId to ReadingScope.upto(chapter,end.coerceAtLeast(0)) }
+    fun leave(bookId:Long) { if(active?.first==bookId) active=null }
+    fun scope(book:BookEntity) = (active?.takeIf { it.first==book.id }?.second ?:
+        ReadingScope.upto(book.lastReadChapterIndex,book.lastReadCharOffset)).intersect(ReadingScope.uptoProgress(book))
+}
+
 object ReadingScopeResolver {
+    /** The saved high-water mark is an upper bound, not permission to spoil a reread. */
+    fun forLiveReader(spoilerProtectionEnabled: Boolean, book: BookEntity): ReadingScope =
+        if (spoilerProtectionEnabled) LiveReadingCursor.scope(book) else ReadingScope.WholeBook
+
     fun resolve(spoilerProtectionEnabled: Boolean, book: BookEntity): ReadingScope =
         if (spoilerProtectionEnabled) ReadingScope.uptoProgress(book) else ReadingScope.WholeBook
 }

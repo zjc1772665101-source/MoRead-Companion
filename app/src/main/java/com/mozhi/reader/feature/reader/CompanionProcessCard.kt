@@ -672,7 +672,7 @@ internal fun EmbeddingProgressCapsule(
                         text = buildString {
                             append(
                                 when (progress.stage) {
-                                    EmbeddingIndexStage.DISABLED -> "本书未启用 AI 索引"
+                                    EmbeddingIndexStage.DISABLED -> "可选向量索引未启用"
                                     EmbeddingIndexStage.QUEUED -> "全文索引等待中"
                                     EmbeddingIndexStage.INDEXING -> "正在建立全文索引"
                                     EmbeddingIndexStage.BLOCKED -> "全文索引需要处理"
@@ -680,7 +680,7 @@ internal fun EmbeddingProgressCapsule(
                                     else -> ""
                                 }
                             )
-                            if (progress.totalChapters > 0 && !isProblem) {
+                            if (progress.totalChapters > 0 && !isProblem && progress.stage != EmbeddingIndexStage.DISABLED) {
                                 append(" · ${progress.indexedChapters}/${progress.totalChapters}")
                             }
                         },

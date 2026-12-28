@@ -158,6 +158,83 @@ class ChapterKnowledgeRepositoryTest {
         assertNotNull(database.chapterKnowledgeDao().get(1, 1))
     }
 
+    @Test fun wholeMapCanReadAheadButNeitherReaderNorChatCanReadFutureNotes() = runBlocking {
+        val plan = repository.previewForMap(1,0,true,0,Int.MAX_VALUE,revision)!!
+        assertEquals(sourceText,plan.source.text)
+        client.responses += raw.replace("林舟在灯塔等候，小满随后送来了一封信。","林舟等来一封信。未来隐藏句属于这章最后一行。")
+        val row=repository.generate(plan)
+        assertEquals(sourceText.length,row.sourceEnd)
+        assertTrue(repository.observe(1).first().chapters.isEmpty())
+        val shelf=StoryMemoryShelf(library,database)
+        val whole=com.mozhi.reader.core.retrieval.ReadingScope.WholeBook
+        assertEquals("",shelf.forChat(1,whole,"灯塔",1000))
+        assertNull(repository.previewForMap(1,0,true,0,Int.MAX_VALUE,revision))
+        assertEquals(1,client.requests)
+        val prior=currentRevision()
+        revision="b".repeat(64)
+        assertNull(repository.previewForMap(1,0,true,0,Int.MAX_VALUE,revision))
+        assertEquals(revision,database.chapterKnowledgeDao().get(1,0)!!.sourceRevision)
+        assertNotEquals(prior,revision)
+        assertEquals(1,client.requests)
+        book=book.copy(lastReadCharOffset=sourceText.length,maxReachedCharOffset=sourceText.length)
+        val shown=shelf.forChat(1,whole,"灯塔",1800)
+        assertTrue(shown.contains("未来隐藏句"))
+        book=book.copy(lastReadCharOffset=2)
+        assertEquals("",shelf.forChat(1,whole,"灯塔",1800))
+    }
+    @Test fun actualPaintedEndBeatsPageStartButRereadingRevokesAccess() = runBlocking {
+        val p=repository.previewForMap(1,0,true,0,Int.MAX_VALUE,revision)!!
+        repository.generate(p)
+        book=book.copy(maxReachedCharOffset=sourceText.length,lastReadCharOffset=1)
+        val cursor=com.mozhi.reader.core.retrieval.LiveReadingCursor
+        val shelf=StoryMemoryShelf(library,database)
+        try {
+            cursor.at(1,0,sourceText.length)
+            assertTrue(shelf.forChat(1,com.mozhi.reader.core.retrieval.ReadingScope.WholeBook,"灯塔",3000).contains("小满"))
+            cursor.at(1,0,1)
+            assertEquals("",shelf.forChat(1,com.mozhi.reader.core.retrieval.ReadingScope.WholeBook,"灯塔",3000))
+        } finally { cursor.leave(1) }
+    }
+
+    private fun currentRevision()=revision
+
+    @Test fun oneIntervalUsesEveryChildAndPersistenceSkipsRepeatedProviderCall() = runBlocking {
+        val bodies=(0 until 8).map { i -> "第"+(i+1)+"段："+
+            if(i==2) "胡桃把蓝绳打成双结，只有她知道原因。" else "小船穿过第"+i+"座桥，旅人继续寻找红灯。" }
+        book=book.copy(totalChapters=8,lastReadChapterIndex=7,lastReadCharOffset=bodies.last().length,
+            maxReachedChapterIndex=7,maxReachedCharOffset=bodies.last().length)
+        val dao=database.chapterKnowledgeDao()
+        for ((i,text) in bodies.withIndex()) {
+            val ch=chapter.copy(id=i+1L,chapterIndex=i,charCount=text.length)
+            coEvery { library.getChapter(1,i) } returns ch
+            coEvery { library.readChapterTextStrict(1,ch) } returns text
+            val content=ChapterKnowledge(listOf(KnowledgeFact("线索"+i,text,0,text.length)),outline=text)
+            dao.save(ChapterKnowledgeEntity(1,i,revision,text.length,ChapterKnowledgeCodec.hash(text),"m","m",
+                ChapterKnowledgeCodec.PROMPT_VERSION,ChapterKnowledgeCodec.encode(content),3))
+        }
+        val synthesis="第一至八章的旅人先后过桥，第3章胡桃把蓝绳打成双结，这件小事改变了大家寻找红灯的方向。"
+        client.responses += """{"outline":"$synthesis"}"""
+        repository.finishBands(1,7,true,7,Int.MAX_VALUE,revision)
+        assertEquals(1,client.requests)
+        val prompt=client.received.single().last().content
+        bodies.forEach { text -> assertTrue("missing "+text,prompt.contains(text)) }
+        val host=AiJson.decodeFromString<ChapterKnowledge>(dao.get(1,7)!!.contentJson)
+        assertEquals(synthesis,host.bands.single().overview)
+        repository.finishBands(1,7,true,7,Int.MAX_VALUE,revision)
+        assertEquals(1,client.requests)
+        val shelf=StoryMemoryShelf(library,database)
+        val upto=com.mozhi.reader.core.retrieval.ReadingScope.WholeBook
+        assertTrue(shelf.forChat(1,upto,"蓝绳双结",225).contains("蓝绳"))
+        // A stale/non-query-matching prior chapter must not enter the narrative spine either.
+        val old=dao.get(1,1)!!
+        dao.save(old.copy(sourceHash="00"))
+        val rerun=shelf.forChat(1,upto,"红灯",4000)
+        assertFalse(rerun.contains(bodies[1]))
+        assertTrue(rerun.contains("尚无梗概"))
+        book=book.copy(lastReadChapterIndex=1,lastReadCharOffset=0)
+        assertFalse(shelf.forChat(1,upto,"蓝绳",4000).contains("胡桃"))
+    }
+
     private inner class ScriptedClient : ChatApiClient {
         var requests = 0
         val received = mutableListOf<List<ChatMessage>>()

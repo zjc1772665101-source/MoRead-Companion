@@ -349,6 +349,17 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setAnnotationLiveCadence(value: com.mozhi.reader.core.datastore.LiveCadence) {
+        viewModelScope.launch { readerSettingsRepository.setCompanionLiveCadence(value) }
+    }
+    fun setAnnotationLiveDecision(enabled: Boolean) {
+        viewModelScope.launch { readerSettingsRepository.setCompanionLiveDecision(enabled) }
+    }
+
+    fun setAnnotationDwell(enabled: Boolean) {
+        viewModelScope.launch { readerSettingsRepository.setCompanionAnnotationDwell(enabled) }
+    }
+
     fun setAnnotationNotice(value: com.mozhi.reader.core.datastore.ProactiveAnnotationNotice) {
         viewModelScope.launch { readerSettingsRepository.setCompanionAnnotationNotice(value) }
     }

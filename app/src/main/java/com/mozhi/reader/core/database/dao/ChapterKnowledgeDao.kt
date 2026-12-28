@@ -17,6 +17,15 @@ interface ChapterKnowledgeDao {
     @Query("SELECT * FROM chapter_knowledge WHERE bookId = :bookId AND chapterIndex < :beforeChapter ORDER BY chapterIndex")
     suspend fun getBefore(bookId: Long, beforeChapter: Int): List<ChapterKnowledgeEntity>
 
+    @Query("SELECT COALESCE(MAX(createdAt),0) + COUNT(*) FROM chapter_knowledge WHERE bookId = :bookId AND chapterIndex < :beforeChapter")
+    suspend fun mapStamp(bookId: Long, beforeChapter: Int): Long
+
+    @Query("SELECT * FROM chapter_knowledge WHERE bookId = :bookId AND chapterIndex BETWEEN :first AND :last ORDER BY chapterIndex")
+    suspend fun range(bookId: Long, first: Int, last: Int): List<ChapterKnowledgeEntity>
+
+    @Query("UPDATE chapter_knowledge SET contentJson=:next, createdAt=MAX(createdAt+1,:updated) WHERE bookId=:bookId AND chapterIndex=:last AND sourceRevision=:revision AND contentJson=:old")
+    suspend fun updateBands(bookId: Long, last: Int, revision: String, old: String, next: String, updated: Long): Int
+
     @Upsert
     suspend fun save(entry: ChapterKnowledgeEntity)
 

@@ -457,18 +457,22 @@ fun ReaderScreen(
     val annotationScope = state.book?.let {
         com.mozhi.reader.core.retrieval.ReadingScopeResolver.resolve(companionState.spoilerProtectionEnabled, it)
     } ?: com.mozhi.reader.core.retrieval.ReadingScope.upto(0, 0)
-    val visibleAnnotations = remember(state.annotations, state.showAiAnnotations) {
+    val readFrontier = if (state.visibleSourceChapter == state.currentChapterIndex)
+        com.mozhi.reader.core.retrieval.ReadingScope.upto(state.visibleSourceChapter, state.visibleSourceEnd)
+        else com.mozhi.reader.core.retrieval.ReadingScope.upto(state.currentChapterIndex, 0)
+    val visibleAnnotations = remember(state.annotations, state.showAiAnnotations, readFrontier) {
         com.mozhi.reader.core.retrieval.AnnotationVisibility.forDisplay(state.annotations, state.showAiAnnotations)
+            .filter { it.proactiveJobId == null || com.mozhi.reader.core.retrieval.AnnotationVisibility.isVisible(it, readFrontier) }
     }
     val markKey = conversionMode
     val annotationMarks = rememberReaderAnnotationMarks(
         visibleAnnotations, state.repliedAnnotationIds, state.currentChapterIndex,
         state.contentRevision, conversionMode, viewModel.contentController, viewModel::resolveAnnotationRange
     )
-    val visibleIllustrations = remember(state.illustrations, state.annotations, annotationScope) {
+    val visibleIllustrations = remember(state.illustrations, state.annotations, annotationScope, readFrontier) {
         state.illustrations.filter {
-            com.mozhi.reader.core.retrieval.AnnotationVisibility.isIllustrationVisible(it, state.annotations, annotationScope,
-                spoilerProtection = false)
+            com.mozhi.reader.core.retrieval.AnnotationVisibility.isIllustrationVisible(it, state.annotations, annotationScope.intersect(readFrontier),
+                spoilerProtection = true)
         }
     }
     val illustrationMarks = remember(visibleIllustrations, state.contentRevision, markKey) {
@@ -1057,7 +1061,7 @@ fun ReaderScreen(
                 result = notice.result,
                 message = notice.message,
                 annotations = visibleAnnotations,
-                readingScope = annotationScope,
+                readingScope = annotationScope.intersect(readFrontier),
                 palette = palette,
                 onView = { annotation ->
                     // The target is already source-scope eligible; never navigate to an unread note.

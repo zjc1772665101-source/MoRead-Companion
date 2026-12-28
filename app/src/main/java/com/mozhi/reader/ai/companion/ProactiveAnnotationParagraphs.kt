@@ -23,7 +23,7 @@ object ProactiveAnnotationParagraphs {
             val start = offset + line.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
             val end = offset + line.trimEnd().length
             offset += line.length + 1
-            if (end - start < 40 || isHeading(line)) emptyList()
+            if (end - start < 8 || isHeading(line)) emptyList()
             else buildList {
                 var cursor = start
                 while (cursor < end) {
@@ -41,6 +41,31 @@ object ProactiveAnnotationParagraphs {
                 }
             }
         }
+    }
+
+    /** Only fully visible grounded sentences; never send the partly visible suffix. */
+    fun liveTarget(visiblePrefix: String, start: Int, done: Set<Int>, occupied:List<IntRange> = emptyList()): ProactiveAnnotationParagraph? {
+        if (start < 0 || visiblePrefix.length-start < 8) return null
+        val boundaries="。！？.!?；;…\n"
+        val closers="”’」』》）)\"'"
+        // Locate complete sentences inside the current viewport, including mid-paragraph page starts.
+        // Never manufacture a sentence by clipping its unseen beginning or unfinished end.
+        val candidates=mutableListOf<ProactiveAnnotationParagraph>()
+        var cursor=(start-1).coerceAtLeast(0)
+        while(cursor>0 && visiblePrefix[cursor-1] !in boundaries) cursor--
+        var i=cursor
+        while(i<visiblePrefix.length) {
+            if(visiblePrefix[i] !in boundaries) { i++; continue }
+            var end=i+1
+            while(end<visiblePrefix.length && (visiblePrefix[end] in closers || visiblePrefix[end] in "。！？.!?；;…")) end++
+            var a=cursor; while(a<end && visiblePrefix[a].isWhitespace()) a++
+            var b=end; while(b>a && visiblePrefix[b-1].isWhitespace()) b--
+            if(a>=start && b-a in 8..MAX_TARGET_CHARS && b !in done && occupied.none { it.first<b && it.last>=a } &&
+                !isHeading(visiblePrefix.substring(a,b))) candidates+=ProactiveAnnotationParagraph(a,b)
+            cursor=end;i=end
+        }
+        return candidates.maxByOrNull { p -> val s=visiblePrefix.substring(p.start,p.end)
+            (if (s.any { it in "？！!?“”" }) 120 else 0) + minOf(s.length,100) }
     }
 
     fun candidates(body: String, limit: Int, from: Int = 0): List<ProactiveAnnotationParagraph> =

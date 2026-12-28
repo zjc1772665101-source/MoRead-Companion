@@ -37,6 +37,15 @@ class CompanionContextBuilderTest {
         createdAt = 0
     )
 
+    @Test fun ordinaryChatPromptReceivesStoryWithSceneAndWithoutLosingCurrentRoles() {
+        val p=CompanionContextBuilder.assemble(persona(false), progress=progress, scene="她重新摸到了那条绳。",
+            memories=emptyList(), readingScope=readingScope, storyMemory="〔3〕胡桃把蓝绳打成双结。")
+        assertTrue(p.contains("胡桃把蓝绳打成双结"))
+        assertTrue(p.contains("她重新摸到了那条绳"))
+        assertTrue(p.contains("梗概和读者观点不是原文"))
+        assertTrue(p.contains("阿翎"))
+    }
+
     @Test
     fun roleplayPersonaKeepsCharacterAndRendersFewShot() {
         val prompt = CompanionContextBuilder.assemble(
