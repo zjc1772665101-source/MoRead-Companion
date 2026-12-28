@@ -146,6 +146,34 @@ class AnnotationSettingsPersistenceTest {
         } finally { scope.coroutineContext.job.cancelAndJoin() }
     }
 
+    @Test fun bookActivationMigratesIndependentlyFromLimitsAndKeepsOtherBooksUnchanged() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = createStore("book-companion-activation.preferences_pb", scope)
+            val repo = ReaderSettingsRepository(store)
+            val old = BookProactiveAnnotationLimits(true, ProactiveAnnotationLimits(dailyMax = 200, aheadChapters = 1))
+            repo.setCompanionAnnotationLimitsForBook(7, old)
+            assertFalse(repo.companionAutonomySettings.first().annotationEnabledFor(7))
+            repo.setCompanionAnnotationActivationForBook(7, true)
+            var restored = ReaderSettingsRepository(store).companionAutonomySettings.first()
+            assertTrue(restored.annotationEnabledFor(7))
+            assertFalse(restored.annotationEnabledFor(8))
+            assertEquals(old.limits, restored.annotationLimitsFor(7))
+            repo.setCompanionAnnotationLimitsForBook(7, null)
+            restored = ReaderSettingsRepository(store).companionAutonomySettings.first()
+            assertTrue(restored.annotationEnabledFor(7))
+            assertEquals(restored.annotationLimits, restored.annotationLimitsFor(7))
+            repo.setCompanionProactiveAnnotations(true)
+            repo.setCompanionAnnotationActivationForBook(7, false)
+            restored = ReaderSettingsRepository(store).companionAutonomySettings.first()
+            assertFalse(restored.annotationEnabledFor(7))
+            assertTrue(restored.annotationEnabledFor(8))
+            repo.setCompanionAnnotationActivationForBook(7, null)
+            assertTrue(repo.companionAutonomySettings.first().annotationEnabledFor(7))
+            assertNull(repo.companionAutonomySettings.first().annotationLimitsByBook[7])
+        } finally { scope.coroutineContext.job.cancelAndJoin() }
+    }
+
     @Test fun multipleCompanionsAndEditablePromptPositionsPersistIndependently() = runTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {

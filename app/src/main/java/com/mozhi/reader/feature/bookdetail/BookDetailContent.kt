@@ -572,12 +572,9 @@ internal fun HeroCover(
     }
 }
 
-/**
- * 本书随读段评：与「本书 AI 索引」同一片区，都是按书的 AI 设置。
- * 总开关没开时这里只做说明，不假装能改——改了也不会触发生成。
- */
+/** A single navigation entry; all book-specific AI control lives on the same destination. */
 @Composable
-internal fun BookAnnotationLimitsCard(
+internal fun BookCompanionEntry(
     autonomy: CompanionAutonomySettings,
     bookId: Long,
     onOpen: () -> Unit,
@@ -599,16 +596,15 @@ internal fun BookAnnotationLimitsCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    "本书随读段评",
+                    "本书共读",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
                     text = when {
-                        !autonomy.proactiveAnnotationsEnabled ->
-                            "随读段评当前全局关闭；到设置 › AI 与伴读里打开后这里才会生成批注。"
-                        perBook -> "本书单独设置：${effective.summary()}"
-                        else -> "跟随全局：${effective.summary()}"
+                        !autonomy.annotationEnabledFor(bookId) -> "段评未开启 · 前情整理与检索"
+                        perBook -> "段评已开启 · ${effective.summary()}"
+                        else -> "段评已开启 · 前情整理与检索"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

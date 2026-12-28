@@ -250,15 +250,15 @@ internal fun BookIndexCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "本书 AI 索引",
+                        "语义搜索（可选）",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         if (enabled) {
-                            "只为这本书建立语义索引；关闭会删除已生成的向量。"
+                            "补充同义词检索。开启会使用 Embedding 服务处理正文分块，可能计费；关闭删除向量，不影响故事地图和本地检索。"
                         } else {
-                            "默认关闭，不消耗 Embedding 额度；搜索仍可使用本地关键词。"
+                            "已使用本地关键词和故事地图，无需 Embedding 也能共读。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -270,7 +270,7 @@ internal fun BookIndexCard(
             if (enabled) {
                 Text(
                     text = buildString {
-                        if (progress.totalChapters > 0) {
+                        if (progress.totalChapters > 0 && progress.stage != EmbeddingIndexStage.NOT_CONFIGURED) {
                             append("${progress.indexedChapters}/${progress.totalChapters} 章")
                             if (progress.message.isNotBlank()) append(" · ")
                         }

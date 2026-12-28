@@ -51,7 +51,8 @@ internal data class ReaderKnowledgeActions(
     val saveCharacterCard: (ExtractedCharacterCard) -> Unit = {},
     val saveCharacter: (String?, String, String) -> Unit = { _, _, _ -> },
     val openLook: (String) -> Unit = {},
-    val locateAnchor: (BookCharacterGuideEntity, SourceAnchor) -> Unit = { _, _ -> }
+    val locateAnchor: (BookCharacterGuideEntity, SourceAnchor) -> Unit = { _, _ -> },
+    val openBookCompanion: () -> Unit = {}
 )
 
 /** 目录弹层「人物」页签的序号，供进度球直接打开。 */
@@ -65,6 +66,7 @@ internal fun ReaderKnowledgeContentsSheet(
     bookmarks: List<com.mozhi.reader.core.database.entity.BookmarkEntity> = emptyList(),
     onBookmarkClick: (com.mozhi.reader.core.database.entity.BookmarkEntity) -> Unit = {},
     onDeleteBookmark: (Long) -> Unit = {},
+    onOpenBookCompanion: () -> Unit = {},
     viewModel: ReaderKnowledgeViewModel = hiltViewModel()
 ) {
     val observed by viewModel.state.collectAsStateWithLifecycle()
@@ -89,7 +91,7 @@ internal fun ReaderKnowledgeContentsSheet(
         ReaderKnowledgeActions(viewModel::preview, viewModel::cancel, viewModel::delete, viewModel::locate,
             viewModel::previewCharacters, viewModel::cancelCharacters, viewModel::deleteCharacters, viewModel::locateCharacter,
             viewModel::saveCharacterCard, viewModel::saveCharacter, openLook = { imageCharacter = it },
-            locateAnchor = viewModel::locateAnchor), initialTab = initialTab,
+            locateAnchor = viewModel::locateAnchor, openBookCompanion = onOpenBookCompanion), initialTab = initialTab,
         bookmarks = bookmarks, onBookmarkClick = onBookmarkClick, onDeleteBookmark = onDeleteBookmark)
     // 人物整理会跑好几分钟：开始时顺手要通知权限，切到后台也能在通知栏看到进度（拒绝也不影响整理）。
     val notificationPermission = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -180,6 +182,14 @@ internal fun ReaderKnowledgePages(
                 position = if (chapters.isEmpty()) "" else stringResource(R.string.toc_position, currentChapterIndex + 1, chapters.size),
                 coverPath = book?.coverPath
             ) { tab = it }
+            Row(Modifier.fillMaxWidth().clickable(onClick = actions.openBookCompanion).padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("本书共读", color = palette.onBackground, style = MaterialTheme.typography.titleSmall)
+                    Text("前情整理、主动段评与检索", color = palette.muted, style = MaterialTheme.typography.bodySmall)
+                }
+                Icon(Icons.Outlined.ChevronRight, null, tint = palette.muted)
+            }
             Box(Modifier.weight(1f)) {
                 pages.SaveableStateProvider("${state.bookId}:$tab") {
                     when (tab) {
@@ -305,7 +315,6 @@ internal fun ChapterKnowledgePanel(
     var information by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     Column(Modifier.fillMaxSize()) {
-        BookMapControls(snapshot.book, chapters, palette)
         KnowledgeHeading("章节大纲", "已读可回顾 ${snapshot.chapters.size} 章 · 展开看前情", palette) { information = true }
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween) {

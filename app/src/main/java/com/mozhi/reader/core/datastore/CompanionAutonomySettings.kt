@@ -25,7 +25,7 @@ data class CompanionAutonomySettings(
     val voiceRepliesEnabled: Boolean = false,
     /** 允许 AI 自己决定生成插图。关＝generate_image 不注册。 */
     val imageRepliesEnabled: Boolean = false,
-    /** 随读段评总开关；默认关闭，生成时机与额度单独配置。 */
+    /** 各书随读段评的默认开关。单书可明确开启或关闭，旧数据继续跟随默认。 */
     val proactiveAnnotationsEnabled: Boolean = false,
     /** 段评附语音；受 [proactiveAnnotationsEnabled] 约束。 */
     val proactiveAnnotationVoiceEnabled: Boolean = false,
@@ -49,6 +49,21 @@ data class CompanionAutonomySettings(
         if (annotationPersonaIds.isEmpty()) listOfNotNull(activePersonaId)
         else annotationPersonaIds.filter { it > 0 }.sorted()
 
+    fun annotationEnabledFor(bookId: Long): Boolean =
+        annotationLimitsByBook[bookId]?.activation ?: proactiveAnnotationsEnabled
+
+    fun annotationVoiceFor(bookId: Long): Boolean =
+        annotationEnabledFor(bookId) && proactiveAnnotationVoiceEnabled
+
+    fun annotationImageFor(bookId: Long): Boolean =
+        annotationEnabledFor(bookId) && proactiveAnnotationImageEnabled
+
+    fun noticeActiveFor(bookId: Long): Boolean =
+        annotationEnabledFor(bookId) && annotationNotice != ProactiveAnnotationNotice.OFF
+
+    val anyAnnotationEnabled: Boolean
+        get() = proactiveAnnotationsEnabled || annotationLimitsByBook.values.any { it.activation == true }
+
     /** 某本书实际生效的段评额度。 */
     fun annotationLimitsFor(bookId: Long): ProactiveAnnotationLimits =
         resolveProactiveAnnotationLimits(annotationLimits, annotationLimitsByBook[bookId])
@@ -64,5 +79,5 @@ data class CompanionAutonomySettings(
 
     /** 有没有任何一项主动调用是开着的；设置页据此写摘要。 */
     val anyEnabled: Boolean
-        get() = voiceRepliesEnabled || imageRepliesEnabled || proactiveAnnotationsEnabled
+        get() = voiceRepliesEnabled || imageRepliesEnabled || anyAnnotationEnabled
 }

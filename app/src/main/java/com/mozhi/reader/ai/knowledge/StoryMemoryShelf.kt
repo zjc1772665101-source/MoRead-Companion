@@ -39,6 +39,25 @@ class StoryMemoryShelf @Inject constructor(private val library: LibraryRepositor
         return true
     }
 
+    /** Prioritize chapters from the same evidence used by prompts. Full lexical retrieval remains
+     * available, including chapters not yet summarized and exact-query fallbacks. */
+    internal suspend fun routeForSearch(bookId: Long, requested: ReadingScope, query: String, first: Int): List<Int> =
+        withContext(Dispatchers.IO) {
+            val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: return@withContext emptyList()
+            val scope = requested.intersect(com.mozhi.reader.core.retrieval.LiveReadingCursor.scope(book))
+            val entries = db.chapterKnowledgeDao().getBefore(bookId, scope.maxChapterIndex + 1)
+                .filter { it.chapterIndex >= first }
+            if (entries.isEmpty()) return@withContext emptyList()
+            val revision = library.bookTextRevision(bookId)
+            val rows = entries.mapNotNull { ChapterKnowledgeCodec.visible(it, scope, revision) }
+                .filter { isVerified(it, scope) }
+                .map(StoryMap::from)
+            val now = library.getBook(bookId) ?: return@withContext emptyList()
+            if (!com.mozhi.reader.core.retrieval.LiveReadingCursor.scope(now).contains(scope) ||
+                library.bookTextRevision(bookId) != revision) return@withContext emptyList()
+            StoryMap.route(rows, query, 8)
+        }
+
     internal suspend fun forChat(bookId: Long, requested: ReadingScope, query: String, budget: Int): String =
         withContext(Dispatchers.IO) {
             val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: return@withContext ""

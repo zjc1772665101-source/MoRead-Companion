@@ -88,7 +88,9 @@ data class ProactiveAnnotationLimits(
 @Serializable
 data class BookProactiveAnnotationLimits(
     val enabled: Boolean = false,
-    val limits: ProactiveAnnotationLimits = ProactiveAnnotationLimits()
+    val limits: ProactiveAnnotationLimits = ProactiveAnnotationLimits(),
+    /** null 表示使用全局启用状态；与额度覆盖相互独立。旧记录默认 null。 */
+    val activation: Boolean? = null
 )
 
 /** 本书单独设置优先，否则跟随全局。 */

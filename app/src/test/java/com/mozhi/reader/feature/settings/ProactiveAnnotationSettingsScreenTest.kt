@@ -59,7 +59,11 @@ class ProactiveAnnotationSettingsScreenTest {
                 state = state.copy(autonomy = state.autonomy.copy(annotationLimitsByBook =
                     if (limits == null) state.autonomy.annotationLimitsByBook - id
                     else state.autonomy.annotationLimitsByBook + (id to limits)))
-            }, {}, {})
+            }, {}, {}, onSetBookActivation = { id, enabled ->
+                val existing = state.autonomy.annotationLimitsByBook[id] ?: BookProactiveAnnotationLimits()
+                state = state.copy(autonomy = state.autonomy.copy(annotationLimitsByBook =
+                    state.autonomy.annotationLimitsByBook + (id to existing.copy(activation=enabled))))
+            })
         }
     }
 
@@ -105,18 +109,27 @@ class ProactiveAnnotationSettingsScreenTest {
         compose.onNodeWithText("前文与上下文").performClick()
         compose.onNodeWithText("每次 32000 字符").assertExists()
         compose.onNodeWithText("均衡").performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(book, state.autonomy.annotationLimitsByBook[7]) }
-        compose.onNodeWithText("开启本书单独设置后可修改").performScrollTo().performClick()
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText("本书单独设置"))
-        compose.onNodeWithText("本书单独设置").performClick()
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText("前文与上下文"))
-        compose.onNodeWithText("前文与上下文").performClick()
-        compose.onNodeWithText("每次 32000 字符").assertExists()
-        compose.onNodeWithText("均衡").performScrollTo().performClick()
+        // First edit automatically creates the book-only parameter override.
+        compose.onNodeWithText("每次 16000 字符").assertExists()
         compose.runOnIdle {
             assertEquals(16_000, state.autonomy.annotationLimitsFor(7).context.budgetChars)
             assertEquals(global, state.autonomy.annotationLimits)
         }
+    }
+
+    @Test fun bookActivationWorksWhenDefaultOffWithoutCreatingParameterOverride() {
+        state = SettingsUiState(isLoaded=true)
+        mount(7)
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("在本书中随读段评"))
+        compose.onNodeWithText("在本书中随读段评").performClick()
+        compose.runOnIdle {
+            assertTrue(state.autonomy.annotationEnabledFor(7))
+            assertFalse(state.autonomy.annotationEnabledFor(8))
+            assertFalse(state.autonomy.annotationLimitsByBook.getValue(7).enabled)
+        }
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("恢复默认开关"))
+        compose.onNodeWithText("恢复默认开关").performClick()
+        compose.runOnIdle { assertFalse(state.autonomy.annotationEnabledFor(7)) }
     }
 
     @Config(qualifiers = "+zh-rCN")

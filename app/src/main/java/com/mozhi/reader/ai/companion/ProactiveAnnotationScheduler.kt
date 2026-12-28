@@ -78,10 +78,10 @@ internal data class ProactiveBookPolicy(
 )
 
 internal fun CompanionAutonomySettings.policyFor(bookId: Long, personaId: Long?) = ProactiveBookPolicy(
-    proactiveAnnotationsEnabled, annotationPersonasFor(personaId), annotationLimitsFor(bookId).normalized(),
-    annotationVoiceActive, annotationImageActive, annotationPrompts.filter { it.enabled },
+    annotationEnabledFor(bookId), annotationPersonasFor(personaId), annotationLimitsFor(bookId).normalized(),
+    annotationVoiceFor(bookId), annotationImageFor(bookId), annotationPrompts.filter { it.enabled },
     annotationInterplay && annotationPersonasFor(personaId).size > 1,
-    annotationDwell && annotationLiveDecision && noticeActive, liveCadence
+    annotationDwell && annotationLiveDecision && noticeActiveFor(bookId), liveCadence
 )
 
 /** One worker for the entire process. Queue is bounded to six chapters of the visible book. */
@@ -158,7 +158,7 @@ class ProactiveAnnotationScheduler @Inject constructor(
     init {
         applicationScope.launch {
             combine(settings.companionAutonomySettings, settings.activePersonaId) { autonomy, persona ->
-                autonomy to (persona ?: if (autonomy.proactiveAnnotationsEnabled) firstReaderPersona() else null)
+                autonomy to (persona ?: if (autonomy.anyAnnotationEnabled) firstReaderPersona() else null)
             }.collect { (autonomy, persona) ->
                 applyPolicy(autonomy, persona).forEach(::enqueue)
             }
@@ -330,7 +330,7 @@ class ProactiveAnnotationScheduler @Inject constructor(
     ) {
         val today = java.time.LocalDate.now().toEpochDay()
         val autonomy = settings.companionAutonomySettings.first()
-        if (!autonomy.noticeActive) return
+        if (!autonomy.noticeActiveFor(trigger.bookId)) return
         if (personaId !in autonomy.annotationPersonasFor(currentReadingPersona())) return
         val persona = personas.getPersona(personaId) ?: return
         synchronized(lock) {
@@ -618,7 +618,7 @@ class ProactiveAnnotationScheduler @Inject constructor(
         // Keep one batch notice across slices; FAST_MODEL must not become a paid call per paragraph.
         val noticeIds = if (continuing) emptyList() else round.annotationIds.toList().also { round.annotationIds.clear() }
         val autonomy = settings.companionAutonomySettings.first()
-        if (noticeIds.isNotEmpty() && autonomy.noticeActive && personaId in autonomy.annotationPersonasFor(currentReadingPersona())) {
+        if (noticeIds.isNotEmpty() && autonomy.noticeActiveFor(trigger.bookId) && personaId in autonomy.annotationPersonasFor(currentReadingPersona())) {
             synchronized(lock) {
                 if (version.second == readerVersion && noticeEpoch == noticeVersion && readerBook == trigger.bookId) {
                     mutableResults.tryEmit(ProactiveAnnotationBatchResult(trigger.bookId, trigger.chapterIndex,

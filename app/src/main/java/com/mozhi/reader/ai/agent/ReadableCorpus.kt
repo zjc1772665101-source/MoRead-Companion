@@ -46,7 +46,8 @@ internal suspend fun loadReadableCorpus(
     scope: ReadingScope,
     loadChapter: suspend (Int) -> ChapterDocument?,
     loadChaptersThrough: suspend (Int) -> List<ChapterDocument>,
-    firstChapterIndex: Int = 0
+    firstChapterIndex: Int = 0,
+    priorityChapters: List<Int> = emptyList()
 ): ReadableCorpus {
     val last = scope.clampLastChapter(totalChapters)
     val diagnostics = mutableListOf<ToolDiagnostic>()
@@ -67,10 +68,14 @@ internal suspend fun loadReadableCorpus(
     var chars = 0
     var limited = false
     val first = firstChapterIndex.coerceAtLeast(0)
-    val indexes = if (totalChapters > 0) first..last else IntRange.EMPTY
+    val range = if (totalChapters > 0) first..last else IntRange.EMPTY
+    val priority = priorityChapters.filter { it in range }.distinct()
+    val prioritized = priority.toSet()
+    val indexes = priority.asSequence() + range.asSequence().filterNot { it in prioritized }
+    var scanned = 0
     for (index in indexes) {
         currentCoroutineContext().ensureActive()
-        if (index - first >= MAX_LEXICAL_CHAPTERS) { limited = true; break }
+        if (scanned++ >= MAX_LEXICAL_CHAPTERS) { limited = true; break }
         // A zero-length allowed prefix requires no body and must not create a false missing chapter.
         if (index == scope.maxChapterIndex && scope.maxCharOffset == 0) continue
         val document = bulk[index] ?: try {
@@ -87,7 +92,7 @@ internal suspend fun loadReadableCorpus(
             continue
         }
         val end = scope.readableEnd(index, document.body)
-        if (end > MAX_LEXICAL_CHARS - chars) { limited = true; break }
+        if (end > MAX_LEXICAL_CHARS - chars) { limited = true; continue }
         chars += end
         val readable = document.body.take(end)
         bodies[index] = readable

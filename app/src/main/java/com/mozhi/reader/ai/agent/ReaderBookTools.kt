@@ -224,7 +224,8 @@ internal class SearchBookTool(
     private val searchChunks: (FloatArray, Int, Int, Int) -> List<ObjectWithScore<BookChunk>> =
         { vector, recallDepth, minChapterIndex, maxChapterIndex ->
             VectorQueries.searchChunks(store(), bookId, vector, recallDepth, minChapterIndex, maxChapterIndex)
-        }
+        },
+    private val routeStory: suspend (ReadingScope, String, Int) -> List<Int> = { _, _, _ -> emptyList() }
 ) : AgentTool {
     override val displayName: String = "检索书中原文"
     override val spec = ToolSpec(
@@ -274,7 +275,9 @@ internal class SearchBookTool(
         val scope = range.scope
         val maxChapterIndex = scope.clampLastChapter(book.totalChapters)
         val revision = sourceRevision?.invoke()
-        val corpus = loadReadableCorpus(bookId, book.totalChapters, scope, loadChapter, loadChaptersThrough, range.firstIndex)
+        val preferred = try { routeStory(scope, query, range.firstIndex) }
+            catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { emptyList() }
+        val corpus = loadReadableCorpus(bookId, book.totalChapters, scope, loadChapter, loadChaptersThrough, range.firstIndex, preferred)
         suspend fun validateSource() {
             check(getBook()?.removedAt == 0L) { "书籍正文已移除，请重新检索" }
             check(currentScope().contains(scope)) { "已读范围已变化，请重新检索" }
@@ -340,6 +343,7 @@ internal class SearchBookTool(
                 ("from_chapter" in arguments || "to_chapter" in arguments)) topK else 2
         ))
         val notes = buildList {
+            if (preferred.isNotEmpty()) add("已用前情索引定位候选章节，并同时检索可读正文")
             val vectorFailure = result.vectorFailure
             when {
                 !allowVectorIndex && indexFailure != null -> add("向量配置读取失败；本次降级为本地 BM25 关键词检索")

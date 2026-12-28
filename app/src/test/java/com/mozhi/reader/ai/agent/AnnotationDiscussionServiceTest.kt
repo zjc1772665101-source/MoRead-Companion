@@ -22,6 +22,8 @@ class AnnotationDiscussionServiceTest {
     private val personas = mockk<PersonaRepository>()
     private val settings = mockk<ReaderSettingsRepository>()
     private val masks = mockk<UserMaskStore>()
+    private val shelf = mockk<com.mozhi.reader.ai.knowledge.StoryMemoryShelf>()
+    private val storyScope = slot<ReadingScope>()
     private val history = slot<List<ChatMessage>>()
     private val names = slot<Collection<String>>()
     private val scope = slot<ReadingScope>()
@@ -45,13 +47,15 @@ class AnnotationDiscussionServiceTest {
         coEvery { annotations.getReplies(3) } returns emptyList()
         coEvery { annotations.addReply(3, 7, any(), any(), any()) } returns 11
         every { settings.companionSpoilerProtectionEnabled } returns flowOf(protect)
+        every { settings.companionAutonomySettings } returns flowOf(CompanionAutonomySettings())
         every { settings.companionMemorySettings } returns flowOf(CompanionMemorySettings(
             longTermEnabled = globalMemory, crossBookChatSearchEnabled = false))
         coEvery { masks.activeMask() } returns UserMask(id = 42, name = "读者")
         every { toolset.forBook(bookId = 1, personaId = 7, enabledTools = capture(names),
             readingScope = capture(scope), memoryScope = capture(memory), readingGuard = any()) } returns emptyList()
         every { loop.runDetached(capture(history), any(), maxRounds = 5, readingGuard = any()) } returns flowOf(AgentEvent.Text("他还记得那份承诺。"))
-        return AnnotationDiscussionService(loop, toolset, library, annotations, personas, settings, masks)
+        coEvery { shelf.forChat(1, capture(storyScope), any(), any()) } returns "前一章银钥匙的承诺"
+        return AnnotationDiscussionService(loop, toolset, library, annotations, personas, settings, masks, shelf)
     }
 
     @Test fun plainQuestionGetsRetrievalToolsAndUsesActualReadBoundary() = runTest {
@@ -61,6 +65,8 @@ class AnnotationDiscussionServiceTest {
         assertFalse(names.captured.contains("add_annotation"))
         assertEquals(ReadingScope.upto(2, 8), scope.captured)
         assertEquals(MemoryScope(true, false, 42), memory.captured)
+        assertEquals(ReadingScope.upto(2, 8), storyScope.captured)
+        assertTrue(history.captured.first().content.orEmpty().contains("前一章银钥匙的承诺"))
         assertTrue(history.captured.first().content.orEmpty().contains("当前可阅读范围截至第 3 章"))
         assertTrue(history.captured.first().content.orEmpty().contains("章未读部分及之后"))
         assertFalse(history.captured.toString().contains("NEXT_SCREEN_MARKER"))

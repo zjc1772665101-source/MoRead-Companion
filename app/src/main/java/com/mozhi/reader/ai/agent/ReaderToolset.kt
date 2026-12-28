@@ -55,7 +55,8 @@ class ReaderToolset @Inject constructor(
     private val embeddingSettingsStore: BookEmbeddingSettingsStore,
     private val webSearchService: WebSearchService,
     private val settingsRepository: ReaderSettingsRepository,
-    private val reranker: ConfiguredChunkReranker
+    private val reranker: ConfiguredChunkReranker,
+    private val storyMemoryShelf: com.mozhi.reader.ai.knowledge.StoryMemoryShelf
 ) {
     private val sourceRegistry = BookSourceRegistry()
 
@@ -125,7 +126,8 @@ class ReaderToolset @Inject constructor(
                     indexingEnabled = { embeddingSettingsStore.isEnabled(bookId) },
                     reranker = reranker,
                     sourceRevision = getRevision,
-                    readingScope = readingScope
+                    readingScope = readingScope,
+                    routeStory = { scope, query, first -> storyMemoryShelf.routeForSearch(bookId, scope, query, first) }
                 )
             )
             add(GrepBookTool(bookId, { libraryRepository.getBook(bookId) }, loadChapter,

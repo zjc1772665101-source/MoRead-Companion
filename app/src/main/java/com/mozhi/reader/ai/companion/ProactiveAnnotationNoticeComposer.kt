@@ -12,8 +12,8 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 
-fun annotationNoticeEligible(autonomy: CompanionAutonomySettings, createdCount: Int, readerVisible: Boolean): Boolean =
-    readerVisible && autonomy.noticeActive && createdCount > 0
+fun annotationNoticeEligible(autonomy: CompanionAutonomySettings, createdCount: Int, readerVisible: Boolean, bookId: Long? = null): Boolean =
+    readerVisible && (bookId?.let(autonomy::noticeActiveFor) ?: autonomy.noticeActive) && createdCount > 0
 
 internal fun builtInAnnotationNotice(personaName: String, count: Int): String = "${personaName} 写了 $count 条段评"
 

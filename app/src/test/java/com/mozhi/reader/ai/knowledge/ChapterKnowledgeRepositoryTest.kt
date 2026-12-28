@@ -69,6 +69,63 @@ class ChapterKnowledgeRepositoryTest {
         coVerify(exactly = 0) { chatDao.insertConversation(any()) }
     }
 
+    @Test fun repeatedMapPlanDoesNotBillAgainOrReplaceAheadOfReaderWithPartial() = runBlocking {
+        val plan = repository.previewForMap(1,0,true,0,Int.MAX_VALUE,revision)!!
+        val saved = repository.generate(plan)
+        assertEquals(sourceText.length,saved.sourceEnd)
+        val count = client.requests
+        assertEquals(saved,repository.generate(plan))
+        assertEquals(count,client.requests)
+        assertTrue(runCatching { repository.preview(1,0) }.isFailure)
+        assertEquals(saved,database.chapterKnowledgeDao().get(1,0))
+        assertEquals(count,client.requests)
+    }
+
+    @Test fun threeChapterMapIsSharedByChatAnnotationAndSearchWithoutEmbeddingAndRespectsRewind() = runBlocking {
+        val texts = listOf("阿青把铜钥匙交给叶舟。", "叶舟拿着铜钥匙寻找旧门。", "未读秘密：幕后主使是蓝衣人。")
+        val chapters = texts.mapIndexed { i, text -> chapter.copy(id=i+1L,chapterIndex=i,title="第${i+1}章",charCount=text.length) }
+        book=book.copy(totalChapters=3,lastReadChapterIndex=1,lastReadCharOffset=texts[1].length,
+            maxReachedChapterIndex=1,maxReachedCharOffset=texts[1].length)
+        every { library.observeBook(1) } answers { flowOf(book) }
+        every { library.observeChapters(1) } returns flowOf(chapters)
+        coEvery { library.getChapters(1) } returns chapters
+        for ((i,text) in texts.withIndex()) {
+            coEvery { library.getChapter(1,i) } returns chapters[i]
+            coEvery { library.readChapterTextStrict(1,chapters[i]) } returns text
+            val content = ChapterKnowledge(listOf(KnowledgeFact(text,text,0,text.length)),
+                outline=text,indexTerms=if (i<2) listOf("铜钥匙","叶舟") else listOf("蓝衣人"))
+            database.chapterKnowledgeDao().save(ChapterKnowledgeEntity(1,i,revision,text.length,ChapterKnowledgeCodec.hash(text),"m","m",
+                ChapterKnowledgeCodec.PROMPT_VERSION,ChapterKnowledgeCodec.encode(content),3))
+        }
+        val shelf = StoryMemoryShelf(library,database)
+        val scope = com.mozhi.reader.core.retrieval.ReadingScope.upto(1,texts[1].length)
+        val coverage = repository.observeCoverage(1).first()
+        assertEquals(BookStoryCoverage(3,3,0,2,0),coverage)
+        val memory = shelf.forChat(1,scope,"铜钥匙",4000)
+        assertTrue(memory.contains(texts[0]))
+        assertFalse(memory.contains("蓝衣人"))
+        val annotationContext = com.mozhi.reader.ai.companion.ProactiveAnnotationContextRepository(library,database,shelf).prepare(1,1)
+        val paragraph = com.mozhi.reader.ai.companion.ProactiveAnnotationParagraph(0,texts[1].length)
+        val background = annotationContext.forParagraph(texts[1],paragraph,8000).background
+        assertTrue(background.contains("铜钥匙"))
+        assertFalse(background.contains("蓝衣人"))
+        var embeddings=0
+        val search = com.mozhi.reader.ai.agent.SearchBookTool(
+            bookId=1,getBook={book},chapterTitle={chapters[it].title},embedQuery={ embeddings++; error("不要调用 Embedding") },
+            store={error("无需向量库")},readingScope=scope,loadChapter={com.mozhi.reader.ai.agent.ChapterDocument(it,chapters[it].title,texts[it])},
+            currentScope={com.mozhi.reader.core.retrieval.ReadingScope.upto(book.lastReadChapterIndex,book.lastReadCharOffset)},
+            indexingEnabled={false},sourceRevision={revision},routeStory={s,q,f->shelf.routeForSearch(1,s,q,f)})
+        val result=search.execute(kotlinx.serialization.json.buildJsonObject { put("query",kotlinx.serialization.json.JsonPrimitive("铜钥匙")) }).content
+        assertTrue(result.contains("铜钥匙"))
+        assertFalse(result.contains("蓝衣人"))
+        assertEquals(0,embeddings)
+        book=book.copy(lastReadChapterIndex=0,lastReadCharOffset=0)
+        assertTrue(shelf.forChat(1,scope,"铜钥匙",4000).isBlank())
+        assertTrue(shelf.routeForSearch(1,scope,"铜钥匙",0).isEmpty())
+        assertEquals(0,repository.observeCoverage(1).first().availableAtCursor)
+        assertEquals(0,client.requests)
+    }
+
     @Test fun agentCanCorrectAnUnverifiableQuoteWithinTheTwoRoundBudget() = runBlocking {
         client.responses += raw.replace("小满带来一封信。\"", "不存在的原文。\"")
         client.responses += raw

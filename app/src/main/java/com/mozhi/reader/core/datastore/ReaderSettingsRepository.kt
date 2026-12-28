@@ -1410,9 +1410,24 @@ class ReaderSettingsRepository @Inject constructor(
             val current = ProactiveAnnotationLimitsCodec
                 .decodeBooks(preferences[Keys.CompanionAnnotationLimitsByBook])
                 .toMutableMap()
-            if (override == null) current -= bookId else current[bookId] = override
+            val activation = current[bookId]?.activation
+            val next = override?.copy(activation = activation)
+                ?: BookProactiveAnnotationLimits(activation = activation)
+            if (!next.enabled && next.activation == null) current -= bookId
+            else current[bookId] = next
             preferences[Keys.CompanionAnnotationLimitsByBook] =
                 ProactiveAnnotationLimitsCodec.encodeBooks(current)
+        }
+    }
+
+    /** Change just the book activation; don't overwrite its existing timing or quota. */
+    suspend fun setCompanionAnnotationActivationForBook(bookId: Long, enabled: Boolean?) {
+        if (bookId <= 0L) return
+        dataStore.edit { preferences ->
+            val current = ProactiveAnnotationLimitsCodec.decodeBooks(preferences[Keys.CompanionAnnotationLimitsByBook]).toMutableMap()
+            val next = (current[bookId] ?: BookProactiveAnnotationLimits()).copy(activation = enabled)
+            if (!next.enabled && next.activation == null) current -= bookId else current[bookId] = next
+            preferences[Keys.CompanionAnnotationLimitsByBook] = ProactiveAnnotationLimitsCodec.encodeBooks(current)
         }
     }
 

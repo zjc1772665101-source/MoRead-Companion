@@ -25,6 +25,24 @@ class ProactiveAnnotationSchedulerTest {
         assertFalse(multiple.copy(annotationInterplay = false).policyFor(1, 3).interplay)
         assertNotEquals(multiple.policyFor(1, 3), multiple.copy(annotationInterplay = false).policyFor(1, 3))
     }
+    @Test fun perBookActivationControlsAllGenerationAndNoticesWithoutChangingDefault() {
+        val a = com.mozhi.reader.core.datastore.CompanionAutonomySettings(
+            annotationLimitsByBook = mapOf(1L to com.mozhi.reader.core.datastore.BookProactiveAnnotationLimits(activation=true)),
+            proactiveAnnotationVoiceEnabled = true, proactiveAnnotationImageEnabled = true)
+        assertTrue(a.policyFor(1, 3).enabled)
+        assertTrue(a.policyFor(1, 3).voice)
+        assertTrue(a.policyFor(1, 3).images)
+        assertTrue(annotationNoticeEligible(a,1,true,1))
+        assertFalse(a.policyFor(2, 3).enabled)
+        assertFalse(a.policyFor(2, 3).voice)
+        assertFalse(annotationNoticeEligible(a,1,true,2))
+        val b = a.copy(proactiveAnnotationsEnabled=true,
+            annotationLimitsByBook=mapOf(1L to com.mozhi.reader.core.datastore.BookProactiveAnnotationLimits(activation=false)))
+        assertFalse(b.policyFor(1,3).enabled)
+        assertTrue(b.policyFor(2,3).enabled)
+        assertFalse(annotationNoticeEligible(b,1,true,1))
+    }
+
     @Test fun finiteDailyBudgetReservesAShareForTheOtherSelectedCompanions() {
         assertEquals(5, annotationBudgetShare(10, 2))
         assertEquals(4, annotationBudgetShare(10, 3))

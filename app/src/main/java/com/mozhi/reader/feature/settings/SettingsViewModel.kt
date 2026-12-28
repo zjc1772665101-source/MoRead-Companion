@@ -402,6 +402,10 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setBookAnnotationActivation(bookId: Long, enabled: Boolean?) {
+        viewModelScope.launch { readerSettingsRepository.setCompanionAnnotationActivationForBook(bookId, enabled) }
+    }
+
     fun refreshStorageUsage() {
         viewModelScope.launch {
             runCatching { storageRepository.refresh() }

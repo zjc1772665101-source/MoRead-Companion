@@ -562,6 +562,7 @@ fun MoReadApp(
                             onOpenCompanionChat = { bookId ->
                                 navController.navigate("companion-chat/$bookId")
                             },
+                            onOpenBookCompanion = { bookId -> navController.navigate("annotation-limits/$bookId") },
                             onOpenListenPlayer = { bookId -> navController.navigate("listen/$bookId") },
                             onOpenStage = { bookId, chapterIndex, offset ->
                                 navController.navigate("stage/$bookId?chapter=$chapterIndex&offset=$offset")

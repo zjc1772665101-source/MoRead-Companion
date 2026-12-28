@@ -35,7 +35,8 @@ class AnnotationDiscussionService @Inject constructor(
     private val annotationRepository: AnnotationRepository,
     private val personaRepository: PersonaRepository,
     private val settingsRepository: com.mozhi.reader.core.datastore.ReaderSettingsRepository,
-    private val userMaskStore: com.mozhi.reader.core.datastore.UserMaskStore
+    private val userMaskStore: com.mozhi.reader.core.datastore.UserMaskStore,
+    private val storyMemoryShelf: com.mozhi.reader.ai.knowledge.StoryMemoryShelf
 ) {
     sealed interface Event {
         data class Text(val delta: String) : Event
@@ -86,6 +87,11 @@ class AnnotationDiscussionService @Inject constructor(
             val personaNames = personaRepository.getPersonas().associate { it.id to it.name }
             val neighborhood = loadAnchorNeighborhood(book, annotation, scope)
             val transcript = buildDiscussionTranscript(annotation, replies, personaNames)
+            val story = try {
+                val budget = settingsRepository.companionAutonomySettings.first().annotationLimitsFor(bookId).context.budgetChars / 3
+                storyMemoryShelf.forChat(bookId, scope, listOf(annotation.selectedText, replies.lastOrNull()?.contentMarkdown.orEmpty()).joinToString("\n"), budget.coerceIn(2000,12000))
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { "" }
+            guard.validate()
             val system = buildDiscussionSystemPrompt(
                 persona = persona,
                 book = book,
@@ -95,7 +101,8 @@ class AnnotationDiscussionService @Inject constructor(
                 neighborhood = neighborhood,
                 transcript = transcript,
                 readingScope = scope,
-                roundtable = roundtable
+                roundtable = roundtable,
+                storyMemory = story
             )
             val latestUser = replies.lastOrNull { it.personaId == null }?.contentMarkdown
                 ?: annotation.note.takeIf { annotation.personaId == null && it.isNotBlank() }
@@ -247,7 +254,8 @@ internal fun buildDiscussionSystemPrompt(
     neighborhood: String,
     transcript: String,
     readingScope: ReadingScope,
-    roundtable: Boolean = false
+    roundtable: Boolean = false,
+    storyMemory: String = ""
 ): String = buildString {
     append("你是「").append(persona.name).append("」。")
     if (persona.personality.isNotBlank()) {
@@ -266,6 +274,7 @@ internal fun buildDiscussionSystemPrompt(
     if (neighborhood.isNotBlank()) {
         append("\n\n这段原文的上下文：\n").append(neighborhood)
     }
+    if (storyMemory.isNotBlank()) append("\n\n【截至读到此处的故事地图：梗概和读者观点不是原文】\n").append(storyMemory)
     append("\n\n目前的讨论串：\n").append(transcript)
     append("\n\n规则：")
     if (roundtable) {

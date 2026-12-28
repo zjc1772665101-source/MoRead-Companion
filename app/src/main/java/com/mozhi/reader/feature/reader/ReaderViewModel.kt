@@ -216,7 +216,7 @@ class ReaderViewModel @Inject constructor(
     private fun observeAnnotationNotices() {
         viewModelScope.launch {
             settingsRepository.companionAutonomySettings.collect { autonomy ->
-                if (!autonomy.noticeActive) dismissAnnotationNotice()
+                if (!autonomy.noticeActiveFor(bookId)) dismissAnnotationNotice()
             }
         }
         viewModelScope.launch {
@@ -226,15 +226,15 @@ class ReaderViewModel @Inject constructor(
                 val autonomy = settingsRepository.companionAutonomySettings.first()
                 if (result.personaId !in autonomy.annotationPersonasFor(annotationScheduler.currentReadingPersona())) return@collect
                 val text = if (result.dailyBudgetExhausted) {
-                    if (!readerVisible || !autonomy.noticeActive) return@collect
+                    if (!readerVisible || !autonomy.noticeActiveFor(bookId)) return@collect
                     dailyAnnotationBudgetNotice(autonomy.annotationLimitsFor(bookId).dailyMax)
                 } else {
                     if (autonomy.annotationDwell) return@collect
-                    if (!annotationNoticeEligible(autonomy, result.createdCount, readerVisible)) return@collect
+                    if (!annotationNoticeEligible(autonomy, result.createdCount, readerVisible, bookId)) return@collect
                     annotationNoticeComposer.compose(result, autonomy.annotationNotice) ?: return@collect
                 }
                 val latest = settingsRepository.companionAutonomySettings.first()
-                if (readerVisible && readerVisibilityEpoch == epoch && latest.noticeActive &&
+                if (readerVisible && readerVisibilityEpoch == epoch && latest.noticeActiveFor(bookId) &&
                     latest.annotationNotice == autonomy.annotationNotice &&
                     result.personaId in latest.annotationPersonasFor(annotationScheduler.currentReadingPersona())) {
                     mutableState.update { it.copy(annotationNotice = ReaderAnnotationNotice(result, text)) }
@@ -868,7 +868,7 @@ class ReaderViewModel @Inject constructor(
                 // On a page flip merely track the viewport. Prefer an existing, grounded thought;
                 // only an opted-in, sustained dwell with no such thought may ask the shared worker.
                 val preferences = settingsRepository.companionAutonomySettings.first()
-                if (!preferences.annotationDwell || !preferences.noticeActive || !mutableState.value.showAiAnnotations) return@launch
+                if (!preferences.annotationDwell || !preferences.noticeActiveFor(bookId) || !mutableState.value.showAiAnnotations) return@launch
                 val startPoint = displayStart ?: return@launch
                 val firstAnchor = ReaderTextAnchors.create(body, startPoint, startPoint, mode)
                 val sourceStart = sourceOffsetForCapturedPresentation(displayStart, firstAnchor, source) ?: return@launch
@@ -888,7 +888,7 @@ class ReaderViewModel @Inject constructor(
                         .let { StoryDwellGate.choose(it.annotations, ids, chapterIndex, sourceStart, sourceEnd, shown) }
                 } ?: return@launch
                 val latest = settingsRepository.companionAutonomySettings.first()
-                if (!stillHere() || !latest.annotationDwell || !latest.noticeActive ||
+                if (!stillHere() || !latest.annotationDwell || !latest.noticeActiveFor(bookId) ||
                     note.personaId !in latest.annotationPersonasFor(annotationScheduler.currentReadingPersona())) return@launch
                 val persona = annotationScheduler.dwellPersona(note.personaId ?: return@launch) ?: return@launch
                 if (!stillHere() || !settingsRepository.claimDwell(bookId, note.id, System.currentTimeMillis()) || !stillHere()) return@launch

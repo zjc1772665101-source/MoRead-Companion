@@ -149,6 +149,7 @@ fun ReaderScreen(
     bookId: Long,
     onBack: () -> Unit,
     onOpenCompanionChat: (Long) -> Unit = {},
+    onOpenBookCompanion: (Long) -> Unit = {},
     onOpenListenPlayer: (Long) -> Unit = {},
     /** 演出模式：从当前页首所在的原文位置开演（章节序号、章内 UTF-16 原文坐标）。 */
     onOpenStage: (bookId: Long, chapterIndex: Int, sourceOffset: Int) -> Unit = { _, _, _ -> },
@@ -1330,6 +1331,7 @@ fun ReaderScreen(
             ReaderKnowledgeContentsSheet(
                 bookId = bookId,
                 contentRevision = state.contentRevision,
+                onOpenBookCompanion = { screenState.activeSheet = null; onOpenBookCompanion(bookId) },
                 chapters = state.chapters,
                 tocEntries = state.tocEntries,
                 currentChapterIndex = state.currentChapterIndex,

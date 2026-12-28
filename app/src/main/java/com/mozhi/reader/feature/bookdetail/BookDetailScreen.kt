@@ -120,8 +120,6 @@ import com.mozhi.reader.core.datastore.ReaderImageAsset
 import com.mozhi.reader.core.datastore.PendingReaderImage
 import com.mozhi.reader.ai.media.BookCoverGenerationProgress
 import com.mozhi.reader.ai.media.OnlineBookCover
-import com.mozhi.reader.ai.embedding.BookEmbeddingProgress
-import com.mozhi.reader.ai.embedding.EmbeddingIndexStage
 import com.mozhi.reader.core.library.NoteRepository
 import com.mozhi.reader.ui.components.FrostedSurface
 import com.mozhi.reader.ui.components.ReadingHeatmap
@@ -322,19 +320,8 @@ fun BookDetailScreen(
                         modifier = Modifier.padding(horizontal = 20.dp)
                     )
                 }
-                item(key = "detail-index") {
-                    state.embeddingProgress?.let { progress ->
-                        BookIndexCard(
-                            progress = progress,
-                            onEnabledChange = viewModel::setBookIndexEnabled,
-                            onRetry = viewModel::retryBookIndex,
-                            onRebuild = viewModel::rebuildBookIndex,
-                            modifier = Modifier.padding(horizontal = 20.dp)
-                        )
-                    }
-                }
-                item(key = "detail-annotation-settings") {
-                    BookAnnotationLimitsCard(
+                item(key = "detail-companion") {
+                    BookCompanionEntry(
                         autonomy = state.autonomy,
                         bookId = bookId,
                         onOpen = { onOpenAnnotationLimits(bookId) },

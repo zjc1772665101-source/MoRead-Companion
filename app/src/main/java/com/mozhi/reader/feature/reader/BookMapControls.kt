@@ -2,6 +2,8 @@ package com.mozhi.reader.feature.reader
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -20,7 +22,8 @@ import com.mozhi.reader.core.database.entity.BookEntity
 import com.mozhi.reader.core.database.entity.ChapterEntity
 
 @Composable
-internal fun BookMapControls(book: BookEntity?, chapters: List<ChapterEntity>, palette: ReaderPalette) {
+internal fun BookMapControls(book: BookEntity?, chapters: List<ChapterEntity>, palette: ReaderPalette? = null,
+    coverage: com.mozhi.reader.ai.knowledge.BookStoryCoverage? = null, modelConfigured: Boolean = true) {
     if (book == null || chapters.isEmpty()) return
     val context = LocalContext.current.applicationContext
     // The sheet can be previewed without a WorkManager (e.g. visual tests).
@@ -32,23 +35,30 @@ internal fun BookMapControls(book: BookEntity?, chapters: List<ChapterEntity>, p
     val data = recent?.let { if (it.state.isFinished) it.outputData else it.progress }
     val count = data?.getInt("n", 0) ?: 0
     val total = data?.getInt("total", 0) ?: 0
-    val status = when (recent?.state) {
-        WorkInfo.State.RUNNING -> "正在整理 · $count / ${total.takeIf { it > 0 } ?: "…"} 章"
+    val durable = coverage?.let { c -> buildString {
+        append("已完整整理 ").append(c.complete).append(" / ").append(c.total).append(" 章")
+        if (c.partial > 0) append(" · ").append(c.partial).append(" 章部分")
+        if (c.stale > 0) append(" · ").append(c.stale).append(" 章需重核")
+        append("\n当前已解锁 ").append(c.availableAtCursor).append(" 章前情")
+    } } ?: "正在核对已保存的前情…"
+    val runtime = when (recent?.state) {
+        WorkInfo.State.RUNNING -> "本轮整理 $count / ${total.takeIf { it > 0 } ?: "…"} 个目录项"
         WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> "已排队，连接网络后继续"
-        WorkInfo.State.SUCCEEDED -> "已整理 $count 章"
-        WorkInfo.State.FAILED -> "未完成 · 可继续"
-        WorkInfo.State.CANCELLED -> "已暂停 · 完成部分仍保留"
-        else -> "陪读前情与原文索引"
+        WorkInfo.State.FAILED -> "最近一轮未完成，可继续"
+        WorkInfo.State.CANCELLED -> "已暂停，完成部分仍保留"
+        else -> null
     }
-    BookMapPanel(book,chapters,palette,status,active!=null,manager!=null,
-        if(recent?.state==WorkInfo.State.FAILED) data?.getString("reason").orEmpty() else "",
+    val failure = if (recent?.state==WorkInfo.State.FAILED) data?.getString("reason").orEmpty() else ""
+    val status = listOfNotNull(durable, runtime, failure.takeIf { it.isNotBlank() }, if (!modelConfigured) "未分配轻量模型；仍可使用原文检索" else null).joinToString("\n")
+    BookMapPanel(book,chapters,palette,status,active!=null,manager!=null && modelConfigured,
+        failure,
         pause={ manager?.cancelUniqueWork(BookMapWorker.name(book.id)); Unit },
         prepare={ BookMapWorker.preview(context,book.id) },
         start={whole,last,end,revision -> BookMapWorker.start(context,book.id,whole,last,end,revision)})
 }
 
 @Composable
-internal fun BookMapPanel(book:BookEntity,chapters:List<ChapterEntity>,palette:ReaderPalette,status:String,
+internal fun BookMapPanel(book:BookEntity,chapters:List<ChapterEntity>,palette:ReaderPalette?,status:String,
     active:Boolean, available:Boolean, failure:String, pause:()->Unit,
     prepare:suspend ()->BookMapConsent, start:(Boolean,Int,Int,String)->Unit) {
     var open by rememberSaveable(book.id) { mutableStateOf(false) }
@@ -64,11 +74,11 @@ internal fun BookMapPanel(book:BookEntity,chapters:List<ChapterEntity>,palette:R
     }
     Row(Modifier.fillMaxWidth().padding(horizontal=20.dp), verticalAlignment=Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text("故事地图", style=MaterialTheme.typography.titleSmall, color=palette.onBackground)
-            Text(status, style=MaterialTheme.typography.labelSmall, color=palette.muted)
+            Text("故事地图", style=MaterialTheme.typography.titleSmall, color=palette?.onBackground ?: MaterialTheme.colorScheme.onSurface)
+            Text(status, style=MaterialTheme.typography.bodySmall, color=palette?.muted ?: MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (!active) TextButton(onClick={ whole=false; consent=null; sourceError=""; open = true }, enabled=available) { Text("预处理",color=palette.accent) }
-        else TextButton(onClick=pause) { Text("暂停",color=palette.accent) }
+        if (!active) TextButton(onClick={ whole=false; consent=null; sourceError=""; open = true }, enabled=available) { Text("预处理",color=palette?.accent ?: MaterialTheme.colorScheme.primary) }
+        else TextButton(onClick=pause) { Text("暂停",color=palette?.accent ?: MaterialTheme.colorScheme.primary) }
     }
     if (open) {
         val confirmed = consent
@@ -77,9 +87,19 @@ internal fun BookMapPanel(book:BookEntity,chapters:List<ChapterEntity>,palette:R
         val end = if (whole) Int.MAX_VALUE else chosen?.maxReachedCharOffset ?: 0
         val target = confirmed?.chapters.orEmpty().filter { it.chapterIndex <= last &&
             (whole || it.chapterIndex != last || it.charCount == 0 || end > 0) }
-        val chars = target.sumOf { if (!whole && it.chapterIndex == last) minOf(end,it.charCount).toLong() else it.charCount.toLong() }
+        fun allowedChars(chapter: ChapterEntity) = if (!whole && chapter.chapterIndex == last) minOf(end,chapter.charCount) else chapter.charCount
+        val chars = target.sumOf { allowedChars(it).toLong() }
+        // A part stops at a sentence boundary in its latter half. This is a deliberately
+        // conservative upper estimate, excludes cache savings, and includes the two-attempt budget.
+        val chapterCalls = target.sumOf { ch ->
+            val length = allowedChars(ch).toLong().coerceAtLeast(0)
+            val parts = if (length == 0L) 0 else ((length + 4998L) / 4999L).toInt()
+            2L * (parts + com.mozhi.reader.ai.knowledge.KnowledgeGenerationPlan.mergeCalls(parts))
+        }
+        val bandCalls = generateSequence(8L) { it * 8 }.takeWhile { it <= 32768L }.sumOf { width -> 2L * target.size / width }
+        val maxCalls = chapterCalls + bandCalls
         AlertDialog(onDismissRequest={ open=false }, title={Text("提前整理故事地图")}, text={
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("逐章提炼人物变化、事件和线索，聊天时再回到有依据的原句。",style=MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(8.dp))
                 listOf(false to "只整理已读", true to "预处理整本").forEach { (option,label) ->
@@ -89,7 +109,7 @@ internal fun BookMapPanel(book:BookEntity,chapters:List<ChapterEntity>,palette:R
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Text(if (confirmed != null) "${target.size} 个目录项 · 最多约 ${chars} 字原文。使用已配置的轻量模型，按服务商计费，长章会拆分，每满 8 个连续完整章节还会合成区间前情。已缓存的章节不重复提交。" else sourceError.ifBlank { "正在核对正文与处理范围…" },style=MaterialTheme.typography.bodySmall)
+                Text(if (confirmed != null) "${target.size} 个目录项 · 最多约 ${chars} 字原文、${maxCalls} 次模型请求（估算上限，复用缓存会更少）。轻量模型按服务商计费，确认后后台逐章整理，随时暂停，已保存的章节不重复提交。" else sourceError.ifBlank { "正在核对正文与处理范围…" },style=MaterialTheme.typography.bodySmall)
                 if (whole) Text("包含未读正文，会发送给上述模型。预处理不会改变阅读进度，未读摘要与批注不得提前出现。",style=MaterialTheme.typography.bodySmall)
                 if (failure.isNotEmpty()) Text(failure,color=MaterialTheme.colorScheme.error)
             }

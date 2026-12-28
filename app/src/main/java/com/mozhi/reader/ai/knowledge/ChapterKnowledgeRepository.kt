@@ -23,6 +23,14 @@ import kotlinx.coroutines.withContext
 
 data class KnowledgeSnapshot(val book: BookEntity? = null, val chapters: List<VisibleChapterKnowledge> = emptyList(), val staleChapters: Int = 0)
 
+data class BookStoryCoverage(
+    val total: Int = 0,
+    val complete: Int = 0,
+    val partial: Int = 0,
+    val availableAtCursor: Int = 0,
+    val stale: Int = 0
+)
+
 data class KnowledgeSource(
     val bookId: Long, val bookTitle: String, val chapterIndex: Int, val chapterTitle: String,
     val text: String, val chapterLength: Int, val revision: String,
@@ -54,10 +62,29 @@ class ChapterKnowledgeRepository @Inject constructor(
     private val library: LibraryRepository,
     private val database: MoReadDatabase,
     private val clients: AiClientFactory,
-    private val agent: ChapterKnowledgeAgent
+    private val agent: ChapterKnowledgeAgent,
+    private val verifiedSources: StoryMemoryShelf = StoryMemoryShelf(library,database)
 ) {
     private val dao get() = database.chapterKnowledgeDao()
     private val generating = ConcurrentHashMap.newKeySet<Pair<Long, Int>>()
+
+    /** Count real valid rows, independent of old task runs; never expose unread contents. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observeCoverage(bookId: Long): Flow<BookStoryCoverage> =
+        combine(library.observeBook(bookId), library.observeChapters(bookId), dao.observe(bookId)) { book, chapters, rows ->
+            Triple(book, chapters, rows)
+        }.mapLatest { (book, chapters, rows) -> withContext(Dispatchers.IO) {
+            if (book == null || book.removedAt != 0L) return@withContext BookStoryCoverage()
+            val revision = library.bookTextRevision(bookId)
+            val nonEmpty = chapters.filter { it.charCount > 0 }.associateBy { it.chapterIndex }
+            val cursor = com.mozhi.reader.core.retrieval.LiveReadingCursor.scope(book)
+            val valid = rows.mapNotNull { ChapterKnowledgeCodec.visible(it, ReadingScope.WholeBook, revision) }
+                .filter { it.entry.chapterIndex in nonEmpty && verifiedSources.isVerified(it, ReadingScope.WholeBook) }
+            val complete = valid.count { it.entry.sourceEnd == nonEmpty[it.entry.chapterIndex]?.charCount }
+            BookStoryCoverage(nonEmpty.size, complete, valid.size-complete,
+                valid.count { ChapterKnowledgeCodec.allowsSource(cursor,it.entry.chapterIndex,it.entry.sourceEnd) },
+                rows.count { it.chapterIndex in nonEmpty }-valid.size)
+        } }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observe(bookId: Long): Flow<KnowledgeSnapshot> = combine(library.observeBook(bookId), dao.observe(bookId)) { book, rows -> book to rows }
@@ -81,7 +108,14 @@ class ChapterKnowledgeRepository @Inject constructor(
             val body = scope.readableText(chapterIndex, library.readChapterTextStrict(bookId, chapter))
             require(body.isNotBlank()) { "这一章还没有读到正文" }
             require(body.length <= ChapterKnowledgeCodec.MAX_SOURCE_CHARS) { "本章已读内容超过 60000 字，暂不支持一次整理" }
-            KnowledgeSource(bookId, book.title, chapterIndex, chapter.title, body, chapter.charCount, library.bookTextRevision(bookId))
+            val saved = dao.get(bookId, chapterIndex)
+            val revision = library.bookTextRevision(bookId)
+            val existing = saved?.let { ChapterKnowledgeCodec.visible(it, ReadingScope.WholeBook, revision) }
+            if (existing != null && existing.entry.sourceEnd > body.length &&
+                verifiedSources.isVerified(existing, ReadingScope.WholeBook)) {
+                error("完整章节已提前整理，读到相应位置后会自动解锁。无需重复生成。")
+            }
+            KnowledgeSource(bookId, book.title, chapterIndex, chapter.title, body, chapter.charCount, revision)
         }
         KnowledgeGenerationPlan(source, clients.forRole(ModelRole.CHEAP))
     }
@@ -176,6 +210,21 @@ class ChapterKnowledgeRepository @Inject constructor(
         check(generating.add(key)) { "这一章正在生成" }
         try {
             val source = plan.source
+            validate(source)
+            // Another entry point may have completed this chapter after preview, before this call.
+            val existing = withContext(Dispatchers.IO) {
+                BookContentMutation.withBook(source.bookId) {
+                    val saved = dao.get(source.bookId,source.chapterIndex)
+                    val v = saved?.let { ChapterKnowledgeCodec.visible(it, ReadingScope.WholeBook, source.revision) }
+                    if (v != null && (source.mapPreparation && v.entry.sourceEnd >= source.text.length ||
+                            v.entry.sourceEnd > source.text.length) && verifiedSources.isVerified(v,ReadingScope.WholeBook))
+                        v.entry else null
+                }
+            }
+            if (existing != null) {
+                require(source.mapPreparation || existing.sourceEnd <= source.text.length) { "完整章节已提前整理，读到相应位置后解锁。" }
+                return existing
+            }
             val results = mutableListOf<ChapterKnowledge>()
             var finishedRequests = 0
             for (part in plan.parts) {

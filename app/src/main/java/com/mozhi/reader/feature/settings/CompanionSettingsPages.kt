@@ -259,8 +259,8 @@ fun ProactiveBehaviorSettingsScreen(
                 MoReadRowDivider()
                 MoReadSwitchRow(
                     icon = Icons.Outlined.BorderColor,
-                    title = stringResource(R.string.settings_proactive_annotations),
-                    subtitle = state.autonomy.annotationLimits.timingSummary(),
+                    title = "默认随读段评",
+                    subtitle = "单本书可单独开关 · " + state.autonomy.annotationLimits.timingSummary(),
                     checked = state.autonomy.proactiveAnnotationsEnabled,
                     onCheckedChange = viewModel::setProactiveAnnotations
                 )
@@ -280,7 +280,7 @@ fun ProactiveBehaviorSettingsScreen(
                     title = stringResource(R.string.settings_annotation_voice),
                     subtitle = stringResource(R.string.settings_annotation_voice_summary),
                     checked = state.autonomy.proactiveAnnotationVoiceEnabled,
-                    enabled = state.autonomy.proactiveAnnotationsEnabled,
+                    enabled = state.autonomy.anyAnnotationEnabled,
                     onCheckedChange = viewModel::setProactiveAnnotationVoice
                 )
                 MoReadRowDivider()
@@ -288,11 +288,11 @@ fun ProactiveBehaviorSettingsScreen(
                     icon = Icons.Outlined.Image,
                     title = stringResource(R.string.settings_annotation_image),
                     // 开着却没配生图服务时一张图都不会有，直接在开关下面说出来。
-                    subtitle = if (state.autonomy.annotationImageActive && imageBackendReady == false)
+                    subtitle = if (state.autonomy.anyAnnotationEnabled && state.autonomy.proactiveAnnotationImageEnabled && imageBackendReady == false)
                         stringResource(R.string.settings_annotation_image_no_backend)
                     else stringResource(R.string.settings_annotation_image_summary),
                     checked = state.autonomy.proactiveAnnotationImageEnabled,
-                    enabled = state.autonomy.proactiveAnnotationsEnabled,
+                    enabled = state.autonomy.anyAnnotationEnabled,
                     onCheckedChange = viewModel::setProactiveAnnotationImage
                 )
             }
@@ -343,7 +343,7 @@ internal fun proactiveSummary(state: SettingsUiState): String {
     val enabled = listOf(
         autonomy.voiceRepliesEnabled,
         autonomy.imageRepliesEnabled,
-        autonomy.proactiveAnnotationsEnabled
+        autonomy.anyAnnotationEnabled
     ).count { it }
     return if (enabled == 0) stringResource(R.string.settings_proactive_all_off)
     else stringResource(R.string.settings_proactive_some_on, enabled)

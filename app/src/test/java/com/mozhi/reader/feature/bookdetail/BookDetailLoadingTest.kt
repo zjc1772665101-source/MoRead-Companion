@@ -2,8 +2,6 @@ package com.mozhi.reader.feature.bookdetail
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
-import com.mozhi.reader.ai.embedding.BookEmbeddingProgress
-import com.mozhi.reader.ai.embedding.EmbeddingProgressTracker
 import com.mozhi.reader.core.database.dao.PersonaDao
 import com.mozhi.reader.core.database.entity.BookEntity
 import com.mozhi.reader.core.database.entity.BookSourceType
@@ -54,7 +52,6 @@ class BookDetailLoadingTest {
     private val settings = mockk<ReaderSettingsRepository>()
     private val shelf = mockk<ShelfOrganizationRepository>()
     private val audiobook = mockk<AudiobookRepository>()
-    private val embedding = mockk<EmbeddingProgressTracker>()
     private val personas = mockk<PersonaDao>()
     private val book = BookEntity(id = 1, title = "加载回归", author = "作者", coverPath = null, epubPath = "",
         sourceType = BookSourceType.TXT, importedAt = 1, totalChapters = 1)
@@ -81,7 +78,6 @@ class BookDetailLoadingTest {
         every { shelf.snapshot } returns flowOf(ShelfOrganizationSnapshot())
         every { audiobook.observeChapters(1) } returns flowOf(emptyList())
         every { audiobook.observeRoles(1) } returns flowOf(emptyList())
-        every { embedding.observeBook(1) } returns flowOf(BookEmbeddingProgress(1))
         coEvery { library.readChapterText(1, any()) } returns "书籍简介正文"
     }
 
@@ -92,7 +88,7 @@ class BookDetailLoadingTest {
 
     private fun model() = BookDetailViewModel(SavedStateHandle(mapOf("bookId" to 1L)),
         library, notes, annotations, illustrations, settings, mockk(), mockk(), mockk(), shelf,
-        audiobook, embedding, personas).also { model = it }
+        audiobook, personas).also { model = it }
 
     private suspend fun awaitDetails(vm: BookDetailViewModel) = withContext(Dispatchers.Default) {
         withTimeout(5_000) { vm.uiState.first { it.book != null && !it.isLoading } }

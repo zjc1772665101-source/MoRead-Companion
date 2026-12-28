@@ -100,6 +100,7 @@ class ReaderKnowledgeVisualTest {
         compose.onNodeWithText("预处理").performClick()
         compose.onNodeWithText("预处理整本").performClick()
         compose.onNodeWithText("包含未读正文",substring=true).assertExists()
+        compose.onNodeWithText("模型请求",substring=true).assertExists()
         compose.runOnIdle { currentRevision="changed-while-dialog-open" }
         compose.onNodeWithText("开始 / 继续").performClick()
         assertEquals(Triple(true,39,Int.MAX_VALUE),started)

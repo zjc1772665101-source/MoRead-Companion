@@ -5,8 +5,6 @@ import com.mozhi.reader.ui.requireBookId
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.mozhi.reader.ai.embedding.BookEmbeddingProgress
-import com.mozhi.reader.ai.embedding.EmbeddingProgressTracker
 import com.mozhi.reader.core.database.entity.AnnotationEntity
 import com.mozhi.reader.core.database.entity.BookEntity
 import com.mozhi.reader.core.database.entity.BookReadState
@@ -75,7 +73,6 @@ data class BookDetailUiState(
     val audiobookReadyChapters: Int = 0,
     val audiobookTotalMillis: Long = 0,
     val audiobookRoleNames: List<String> = emptyList(),
-    val embeddingProgress: BookEmbeddingProgress? = null,
     /** 按字符算全书进度所需的累计值；null 时进度环自动回落按章公式。 */
     val readSpan: BookReadSpan? = null,
     /** 段评主动行为开关与本书生效额度，详情页那张「本书随读段评」卡要用。 */
@@ -113,7 +110,6 @@ class BookDetailViewModel @Inject constructor(
     private val noteExporter: NoteExporter,
     private val shelfRepository: ShelfOrganizationRepository,
     private val audiobookRepository: AudiobookRepository,
-    private val embeddingProgressTracker: EmbeddingProgressTracker,
     personaDao: com.mozhi.reader.core.database.dao.PersonaDao
 ) : ViewModel() {
     private val bookId: Long = savedStateHandle.requireBookId()
@@ -189,7 +185,6 @@ class BookDetailViewModel @Inject constructor(
         val shelf: com.mozhi.reader.core.library.ShelfOrganizationSnapshot,
         val audiobookChapters: List<com.mozhi.reader.core.database.entity.AudiobookChapterEntity>,
         val audiobookRoles: List<com.mozhi.reader.core.database.entity.AudiobookRoleEntity>,
-        val embeddingProgress: BookEmbeddingProgress,
         val readSpan: BookReadSpan?,
         val autonomy: CompanionAutonomySettings
     )
@@ -212,11 +207,10 @@ class BookDetailViewModel @Inject constructor(
         settingsRepository.settings,
         shelfRepository.snapshot,
         audiobookRepository.observeChapters(bookId),
-        audiobookRepository.observeRoles(bookId),
-        embeddingProgressTracker.observeBook(bookId)
-    ) { settings, shelf, audiobookChapters, audiobookRoles, embeddingProgress ->
+        audiobookRepository.observeRoles(bookId)
+    ) { settings, shelf, audiobookChapters, audiobookRoles ->
         DetailExtras(
-            settings, shelf, audiobookChapters, audiobookRoles, embeddingProgress,
+            settings, shelf, audiobookChapters, audiobookRoles,
             readSpan = null,
             autonomy = CompanionAutonomySettings()
         )
@@ -263,7 +257,6 @@ class BookDetailViewModel @Inject constructor(
                 .filter { it.state == "READY" }
                 .sumOf { it.totalMillis },
             audiobookRoleNames = extras.audiobookRoles.map { it.name },
-            embeddingProgress = extras.embeddingProgress,
             readSpan = extras.readSpan,
             autonomy = extras.autonomy,
             description = description,
@@ -288,41 +281,6 @@ class BookDetailViewModel @Inject constructor(
 
     fun deleteBookmark(bookmarkId: Long) {
         viewModelScope.launch { libraryRepository.deleteBookmark(bookmarkId) }
-    }
-
-    fun setBookIndexEnabled(enabled: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                if (enabled) embeddingProgressTracker.enable(bookId)
-                else embeddingProgressTracker.disable(bookId)
-            }.onSuccess {
-                eventChannel.send(
-                    BookDetailEvent.ShowMessage(
-                        if (enabled) "已为本书开启 AI 索引" else "已停用并删除本书 AI 索引"
-                    )
-                )
-            }.onFailure { error ->
-                eventChannel.send(BookDetailEvent.ShowMessage(error.message ?: "索引设置失败"))
-            }
-        }
-    }
-
-    fun retryBookIndex() {
-        if (uiState.value.book?.removedAt != 0L) {
-            viewModelScope.launch { eventChannel.send(BookDetailEvent.ShowMessage("正文已移除，不能建立索引")) }
-            return
-        }
-        embeddingProgressTracker.retry(bookId)
-    }
-
-    fun rebuildBookIndex() {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { embeddingProgressTracker.rebuild(bookId) }
-                .onSuccess { eventChannel.send(BookDetailEvent.ShowMessage("已加入本书索引重建队列")) }
-                .onFailure { error ->
-                    eventChannel.send(BookDetailEvent.ShowMessage(error.message ?: "索引重建失败"))
-                }
-        }
     }
 
     fun createNote(title: String, content: String) {
