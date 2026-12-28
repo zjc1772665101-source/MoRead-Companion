@@ -180,53 +180,54 @@ internal fun formatChapterOutline(
     val visibleTo = minOf(requestedTo - 1, readableLast)
     if (visibleTo < requestedFrom - 1) return ToolResult.Failure("OUT_OF_SCOPE", "第 $requestedFrom 章超出当前已读范围。")
     val visibleFrom = requestedFrom - 1
-    val lines = mutableListOf<String>()
-    lines += buildString {
-        append("《").append(book.title).append("》目录（共 ").append(chapters.size).append(" 章")
-        if (book.lastReadAt > 0) append("，已读到第 ").append(book.lastReadChapterIndex + 1).append(" 章")
-        if (!readingScope.isWholeBook) append("；防剧透：只列出已读部分")
-        append("）")
-    }
-
-    if (level != "chapter" && toc.isNotEmpty()) {
-        volumeRanges(toc).forEach { volume ->
-            val include = if (explicit) {
-                volume.lastIndex >= visibleFrom && volume.firstIndex <= visibleTo
-            } else {
-                volume.firstIndex <= readableLast
+    val lines = sequence {
+        yield(buildString {
+            append("《").append(book.title).append("》目录（共 ").append(chapters.size).append(" 章")
+            if (book.lastReadAt > 0) append("，已读到第 ").append(book.lastReadChapterIndex + 1).append(" 章")
+            if (!readingScope.isWholeBook) append("；防剧透：只列出已读部分")
+            append("）")
+        })
+        if (level != "chapter" && toc.isNotEmpty()) {
+            for (volume in volumeRanges(toc)) {
+                val include = if (explicit) {
+                    volume.lastIndex >= visibleFrom && volume.firstIndex <= visibleTo
+                } else {
+                    volume.firstIndex <= readableLast
+                }
+                if (!include) continue
+                val suffix = if (book.lastReadChapterIndex in volume.firstIndex..volume.lastIndex) {
+                    "（已读到 #${book.lastReadChapterIndex + 1}）"
+                } else ""
+                yield("【${volume.title}】#${volume.firstIndex + 1}-#${volume.lastIndex + 1}$suffix")
             }
-            if (!include) return@forEach
-            val suffix = if (book.lastReadChapterIndex in volume.firstIndex..volume.lastIndex) {
-                "（已读到 #${book.lastReadChapterIndex + 1}）"
-            } else ""
-            lines += "【${volume.title}】#${volume.firstIndex + 1}-#${volume.lastIndex + 1}$suffix"
         }
-    }
-    if (level != "volume" && visibleTo >= visibleFrom) {
-        chapters.asSequence()
-            .filter { it.chapterIndex in visibleFrom..visibleTo }
-            .forEach { chapter ->
+        if (level != "volume" && visibleTo >= visibleFrom) {
+            for (chapter in chapters) {
+                if (chapter.chapterIndex !in visibleFrom..visibleTo) continue
                 val current = if (chapter.chapterIndex == book.lastReadChapterIndex) "  ← 当前" else ""
                 val size = if (chapter.charCount > 0) "    ${formatChineseCount(chapter.charCount.toLong())}字" else ""
-                lines += "  #${chapter.chapterIndex + 1} ${chapter.title.ifBlank { "未命名章节" }}$size$current"
+                yield("  #${chapter.chapterIndex + 1} ${chapter.title.ifBlank { "未命名章节" }}$size$current")
             }
+        }
+        val unread = (chapters.last().chapterIndex - readableLast).coerceAtLeast(0)
+        if (!readingScope.isWholeBook && unread > 0) yield("后面还有 $unread 章尚未读到，标题不予显示。")
     }
-    val unread = (chapters.last().chapterIndex - readableLast).coerceAtLeast(0)
-    if (!readingScope.isWholeBook && unread > 0) lines += "后面还有 $unread 章尚未读到，标题不予显示。"
     return ToolResult.Success(capChapterOutline(lines, requestedTo))
 }
 
 
-private fun capChapterOutline(lines: List<String>, requestedTo: Int): String {
+private fun capChapterOutline(lines: Sequence<String>, requestedTo: Int): String {
     val accepted = mutableListOf<String>()
     var firstOmitted: String? = null
+    var usedChars = 0
     for (line in lines) {
-        val candidate = (accepted + line).joinToString("\n")
-        if (accepted.size >= MAX_OUTLINE_LINES || candidate.length > MAX_OUTLINE_CHARS) {
+        val nextChars = usedChars + line.length + if (accepted.isEmpty()) 0 else 1
+        if (accepted.size >= MAX_OUTLINE_LINES || nextChars > MAX_OUTLINE_CHARS) {
             firstOmitted = line
             break
         }
         accepted += line
+        usedChars = nextChars
     }
     if (firstOmitted == null) return accepted.joinToString("\n")
 
@@ -242,9 +243,10 @@ private fun capChapterOutline(lines: List<String>, requestedTo: Int): String {
 
     var continuation = continuationFor(firstOmitted)
     while (accepted.isNotEmpty() &&
-        (accepted.size + 1 > MAX_OUTLINE_LINES || (accepted + continuation).joinToString("\n").length > MAX_OUTLINE_CHARS)
+        (accepted.size + 1 > MAX_OUTLINE_LINES || usedChars + 1 + continuation.length > MAX_OUTLINE_CHARS)
     ) {
         firstOmitted = accepted.removeAt(accepted.lastIndex)
+        usedChars -= firstOmitted.length + if (accepted.isEmpty()) 0 else 1
         continuation = continuationFor(firstOmitted)
     }
     return (accepted + continuation).joinToString("\n").take(MAX_OUTLINE_CHARS)
@@ -252,14 +254,21 @@ private fun capChapterOutline(lines: List<String>, requestedTo: Int): String {
 
 private data class VolumeRange(val title: String, val firstIndex: Int, val lastIndex: Int)
 
-private fun volumeRanges(toc: List<BookTocEntryEntity>): List<VolumeRange> = toc.mapIndexedNotNull { position, entry ->
-    if (!entry.hasChildren && entry.chapterIndex != null) return@mapIndexedNotNull null
-    val descendants = toc.drop(position + 1).takeWhile { it.depth > entry.depth }
-        .mapNotNull { it.chapterIndex }
-    val own = entry.chapterIndex?.let(::listOf).orEmpty()
-    val indices = own + descendants
-    if (indices.isEmpty()) null else VolumeRange(entry.title.ifBlank { "未命名分卷" }, indices.min(), indices.max())
-}
+private fun volumeRanges(toc: List<BookTocEntryEntity>): Sequence<VolumeRange> =
+    toc.asSequence().mapIndexedNotNull { position, entry ->
+        if (!entry.hasChildren && entry.chapterIndex != null) return@mapIndexedNotNull null
+        var first = entry.chapterIndex ?: Int.MAX_VALUE
+        var last = entry.chapterIndex ?: Int.MIN_VALUE
+        val descendants = toc.listIterator(position + 1)
+        while (descendants.hasNext()) {
+            val child = descendants.next()
+            if (child.depth <= entry.depth) break
+            val index = child.chapterIndex ?: continue
+            first = minOf(first, index)
+            last = maxOf(last, index)
+        }
+        if (first > last) null else VolumeRange(entry.title.ifBlank { "未命名分卷" }, first, last)
+    }
 
 internal class ListAnnotationsTool(
     private val libraryRepository: LibraryRepository,
@@ -297,49 +306,54 @@ internal class ListAnnotationsTool(
         if (author !in setOf("user", "companion", "all")) return ToolResult.Failure("INVALID_ARGUMENT", "author 只能是 user、companion 或 all")
         val query = arguments.text("query")
         val rows = annotations.getForChapterRange(bookId, from - 1, to - 1)
+            .asSequence()
             .filter { row ->
                 com.mozhi.reader.core.retrieval.AnnotationVisibility.isVisible(row, readingScope)
                     && (!strictSourceScope || readingScope.allowsChunk(row.chapterIndex, row.startCharOffset, row.endCharOffset))
             }
-        val counts = annotations.getReplyCounts(rows.map { it.id })
-        return ToolResult.Success(formatAnnotationList(book.title, from, to, rows, counts, author, query, currentPersonaId))
+        return ToolResult.Success(formatAnnotationList(book.title, from, to, rows, author, query, currentPersonaId, annotations::getReplyCounts))
     }
 }
 
-internal fun formatAnnotationList(
+internal suspend fun formatAnnotationList(
     bookTitle: String,
     fromChapter: Int,
     toChapter: Int,
-    annotations: List<AnnotationEntity>,
-    replyCounts: Map<Long, Int> = emptyMap(),
+    annotations: Sequence<AnnotationEntity>,
     author: String = "all",
     query: String = "",
-    currentPersonaId: Long? = null
+    currentPersonaId: Long? = null,
+    loadReplyCounts: suspend (List<Long>) -> Map<Long, Int>
 ): String {
-    val filtered = annotations.filter { row ->
-        val authorMatch = when (author) {
-            "user" -> row.personaId == null
-            "companion" -> row.personaId != null
-            else -> true
-        }
-        val queryMatch = query.isBlank() || row.selectedText.contains(query, true) || row.note.contains(query, true)
-        authorMatch && queryMatch
+    // 标题占一行，每条批注至少两行。后面的记录只需计入总数，不必查讨论数或排版。
+    val preview = ArrayList<AnnotationEntity>()
+    var total = 0
+    val matchAllText = query.isBlank()
+    for (row in annotations) {
+        if (author == "user" && row.personaId != null || author == "companion" && row.personaId == null) continue
+        if (!matchAllText && !row.selectedText.contains(query, true) && !row.note.contains(query, true)) continue
+        total++
+        if (preview.size < MAX_ANNOTATION_LINES / 2) preview += row
     }
+
     val range = if (fromChapter == toChapter) "第 $fromChapter 章" else "第 $fromChapter-$toChapter 章"
-    if (filtered.isEmpty()) return "《$bookTitle》$range 还没有符合条件的划线批注。"
-    val lines = mutableListOf("《$bookTitle》$range 的划线批注（${filtered.size} 条）：")
-    filtered.forEach { row ->
-        val who = when {
-            row.personaId == null -> "用户"
-            row.personaId == currentPersonaId -> "当前伴读"
-            else -> "伴读角色 #${row.personaId}"
+    if (total == 0) return "《$bookTitle》$range 还没有符合条件的划线批注。"
+    val replyCounts = loadReplyCounts(preview.map { it.id })
+    val lines = sequence {
+        yield("《$bookTitle》$range 的划线批注（$total 条）：")
+        for (row in preview) {
+            val who = when {
+                row.personaId == null -> "用户"
+                row.personaId == currentPersonaId -> "当前伴读"
+                else -> "伴读角色 #${row.personaId}"
+            }
+            val replies = replyCounts[row.id].orZero().takeIf { it > 0 }?.let { " · 讨论 $it 条" }.orEmpty()
+            yield("#${row.id} 第 ${row.chapterIndex + 1} 章 · $who$replies")
+            yield("  引文：${row.selectedText.singleLine().clip(80)}")
+            if (row.note.isNotBlank()) yield("  想法：${row.note.singleLine().clip(120)}")
         }
-        val replies = replyCounts[row.id].orZero().takeIf { it > 0 }?.let { " · 讨论 $it 条" }.orEmpty()
-        lines += "#${row.id} 第 ${row.chapterIndex + 1} 章 · $who$replies"
-        lines += "  引文：${row.selectedText.singleLine().clip(80)}"
-        if (row.note.isNotBlank()) lines += "  想法：${row.note.singleLine().clip(120)}"
     }
-    return capLines(lines, maxLines = 100, maxChars = MAX_ANNOTATION_CHARS, continuation = "批注列表已截断，请缩小章节范围或增加关键词后重试。")
+    return capLines(lines, maxLines = MAX_ANNOTATION_LINES, maxChars = MAX_ANNOTATION_CHARS, continuation = "批注列表已截断，请缩小章节范围或增加关键词后重试。")
 }
 
 internal class ListNotesTool(
@@ -413,18 +427,20 @@ internal fun formatNoteIndex(
         }
     }.sortedWith(compareByDescending<NoteEntity> { it.updatedAt }.thenByDescending { it.id })
     if (filtered.isEmpty()) return "当前书籍还没有符合条件的笔记或剧情梗概。"
-    val lines = mutableListOf("本书的笔记与梗概（共 ${filtered.size} 条）：")
-    filtered.forEach { note ->
-        val kindLabel = if (note.kind == NoteRepository.KIND_PLOT_SUMMARY) "梗概" else "笔记"
-        val author = when {
-            note.personaId == null -> "用户手写（只读，不可改写）"
-            note.personaId == currentPersonaId -> "当前伴读"
-            else -> "伴读角色 #${note.personaId}"
+    val lines = sequence {
+        yield("本书的笔记与梗概（共 ${filtered.size} 条）：")
+        for (note in filtered) {
+            val kindLabel = if (note.kind == NoteRepository.KIND_PLOT_SUMMARY) "梗概" else "笔记"
+            val author = when {
+                note.personaId == null -> "用户手写（只读，不可改写）"
+                note.personaId == currentPersonaId -> "当前伴读"
+                else -> "伴读角色 #${note.personaId}"
+            }
+            yield("#${note.id} [$kindLabel] ${note.title.ifBlank { "未命名" }} · ${note.contentMarkdown.length} 字 · ${formatRelativeTime(note.updatedAt, nowMillis)}更新 · 作者：$author")
+            note.contentMarkdown.firstMeaningfulLine()?.let { yield("  开头：${it.clip(100)}") }
         }
-        lines += "#${note.id} [$kindLabel] ${note.title.ifBlank { "未命名" }} · ${note.contentMarkdown.length} 字 · ${formatRelativeTime(note.updatedAt, nowMillis)}更新 · 作者：$author"
-        note.contentMarkdown.firstMeaningfulLine()?.let { lines += "  开头：${it.clip(100)}" }
+        yield("读全文：list_notes(note_id=${filtered.first().id})")
     }
-    lines += "读全文：list_notes(note_id=${filtered.first().id})"
     return capLines(lines, 120, MAX_NOTE_INDEX_CHARS, "笔记目录已截断；请用 kind 筛选后重试。")
 }
 
@@ -494,7 +510,7 @@ private fun String.firstMeaningfulLine(): String? = lineSequence()
     .map { it.replace(Regex("^[#>*_`~\\-\\s]+"), "").trim() }
     .firstOrNull(String::isNotBlank)
 
-private fun capLines(lines: List<String>, maxLines: Int, maxChars: Int, continuation: String): String {
+private fun capLines(lines: Sequence<String>, maxLines: Int, maxChars: Int, continuation: String): String {
     val out = StringBuilder()
     var bodyLines = 0
     var truncated = false
@@ -549,6 +565,7 @@ private fun formatRelativeTime(timeMillis: Long, nowMillis: Long): String {
 
 private const val MAX_OUTLINE_LINES = 200
 private const val MAX_OUTLINE_CHARS = 6_000
+private const val MAX_ANNOTATION_LINES = 100
 private const val MAX_ANNOTATION_CHARS = 2_000
 private const val MAX_NOTE_INDEX_CHARS = 8_000
 private const val DEFAULT_NOTE_READ_CHARS = 6_000
