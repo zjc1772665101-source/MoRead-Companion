@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import com.mozhi.reader.ai.client.AiTask
 import com.mozhi.reader.ai.client.UsageLedger
+import com.mozhi.reader.ai.knowledge.BookMapWorker
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import com.mozhi.reader.BuildConfig
@@ -431,16 +432,26 @@ object BackupRestoreBootstrap {
         return !recoveryBlocked
     }
 
+    // This marker follows the staged directory across its atomic commit and is never acted
+    // on during rollback. The WorkRequest stays queued; it rechecks restored rows from zero.
+    private const val RESET_MAP_CURSORS = ".reset-map-cursors"
+
+    private fun finishCommitted(context: Context, applied: File, legacy: File): Boolean {
+        val pending = File(applied, RESET_MAP_CURSORS)
+        if (pending.exists()) {
+            check(context.getSharedPreferences(BookMapWorker.CURSOR_PREFS, Context.MODE_PRIVATE).edit().clear().commit())
+            check(pending.delete())
+        }
+        return (!legacy.exists() || legacy.delete()) && applied.deleteRecursively()
+    }
+
     private fun applyPendingOrThrow(context: Context) {
         val root = File(context.noBackupFilesDir, "restore")
         val prepared = BackupArchiveManager.preparedRestoreDirectory(context)
         val legacy = BackupArchiveManager.pendingRestoreFile(context)
         val applied = File(root, "applied")
         // The directory rename below is the commit point. Never undo a committed restore.
-        if (applied.exists()) {
-            if (legacy.exists() && !legacy.delete()) return
-            if (!applied.deleteRecursively()) return
-        }
+        if (applied.exists() && !finishCommitted(context, applied, legacy)) return
         if (!prepared.isDirectory && legacy.isFile) {
             val unpacking = File(root, "legacy-stage.part")
             try {
@@ -487,13 +498,15 @@ object BackupRestoreBootstrap {
             temp.writeText(AiTask.backupSettings(context).toString())
             move(temp, rollbackSettings)
             AiTask.restoreSettings(context, BackupArchiveManager.readTaskSettings(prepared))
+            val pending = File(prepared, RESET_MAP_CURSORS)
+            check(pending.isFile || pending.createNewFile())
             move(prepared, applied)
         } catch (error: Exception) {
             rollback(context, slots, journal)
             File(root, "restore-error.txt").writeText(error.stackTraceToString())
             return
         }
-        if (!legacy.exists() || legacy.delete()) applied.deleteRecursively()
+        finishCommitted(context, applied, legacy)
         File(root, "restore-error.txt").delete()
     }
 }

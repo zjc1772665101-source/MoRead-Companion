@@ -97,7 +97,7 @@ class BookMapWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         val end = inputData.getInt("end", 0)
         var n = 0
         val startedAt = android.os.SystemClock.elapsedRealtime()
-        val checkpoints = applicationContext.getSharedPreferences("companion_book_map_cursor", Context.MODE_PRIVATE)
+        val checkpoints = applicationContext.getSharedPreferences(CURSOR_PREFS, Context.MODE_PRIVATE)
         val cursorKey = "book/$id"
         var total = 0
         val limit = com.mozhi.reader.ai.client.AiTask.mapLimit(applicationContext)
@@ -177,6 +177,7 @@ class BookMapWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         }
     }
     companion object {
+        internal const val CURSOR_PREFS = "companion_book_map_cursor"
         fun name(id: Long) = "companion-book-map-$id"
         // Capture the exact source identity and range that will be displayed in the dialog.
         internal suspend fun preview(context: Context, bookId: Long): BookMapConsent =

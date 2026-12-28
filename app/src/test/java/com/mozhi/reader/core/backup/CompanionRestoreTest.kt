@@ -18,6 +18,28 @@ import org.robolectric.annotation.Config
 class CompanionRestoreTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext<Application>()
 
+    private val mapCursor get() = context.getSharedPreferences("companion_book_map_cursor", Context.MODE_PRIVATE)
+
+    @Test fun committedRestoreInvalidatesThePreviousLibraryCursorButNormalStartupKeepsProgress() {
+        val stage = BackupArchiveManager.preparedRestoreDirectory(context)
+        File(stage, BackupArchiveManager.DATABASE_ENTRY).apply { parentFile!!.mkdirs(); writeText("older-library") }
+        mapCursor.edit().putString("book/1", "same-request-and-revision:8").putInt("book/1.band", 1).commit()
+        assertTrue(BackupRestoreBootstrap.applyPending(context))
+        assertTrue("Restored chapters must be checked again by the same WorkRequest", mapCursor.all.isEmpty())
+        mapCursor.edit().putString("book/1", "same-request-and-revision:2").commit()
+        assertTrue(BackupRestoreBootstrap.applyPending(context))
+        assertEquals("same-request-and-revision:2", mapCursor.getString("book/1", null))
+    }
+
+    @Test fun restartFinishesCursorInvalidationAfterDirectoryCommit() {
+        val applied = File(context.noBackupFilesDir, "restore/applied").apply { mkdirs() }
+        File(applied, ".reset-map-cursors").createNewFile() // still pending after atomic directory commit
+        mapCursor.edit().putString("book/1", "same-request-and-revision:8").commit()
+        assertTrue(BackupRestoreBootstrap.applyPending(context))
+        assertTrue(mapCursor.all.isEmpty())
+        assertFalse(applied.exists())
+    }
+
     @Test fun failedReplacementLeavesOldLibraryIntactAndPreparedDataRetryable() {
         val stage = BackupArchiveManager.preparedRestoreDirectory(context)
         val db = context.getDatabasePath(BackupArchiveManager.DATABASE_NAME)
@@ -31,10 +53,12 @@ class CompanionRestoreTest {
         put(File(stage, BackupArchiveManager.DATABASE_ENTRY), "new-db")
         put(File(stage, "files/books/fixture.txt"), "new-book")
         put(stored, "new-settings")
+        mapCursor.edit().putString("book/1", "original:8").commit()
 
         BackupRestoreBootstrap.applyPending(context)
         assertEquals("Failed restore must leave original DB readable", "old-db", db.readText())
         assertEquals("old-book", book.readText())
+        assertEquals("original:8", mapCursor.getString("book/1", null))
         assertTrue(File(stage, BackupArchiveManager.DATABASE_ENTRY).exists())
         assertTrue(settingsDir.delete()) // remove our synthetic obstruction, then retry as on restart
         BackupRestoreBootstrap.applyPending(context)
