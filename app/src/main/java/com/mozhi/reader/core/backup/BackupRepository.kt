@@ -27,6 +27,10 @@ class BackupRepository @Inject constructor(
 ) {
     private val operationMutex = Mutex()
 
+    suspend fun cancelRestore() = operationMutex.withLock {
+        withContext(Dispatchers.IO) { BackupArchiveManager.draftDirectory(context).deleteRecursively() }
+    }
+
     suspend fun testConnection() = operationMutex.withLock {
         webDavClient.test(settingsStore.credentials())
     }

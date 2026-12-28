@@ -1,13 +1,7 @@
 package com.mozhi.reader.feature.settings
 
 import android.Manifest
-import android.app.AlarmManager
-import android.app.PendingIntent
-import android.content.Context
-import android.content.Intent
 import android.os.Build
-import android.os.Process
-import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -56,9 +50,9 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.mozhi.reader.MainActivity
 import com.mozhi.reader.core.backup.BackupArchiveManager
-import com.mozhi.reader.core.backup.BackupManifest
+import androidx.compose.ui.res.stringResource
+import com.mozhi.reader.R
 import com.mozhi.reader.core.backup.BackupMode
 import com.mozhi.reader.core.backup.BackupSettings
 import com.mozhi.reader.core.backup.RemoteBackup
@@ -81,7 +75,7 @@ fun BackupSettingsScreen(
     var directory by remember { mutableStateOf("MoRead") }
     var formDirty by remember { mutableStateOf(false) }
     var restoreCandidate by remember { mutableStateOf<RemoteBackup?>(null) }
-    var restoreReady by remember { mutableStateOf<BackupManifest?>(null) }
+    val restoreReady by viewModel.restoreReady.collectAsStateWithLifecycle()
 
     LaunchedEffect(
         state.settings.webDavUrl,
@@ -104,7 +98,6 @@ fun BackupSettingsScreen(
         viewModel.events.collect { event ->
             when (event) {
                 is BackupSettingsEvent.Message -> snackbar.showSnackbar(event.text)
-                is BackupSettingsEvent.RestoreReady -> restoreReady = event.manifest
             }
         }
     }
@@ -226,16 +219,19 @@ fun BackupSettingsScreen(
     }
     restoreReady?.let { manifest ->
         AlertDialog(
-            onDismissRequest = {},
-            title = { Text("备份已准备好") },
+            onDismissRequest = viewModel::cancelRestore,
+            title = { Text(stringResource(R.string.restore_confirm_title)) },
             text = {
                 Text(
-                    "备份来自墨知 ${manifest.appVersion}（${if (manifest.mode == BackupMode.FULL) "完整" else "轻量"}）。" +
-                        "数据已在后台校验并解压，应用重启后只执行文件替换。"
+                    stringResource(if (manifest.mode == BackupMode.FULL) R.string.restore_full_detail
+                        else R.string.restore_light_detail, DateFormat.getDateTimeInstance().format(Date(manifest.createdAt)), manifest.appVersion)
                 )
             },
             confirmButton = {
-                TextButton(onClick = { scheduleRestart(context) }) { Text("立即重启") }
+                TextButton(onClick = viewModel::confirmRestore) { Text(stringResource(R.string.restore_confirm_action)) }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::cancelRestore) { Text(stringResource(android.R.string.cancel)) }
             }
         )
     }
@@ -384,18 +380,4 @@ private fun RemoteBackupRow(backup: RemoteBackup, onRestore: () -> Unit) {
             Text("恢复", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
         }
     }
-}
-
-internal fun scheduleRestart(context: Context) {
-    val intent = Intent(context, MainActivity::class.java)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-    val pending = PendingIntent.getActivity(
-        context,
-        9021,
-        intent,
-        PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    )
-    val alarm = context.getSystemService(AlarmManager::class.java)
-    alarm.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 500, pending)
-    Process.killProcess(Process.myPid())
 }

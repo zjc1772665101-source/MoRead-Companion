@@ -156,7 +156,7 @@ feature/settings/AnnotationPromptSettingsScreen.kt	9
 feature/settings/ApiLogScreen.kt	31
 feature/settings/AppUpdateUi.kt	17
 feature/settings/AppUpdateViewModel.kt	1
-feature/settings/BackupSettingsScreen.kt	31
+feature/settings/BackupSettingsScreen.kt	25
 feature/settings/BackupSettingsViewModel.kt	11
 feature/settings/DataSettingsScreen.kt	57
 feature/settings/DataSettingsViewModel.kt	16

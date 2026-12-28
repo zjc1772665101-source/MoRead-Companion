@@ -1,4 +1,11 @@
 <resources>
+    <string name="restore_reopening">正在重新打开书库…</string>
+    <string name="restore_start_failed">无法启动恢复，当前书库未更改。请重新选择备份。</string>
+    <string name="restore_confirm_title">确认替换当前书库？</string>
+    <string name="restore_full_detail">%1$s 的完整备份（版本 %2$s）已通过校验。重启后将替换书库和备份包含的文件。此后新增的进度、批注和设置会丢失。建议先导出当前书库。</string>
+    <string name="restore_light_detail">%1$s 的轻量备份（版本 %2$s）已通过校验。重启后将替换书库记录与设置，保留本机原书文件。备份之后的进度和批注会丢失。</string>
+    <string name="restore_confirm_action">重启并恢复</string>
+    <string name="restore_failed_safe">恢复失败，已保留原书库。下次启动不会自动重试。请检查可用空间，确认备份完整后重新选择。</string>
     <string name="restore_recovery_title">书库恢复尚未完成</string>
     <string name="restore_recovery_message">资料仍保留在本机。请确认存储空间充足，再重新启动以继续恢复。</string>
     <string name="restore_recovery_retry">重启并重试</string>

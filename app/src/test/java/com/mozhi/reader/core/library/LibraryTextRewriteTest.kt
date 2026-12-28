@@ -70,6 +70,37 @@ class LibraryTextRewriteTest {
         expectSourcePreserved(id) { library.replaceChapterText(id, 0, 0..3, "fixed") }
     }
 
+    @Test fun databaseFailureDuringEditLeavesOriginalBytesAndCoordinates() = runBlocking {
+        val id = createBook()
+        val before = store.textFile(id).readBytes()
+        val chapters = library.getChapters(id)
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_range BEFORE UPDATE ON chapters BEGIN SELECT RAISE(ABORT, 'reject edit'); END")
+        val failure = runCatching { library.replaceChapterText(id, 0, 0..3, "much longer body") }.exceptionOrNull()
+        assertTrue(failure.toString(), failure?.message.orEmpty().contains("reject edit"))
+        assertArrayEquals(before, store.textFile(id).readBytes())
+        assertEquals(chapters, library.getChapters(id))
+    }
+
+    @Test fun restartRestoresOnlyUncommittedFilesAndIsIdempotent() {
+        val context = RuntimeEnvironment.getApplication()
+        val dir = File(context.noBackupFilesDir, "text-publication").apply { mkdirs() }
+        val target = BookTextStore(context)
+        context.openOrCreateDatabase("moread.db", 0, null).use { db ->
+            db.execSQL("CREATE TABLE text_publications(book INTEGER PRIMARY KEY, token TEXT NOT NULL)")
+            db.execSQL("INSERT INTO text_publications VALUES(2,'saved')")
+        }
+        File(dir, "1.lost.old").writeText("previous")
+        File(dir, "2.saved.old").writeText("previous")
+        File(dir, "3.lost.absent").createNewFile()
+        for (id in 1L..3L) target.textFile(id).writeText("replacement")
+        repeat(2) { TextPublication.recover(context) }
+        assertEquals("previous", target.textFile(1).readText())
+        assertEquals("replacement", target.textFile(2).readText())
+        assertFalse(target.textFile(3).exists())
+        assertTrue(dir.listFiles()!!.isEmpty())
+    }
+
     @Test fun cleanupPreviewRejectsUnreadableSourceRatherThanOfferingIncompletePreview() = runBlocking {
         val id = createBook()
         staleIndex(id)

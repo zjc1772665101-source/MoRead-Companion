@@ -24,6 +24,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
+import com.mozhi.reader.core.library.TextPublication
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -53,7 +55,11 @@ class BackupArchiveManager @Inject constructor(
     suspend fun create(
         mode: BackupMode = BackupMode.FULL,
         onProgress: (processedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
-    ): File = withContext(Dispatchers.IO) {
+    ): File = TextPublication.gate.withLock {
+        withContext(Dispatchers.IO) { createSnapshot(mode, onProgress) }
+    }
+
+    private fun createSnapshot(mode: BackupMode, onProgress: (Long, Long) -> Unit): File {
         val outputDir = File(context.noBackupFilesDir, "backups").apply { mkdirs() }
         outputDir.listFiles()
             ?.filter { it.isFile && it.name.endsWith(WebDavClient.BACKUP_EXTENSION) }
@@ -89,7 +95,7 @@ class BackupArchiveManager @Inject constructor(
             onProgress(processedBytes.coerceAtMost(totalBytes), totalBytes)
         }
 
-        try {
+        return try {
             ZipOutputStream(output.outputStream().buffered()).use { zip ->
                 zip.writeText(
                     MANIFEST_ENTRY,
@@ -134,32 +140,28 @@ class BackupArchiveManager @Inject constructor(
     suspend fun stageRestore(input: InputStream): BackupManifest = withContext(Dispatchers.IO) {
         val root = restoreRoot(context).apply { mkdirs() }
         val archive = File(root, "incoming.moread.zip.part")
-        input.use { source ->
-            archive.outputStream().buffered().use { sink -> source.copyTo(sink) }
-        }
+        val preparing = File(root, "$PREPARED_RESTORE_DIRECTORY.part")
         try {
+            input.use { source ->
+                archive.outputStream().buffered().use { sink -> source.copyTo(sink) }
+            }
             val manifest = validateArchive(archive)
-            val preparing = File(root, "$PREPARED_RESTORE_DIRECTORY.part")
-            preparing.deleteRecursively()
-            preparing.mkdirs()
+            check(preparing.deleteRecursively() && preparing.mkdirs()) { "无法准备恢复数据" }
             extractArchive(archive, preparing)
-            verifyStagedDatabase(File(preparing, DATABASE_ENTRY), manifest.databaseVersion)
+            verifyStagedDatabase(context, File(preparing, DATABASE_ENTRY), manifest.databaseVersion)
             readTaskSettings(preparing) // Reject malformed metadata before replacing a prepared restore.
             File(preparing, USAGE_ENTRY).takeIf(File::isFile)?.let {
                 UsageLedger.prepareBackup(it, File(preparing, CLEAN_USAGE))
                 it.delete()
             }
-            val prepared = preparedRestoreDirectory(context)
-            prepared.deleteRecursively()
-            check(preparing.renameTo(prepared) || preparing.copyRecursively(prepared, overwrite = true)) {
+            val draft = draftDirectory(context)
+            check(draft.deleteRecursively() && preparing.renameTo(draft)) {
                 "无法准备恢复数据"
             }
+            manifest
+        } finally {
             preparing.deleteRecursively()
             archive.delete()
-            manifest
-        } catch (error: Throwable) {
-            archive.delete()
-            throw error
         }
     }
 
@@ -207,7 +209,7 @@ class BackupArchiveManager @Inject constructor(
     companion object {
         // Opening a partial SQLite file as a live Room database can destroy the only good copy.
         // Verify the actual staged payload, not just its ZIP entry and the manifest's claimed version.
-        internal fun verifyStagedDatabase(file: File, expectedVersion: Int) {
+        internal fun verifyStagedDatabase(context: Context, file: File, expectedVersion: Int) {
             require(file.isFile && file.length() >= 100) { "备份数据库为空或不完整" }
             SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
                 require(db.version == expectedVersion && db.version > 0) { "备份数据库版本与清单不一致" }
@@ -218,6 +220,24 @@ class BackupArchiveManager @Inject constructor(
                     require(it.moveToFirst()) { "备份缺少书库数据表" }
                 }
             }
+            // Exercise the production migration chain on a disposable copy. A cached Room
+            // identity alone does not prove the tables and indices still match the schema.
+            val name = "restore-schema-probe.db"
+            val probe = context.getDatabasePath(name)
+            try {
+                context.deleteDatabase(name)
+                file.copyTo(probe)
+                SQLiteDatabase.openDatabase(probe.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+                    it.execSQL("DROP TABLE IF EXISTS room_master_table")
+                }
+                val room = com.mozhi.reader.core.di.StorageModule.libraryBuilder(context, name)
+                    .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).build()
+                try {
+                    check(room.openHelper.writableDatabase.version == CURRENT_DATABASE_VERSION)
+                } finally { room.close() }
+            } catch (e: Exception) {
+                throw IllegalArgumentException("备份数据库无法通过结构或升级检查，请检查存储空间和备份版本", e)
+            } finally { context.deleteDatabase(name) }
         }
 
         internal fun validateArchive(file: File): BackupManifest {
@@ -304,6 +324,26 @@ class BackupArchiveManager @Inject constructor(
 
         fun preparedRestoreDirectory(context: Context): File =
             File(restoreRoot(context), PREPARED_RESTORE_DIRECTORY)
+
+        internal fun draftDirectory(context: Context) = File(restoreRoot(context), "draft")
+
+        internal fun detachAbandonedDrafts(context: Context): List<File> {
+            val root = restoreRoot(context)
+            val transient = setOf("draft", "$PREPARED_RESTORE_DIRECTORY.part", "incoming.moread.zip.part",
+                "download.moread.zip.part", "legacy-stage.part")
+            return root.listFiles().orEmpty().mapNotNull { file ->
+                when {
+                    file.name.startsWith("discarded-") || file.name.startsWith("rolled-back-") -> file
+                    file.name in transient -> File(root, "discarded-${java.util.UUID.randomUUID()}").takeIf { file.renameTo(it) }
+                    else -> null
+                }
+            }
+        }
+
+        internal fun confirmRestore(context: Context) {
+            val prepared = preparedRestoreDirectory(context)
+            check(!prepared.exists() && draftDirectory(context).renameTo(prepared)) { "无法确认恢复，请重新选择备份" }
+        }
 
         private fun restoreRoot(context: Context): File = File(context.noBackupFilesDir, "restore")
 
@@ -420,6 +460,7 @@ object BackupRestoreBootstrap {
             return false
         }
         recoveryBlocked = try {
+            TextPublication.recover(context)
             applyPendingOrThrow(context)
             false
         } catch (error: Exception) {
@@ -459,9 +500,10 @@ object BackupRestoreBootstrap {
                 unpacking.mkdirs()
                 val manifest = BackupArchiveManager.validateArchive(legacy)
                 extractArchive(legacy, unpacking)
-                BackupArchiveManager.verifyStagedDatabase(File(unpacking, BackupArchiveManager.DATABASE_ENTRY), manifest.databaseVersion)
+                BackupArchiveManager.verifyStagedDatabase(context, File(unpacking, BackupArchiveManager.DATABASE_ENTRY), manifest.databaseVersion)
                 move(unpacking, prepared)
             } catch (error: Exception) {
+                move(legacy, File(root, "rejected-${java.util.UUID.randomUUID()}.zip"))
                 File(root, "restore-error.txt").writeText(error.message ?: "恢复失败")
                 return
             }
@@ -503,7 +545,12 @@ object BackupRestoreBootstrap {
             move(prepared, applied)
         } catch (error: Exception) {
             rollback(context, slots, journal)
+            // Once normal writes resume, a later restart must never replay this request.
+            if (legacy.exists()) move(legacy, File(root, "rejected-${java.util.UUID.randomUUID()}.zip"))
+            val rejected = File(root, "rolled-back-${java.util.UUID.randomUUID()}")
+            move(prepared, rejected)
             File(root, "restore-error.txt").writeText(error.stackTraceToString())
+            rejected.deleteRecursively()
             return
         }
         finishCommitted(context, applied, legacy)

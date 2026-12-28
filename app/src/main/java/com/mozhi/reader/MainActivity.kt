@@ -96,12 +96,19 @@ class MainActivity : ComponentActivity() {
                 .setTitle(R.string.restore_recovery_title)
                 .setMessage(R.string.restore_recovery_message)
                 .setPositiveButton(R.string.restore_recovery_retry) { _, _ ->
-                    com.mozhi.reader.feature.settings.scheduleRestart(this)
+                    RestoreRestartActivity.start(this)
                 }
                 .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
                 .setCancelable(false)
                 .show()
             return
+        }
+        val failedRestore = java.io.File(noBackupFilesDir, "restore/restore-error.txt")
+        if (failedRestore.isFile) {
+            android.app.AlertDialog.Builder(this)
+                .setMessage(R.string.restore_failed_safe)
+                .setPositiveButton(android.R.string.ok) { _, _ -> failedRestore.delete() }
+                .setCancelable(false).show()
         }
         externalDictionaryVisible.value = savedInstanceState?.getBoolean("external-dictionary-visible") ?: false
         externalDictionaryConsumed = savedInstanceState?.getBoolean("external-dictionary-consumed") ?: false

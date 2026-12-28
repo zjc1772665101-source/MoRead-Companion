@@ -1,4 +1,11 @@
 <resources>
+    <string name="restore_reopening">Reopening your library…</string>
+    <string name="restore_start_failed">Could not start the restore. Your library is unchanged. Select the backup again.</string>
+    <string name="restore_confirm_title">Replace your current library?</string>
+    <string name="restore_full_detail">Full backup from %1$s (version %2$s) verified. Restarting will replace your library and included files. Newer progress, notes and settings will be lost. Export your current library first.</string>
+    <string name="restore_light_detail">Light backup from %1$s (version %2$s) verified. Restarting will replace library records and settings but keep local book files. Newer progress and notes will be lost.</string>
+    <string name="restore_confirm_action">Restart and restore</string>
+    <string name="restore_failed_safe">Restore failed. Your original library is intact. No automatic retry is scheduled. Check free space and select a complete backup again.</string>
     <string name="restore_recovery_title">Library recovery paused</string>
     <string name="restore_recovery_message">Your files remain on this device. Check available storage, then restart to retry recovery.</string>
     <string name="restore_recovery_retry">Restart and retry</string>

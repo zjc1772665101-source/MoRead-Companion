@@ -44,7 +44,6 @@ data class BackupSettingsUiState(
 
 sealed interface BackupSettingsEvent {
     data class Message(val text: String) : BackupSettingsEvent
-    data class RestoreReady(val manifest: BackupManifest) : BackupSettingsEvent
 }
 
 @HiltViewModel
@@ -55,6 +54,28 @@ class BackupSettingsViewModel @Inject constructor(
 ) : ViewModel() {
     private val backups = MutableStateFlow<List<RemoteBackup>>(emptyList())
     private val working = MutableStateFlow(false)
+    private val draft = MutableStateFlow<BackupManifest?>(null)
+    val restoreReady: kotlinx.coroutines.flow.StateFlow<BackupManifest?> = draft
+
+    fun cancelRestore() {
+        if (draft.value == null) return
+        draft.value = null
+        viewModelScope.launch { repository.cancelRestore() }
+    }
+
+    fun confirmRestore() {
+        if (draft.value == null) return
+        fun failed() {
+            cancelRestore()
+            eventChannel.trySend(BackupSettingsEvent.Message(context.getString(com.mozhi.reader.R.string.restore_start_failed)))
+        }
+        runCatching {
+            com.mozhi.reader.RestoreRestartActivity.start(context) {
+                runCatching { com.mozhi.reader.core.backup.BackupArchiveManager.confirmRestore(context) }
+                    .onFailure { failed() }.isSuccess
+            }
+        }.onFailure { failed() }
+    }
     private val backupWork = MutableStateFlow(BackupWorkUiState())
     private val hasPassword = MutableStateFlow(false)
     private val eventChannel = Channel<BackupSettingsEvent>(Channel.BUFFERED)
@@ -120,7 +141,7 @@ class BackupSettingsViewModel @Inject constructor(
 
     fun restoreRemote(remote: RemoteBackup) = runOperation(null) {
         val manifest = repository.stageRemoteRestore(remote.name)
-        eventChannel.send(BackupSettingsEvent.RestoreReady(manifest))
+        draft.value = manifest
     }
 
     fun exportLocal(uri: Uri) = runOperation("本地完整备份已导出") {
@@ -129,7 +150,7 @@ class BackupSettingsViewModel @Inject constructor(
 
     fun restoreLocal(uri: Uri) = runOperation(null) {
         val manifest = repository.stageLocalRestore(uri)
-        eventChannel.send(BackupSettingsEvent.RestoreReady(manifest))
+        draft.value = manifest
     }
 
     fun setAutoBackup(enabled: Boolean) {

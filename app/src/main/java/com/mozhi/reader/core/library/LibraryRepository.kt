@@ -299,9 +299,7 @@ class LibraryRepository @Inject constructor(
         chapters: List<ChapterTextInput>,
         markReady: Boolean = true
     ): Unit = revisionCache.mutate(bookId) {
-        val ranges = withContext(Dispatchers.IO) { textWriter.write(textStore.textFile(bookId), chapters) }
-        textStore.invalidate(bookId)
-        database.withTransaction {
+        TextPublication.write(context, database, textStore, bookId, textWriter, chapters) { ranges ->
             ranges.forEach { range ->
                 bookDao.updateChapterTextRange(
                     bookId = bookId,
@@ -438,12 +436,9 @@ class LibraryRepository @Inject constructor(
         val normalized = chapters.sortedBy(EditableChapterDraft::index).mapIndexed { index, chapter ->
             chapter.copy(index = index)
         }
-        val ranges = withContext(Dispatchers.IO) { textWriter.write(
-            textStore.textFile(bookId),
+        TextPublication.write(context, database, textStore, bookId, textWriter,
             normalized.map { chapter -> ChapterTextInput(chapter.index, chapter.body) }
-        ) }
-        textStore.invalidate(bookId)
-        database.withTransaction {
+        ) { ranges ->
             bookDao.deleteChaptersForBook(bookId)
             val rangeByIndex = ranges.associateBy(ChapterTextRange::index)
             bookDao.insertChapters(

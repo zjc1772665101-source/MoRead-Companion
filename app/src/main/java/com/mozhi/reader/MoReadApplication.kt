@@ -28,12 +28,22 @@ class MoReadApplication : Application() {
     lateinit var applicationScope: CoroutineScope
 
     @Inject
-    lateinit var chineseTextConverter: ChineseTextConverter
+    lateinit var chineseTextConverter: dagger.Lazy<ChineseTextConverter>
 
     @Inject
-    lateinit var readerSettingsRepository: ReaderSettingsRepository
+    lateinit var readerSettingsRepository: dagger.Lazy<ReaderSettingsRepository>
+
+    private val restarting by lazy {
+        val name = if (android.os.Build.VERSION.SDK_INT >= 28) Application.getProcessName()
+        else java.io.File("/proc/self/cmdline").inputStream().use { it.readBytes().toString(Charsets.UTF_8).substringBefore('\u0000') }
+        name.endsWith(":restart")
+    }
 
     override fun onCreate() {
+        if (restarting) {
+            super.onCreate()
+            return
+        }
         // 待恢复包必须先于 Hilt component 创建；否则 Room/DataStore 可能已经持有旧文件句柄。
         val pending = BackupArchiveManager.preparedRestoreDirectory(this).isDirectory ||
             BackupArchiveManager.pendingRestoreFile(this).isFile
@@ -51,7 +61,10 @@ class MoReadApplication : Application() {
         AppLocales.applyToApplication(this)
         super.onCreate()
         val startedAt = System.currentTimeMillis()
+        // Detach abandoned temporary files before a new restore can be selected.
+        val abandoned = BackupArchiveManager.detachAbandonedDrafts(this)
         applicationScope.launch(Dispatchers.IO) {
+            abandoned.forEach { it.deleteRecursively() }
             // 新版装好后旧安装包再也用不上，每个十几 MB，不清会一直堆在缓存里。
             runCatching { pruneUpdateDownloads(cacheDir, BuildConfig.VERSION_NAME, staleBefore = startedAt) }
                 .onFailure { Log.w("MoReadApplication", "Update download cleanup skipped", it) }
@@ -59,9 +72,9 @@ class MoReadApplication : Application() {
         applicationScope.launch {
             runCatching {
                 // Wait for persisted settings; cachedSettings initially contains defaults.
-                val conversions = readerSettingsRepository.settings.first().bookChineseConversions
+                val conversions = readerSettingsRepository.get().settings.first().bookChineseConversions
                 if (conversions.values.any { it != ChineseConversionMode.OFF }) {
-                    chineseTextConverter.warmUp()
+                    chineseTextConverter.get().warmUp()
                 }
             }.onFailure { error ->
                 if (error is CancellationException) throw error
@@ -74,6 +87,7 @@ class MoReadApplication : Application() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (restarting) return
         // Android 12 及以下系统配置变化会把 Application 资源重置回系统语言。
         AppLocales.applyToApplication(this)
     }

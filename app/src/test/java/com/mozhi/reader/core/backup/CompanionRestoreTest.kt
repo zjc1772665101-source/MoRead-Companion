@@ -40,7 +40,7 @@ class CompanionRestoreTest {
         assertFalse(applied.exists())
     }
 
-    @Test fun failedReplacementLeavesOldLibraryIntactAndPreparedDataRetryable() {
+    @Test fun failedReplacementNeverOverwritesSubsequentChangesOnRestart() {
         val stage = BackupArchiveManager.preparedRestoreDirectory(context)
         val db = context.getDatabasePath(BackupArchiveManager.DATABASE_NAME)
         fun put(file: File, value: String) { file.parentFile!!.mkdirs(); file.writeText(value) }
@@ -59,12 +59,13 @@ class CompanionRestoreTest {
         assertEquals("Failed restore must leave original DB readable", "old-db", db.readText())
         assertEquals("old-book", book.readText())
         assertEquals("original:8", mapCursor.getString("book/1", null))
-        assertTrue(File(stage, BackupArchiveManager.DATABASE_ENTRY).exists())
-        assertTrue(settingsDir.delete()) // remove our synthetic obstruction, then retry as on restart
+        assertFalse(stage.exists())
+        assertTrue(settingsDir.delete())
+        put(db, "new local notes")
         BackupRestoreBootstrap.applyPending(context)
-        assertEquals("new-db", db.readText())
-        assertEquals("new-book", book.readText())
-        assertEquals("new-settings", File(settingsDir, "reader_settings.preferences_pb").readText())
+        assertEquals("new local notes", db.readText())
+        assertEquals("old-book", book.readText())
+        assertFalse(File(settingsDir, "reader_settings.preferences_pb").exists())
         assertFalse(stage.exists())
     }
 
@@ -125,6 +126,24 @@ class CompanionRestoreTest {
         assertTrue(File(context.noBackupFilesDir, "restore/restore-error.txt").isFile)
     }
 
+    @Test fun unconfirmedDraftCannotApplyAndMissingTableFailsEvenWithOriginalRoomIdentity() = runBlocking {
+        val db = Room.databaseBuilder(context, MoReadDatabase::class.java, BackupArchiveManager.DATABASE_NAME)
+            .allowMainThreadQueries().build()
+        try {
+            val archive = BackupArchiveManager(context, db)
+            archive.stageRestore(archive.create(BackupMode.LIGHTWEIGHT).inputStream())
+            val staged = File(BackupArchiveManager.draftDirectory(context), BackupArchiveManager.DATABASE_ENTRY)
+            assertFalse(BackupArchiveManager.preparedRestoreDirectory(context).exists())
+            android.database.sqlite.SQLiteDatabase.openDatabase(staged.path, null, 0).use { it.execSQL("DROP TABLE chapters") }
+            val failure = runCatching {
+                BackupArchiveManager.verifyStagedDatabase(context, staged, MoReadDatabase.VERSION)
+            }.exceptionOrNull()
+            assertTrue(failure?.cause.toString(), failure?.cause.toString().contains("chapters", ignoreCase = true))
+            assertTrue(BackupRestoreBootstrap.applyPending(context))
+            db.openHelper.writableDatabase.query("SELECT count(*) FROM chapters").use { assertTrue(it.moveToFirst()) }
+        } finally { db.close() }
+    }
+
     @Test fun archiveWithEmptyDatabaseDoesNotDisplacePreparedOrCurrentLibrary() = runBlocking {
         val db = Room.databaseBuilder(context, MoReadDatabase::class.java, BackupArchiveManager.DATABASE_NAME)
             .allowMainThreadQueries().build()
@@ -132,6 +151,7 @@ class CompanionRestoreTest {
             val archive = BackupArchiveManager(context, db)
             val valid = archive.create(BackupMode.LIGHTWEIGHT)
             archive.stageRestore(valid.inputStream())
+            BackupArchiveManager.confirmRestore(context)
             val staged = File(BackupArchiveManager.preparedRestoreDirectory(context), BackupArchiveManager.DATABASE_ENTRY)
             val before = staged.readBytes()
             val bad = java.io.ByteArrayOutputStream().apply {

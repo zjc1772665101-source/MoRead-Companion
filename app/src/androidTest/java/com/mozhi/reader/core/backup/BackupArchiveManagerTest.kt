@@ -51,6 +51,7 @@ class BackupArchiveManagerTest {
         val manifest = manager.validate(archive)
         assertEquals(schemaVersion, manifest.databaseVersion)
         assertEquals(manifest, manager.stageRestore(archive.inputStream()))
+        BackupArchiveManager.confirmRestore(context)
 
         val stagedDatabase = File(
             BackupArchiveManager.preparedRestoreDirectory(context),

@@ -33,10 +33,15 @@ object StorageModule {
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): MoReadDatabase =
+        libraryBuilder(context, "moread.db")
+            .addCallback(PersonaSeeds.onCreate)
+            .build()
+
+    internal fun libraryBuilder(context: Context, name: String) =
         Room.databaseBuilder(
             context,
             MoReadDatabase::class.java,
-            "moread.db"
+            name
         )
             .apply {
                 // Restoring failed before reaching a coherent catalog. Workers can resolve DAOs,
@@ -89,8 +94,6 @@ object StorageModule {
                 DatabaseMigrations.Migration33To34,
                 DatabaseMigrations.Migration34To35
             )
-            .addCallback(PersonaSeeds.onCreate)
-            .build()
 
     @Provides
     fun provideBookDao(database: MoReadDatabase): BookDao = database.bookDao()
