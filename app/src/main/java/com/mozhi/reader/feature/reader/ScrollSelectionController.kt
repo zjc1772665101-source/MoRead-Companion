@@ -8,7 +8,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import com.mozhi.reader.feature.reader.engine.dragSelectionHandle
 import com.mozhi.reader.feature.reader.engine.hitTextPos
 import com.mozhi.reader.feature.reader.engine.selectionBodyRange
 import com.mozhi.reader.feature.reader.engine.selectionRects
@@ -22,25 +21,11 @@ internal class ScrollSelectionController(
     private val onSelectionStarted: () -> Unit,
     private val onSelectionChanged: () -> Unit
 ) {
-    data class ActiveSelection(
-        val chapterIndex: Int,
-        val anchorStartOffset: Int,
-        val anchorEndOffset: Int,
-        val startOffset: Int,
-        val endOffset: Int,
-        val dragging: Boolean
-    ) {
-        val bodyRange: IntRange get() = startOffset..endOffset
-    }
-
-    private enum class Handle { START, END }
-
-    var active by mutableStateOf<ActiveSelection?>(null)
+    var active by mutableStateOf<ChapterTextSelection?>(null)
         private set
     var magnifierCenter by mutableStateOf<Offset?>(null)
         private set
 
-    private var draggedHandle: Handle? = null
 
     val isActive: Boolean get() = active != null
 
@@ -49,15 +34,7 @@ internal class ScrollSelectionController(
         val pos = hit.page.hitTextPos(hit.local.x, hit.local.y, exact = true) ?: return false
         val word = hit.page.wordSelectionAt(pos)
         val range = hit.page.selectionBodyRange(word.first, word.second)
-        draggedHandle = null
-        active = ActiveSelection(
-            chapterIndex = hit.chapterIndex,
-            anchorStartOffset = range.first,
-            anchorEndOffset = range.last,
-            startOffset = range.first,
-            endOffset = range.last,
-            dragging = true
-        )
+        active = ChapterTextSelection(hit.chapterIndex, range)
         magnifierCenter = position
         onSelectionStarted()
         onSelectionChanged()
@@ -70,13 +47,9 @@ internal class ScrollSelectionController(
         val endCenter = endpointCenter(current.chapterIndex, current.endOffset, startSide = false)
         val startDistance = startCenter?.let { (position - it).getDistance() } ?: Float.MAX_VALUE
         val endDistance = endCenter?.let { (position - it).getDistance() } ?: Float.MAX_VALUE
-        draggedHandle = when {
-            startDistance > radiusPx && endDistance > radiusPx -> return false
-            startDistance <= endDistance -> Handle.START
-            else -> Handle.END
-        }
+        val grabbed = current.grabHandle(startDistance, endDistance, radiusPx) ?: return false
         magnifierCenter = position
-        active = current.copy(dragging = true)
+        active = grabbed
         onSelectionChanged()
         return true
     }
@@ -88,47 +61,20 @@ internal class ScrollSelectionController(
         if (hit.chapterIndex != current.chapterIndex) return
         val pos = hit.page.hitTextPos(hit.local.x, hit.local.y, exact = false) ?: return
         val hitRange = hit.page.selectionBodyRange(pos, pos)
-        val handle = draggedHandle
-        val next = if (handle != null) {
-            val moved = dragSelectionHandle(
-                start = current.startOffset,
-                end = current.endOffset,
-                hit = if (handle == Handle.START) hitRange.first else hitRange.last,
-                draggingStart = handle == Handle.START
-            )
-            draggedHandle = if (moved.draggingStart) Handle.START else Handle.END
-            current.copy(startOffset = moved.start, endOffset = moved.end)
-        } else {
-            when {
-                hitRange.first < current.anchorStartOffset -> current.copy(
-                    startOffset = hitRange.first,
-                    endOffset = current.anchorEndOffset
-                )
-                hitRange.last > current.anchorEndOffset -> current.copy(
-                    startOffset = current.anchorStartOffset,
-                    endOffset = hitRange.last
-                )
-                else -> current.copy(
-                    startOffset = current.anchorStartOffset,
-                    endOffset = current.anchorEndOffset
-                )
-            }
-        }
-        if (next.startOffset != current.startOffset || next.endOffset != current.endOffset) {
+        val next = current.draggedTo(hitRange)
+        if (next !== current) {
             active = next
             onSelectionChanged()
         }
     }
 
     fun end() {
-        draggedHandle = null
         magnifierCenter = null
-        active = active?.copy(dragging = false)
+        active = active?.released()
         onSelectionChanged()
     }
 
     fun clear() {
-        draggedHandle = null
         magnifierCenter = null
         active = null
         onSelectionChanged()
@@ -136,10 +82,7 @@ internal class ScrollSelectionController(
 
     fun selectedText(): String {
         val current = active ?: return ""
-        val body = holder.chapterBody(current.chapterIndex) ?: return ""
-        val start = current.startOffset.coerceIn(0, body.length)
-        val endExclusive = (current.endOffset + 1).coerceIn(start, body.length)
-        return body.substring(start, endExclusive).replace('\uFFFC'.toString(), "［图片］")
+        return current.textIn(holder.chapterBody(current.chapterIndex))
     }
 
     fun bodyRange(): IntRange? = active?.bodyRange
@@ -206,7 +149,7 @@ internal class ScrollSelectionController(
         )
     }
 
-    fun toolbarTop(current: ActiveSelection, density: Density): Int {
+    fun toolbarTop(current: ChapterTextSelection, density: Density): Int {
         val rects = holder.visiblePages(current.chapterIndex)
             .flatMap { visible ->
                 visible.page.selectionRects(current.bodyRange).map { rect -> visible.page.frameToPhysical(rect) to visible.origin }

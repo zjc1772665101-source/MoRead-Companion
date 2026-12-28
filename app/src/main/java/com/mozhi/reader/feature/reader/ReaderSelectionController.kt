@@ -13,7 +13,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.mozhi.reader.feature.reader.engine.ReaderContentController
 import com.mozhi.reader.feature.reader.engine.RenderPage
-import com.mozhi.reader.feature.reader.engine.dragSelectionHandle
 import com.mozhi.reader.feature.reader.engine.hitTextPos
 import com.mozhi.reader.feature.reader.engine.selectionBodyRange
 import com.mozhi.reader.feature.reader.engine.selectionRects
@@ -31,25 +30,11 @@ internal class ReaderSelectionController(
     private val onSelectionStarted: () -> Unit
 ) : SelectionGestureHooks {
 
-    data class ActiveSelection(
-        val chapterIndex: Int,
-        val anchorStartOffset: Int,
-        val anchorEndOffset: Int,
-        val startOffset: Int,
-        val endOffset: Int,
-        val dragging: Boolean
-    ) {
-        val bodyRange: IntRange get() = startOffset..endOffset
-    }
-
-    private enum class Handle { START, END }
-
-    var active by mutableStateOf<ActiveSelection?>(null)
+    var active by mutableStateOf<ChapterTextSelection?>(null)
         private set
     var magnifierCenter by mutableStateOf<Offset?>(null)
         private set
 
-    private var draggedHandle: Handle? = null
     private var preserveNextPageChange = false
     private var lastAutoTurnAt = 0L
     private var edgeEnteredAt = 0L
@@ -64,15 +49,7 @@ internal class ReaderSelectionController(
         val hit = laid.page.hitTextPos(local.x, local.y, exact = true) ?: return false
         val word = laid.page.wordSelectionAt(hit)
         val range = laid.page.selectionBodyRange(word.first, word.second)
-        draggedHandle = null
-        active = ActiveSelection(
-            chapterIndex = laid.chapterIndex,
-            anchorStartOffset = range.first,
-            anchorEndOffset = range.last,
-            startOffset = range.first,
-            endOffset = range.last,
-            dragging = true
-        )
+        active = ChapterTextSelection(laid.chapterIndex, range)
         magnifierCenter = position
         onSelectionStarted()
         return true
@@ -89,13 +66,9 @@ internal class ReaderSelectionController(
         }
         val startDistance = startCenter?.let { (position - it).getDistance() } ?: Float.MAX_VALUE
         val endDistance = endCenter?.let { (position - it).getDistance() } ?: Float.MAX_VALUE
-        draggedHandle = when {
-            startDistance > radiusPx && endDistance > radiusPx -> return false
-            startDistance <= endDistance -> Handle.START
-            else -> Handle.END
-        }
+        val grabbed = current.grabHandle(startDistance, endDistance, radiusPx) ?: return false
         magnifierCenter = position
-        active = current.copy(dragging = true)
+        active = grabbed
         return true
     }
 
@@ -109,38 +82,13 @@ internal class ReaderSelectionController(
         val local = pageHit.local
         val hit = laid.page.hitTextPos(local.x, local.y, exact = false) ?: return
         val hitRange = laid.page.selectionBodyRange(hit, hit)
-        val handle = draggedHandle
-        val next = if (handle != null) {
-            val moved = dragSelectionHandle(
-                start = current.startOffset,
-                end = current.endOffset,
-                hit = if (handle == Handle.START) hitRange.first else hitRange.last,
-                draggingStart = handle == Handle.START
-            )
-            draggedHandle = if (moved.draggingStart) Handle.START else Handle.END
-            current.copy(startOffset = moved.start, endOffset = moved.end)
-        } else {
-            when {
-                hitRange.first < current.anchorStartOffset -> current.copy(
-                    startOffset = hitRange.first,
-                    endOffset = current.anchorEndOffset
-                )
-                hitRange.last > current.anchorEndOffset -> current.copy(
-                    startOffset = current.anchorStartOffset,
-                    endOffset = hitRange.last
-                )
-                else -> current.copy(
-                    startOffset = current.anchorStartOffset,
-                    endOffset = current.anchorEndOffset
-                )
-            }
-        }
-        if (next.startOffset != current.startOffset || next.endOffset != current.endOffset) {
+        val next = current.draggedTo(hitRange)
+        if (next !== current) {
             active = next
         }
     }
 
-    private fun autoTurnAtEdge(position: Offset, current: ActiveSelection): Boolean {
+    private fun autoTurnAtEdge(position: Offset, current: ChapterTextSelection): Boolean {
         val now = SystemClock.uptimeMillis()
         val horizontal = holder.spread != null
         val extent = if (horizontal) holder.viewWidth.toFloat() else holder.viewHeight.toFloat()
@@ -186,15 +134,13 @@ internal class ReaderSelectionController(
     }
 
     override fun end() {
-        draggedHandle = null
         magnifierCenter = null
         edgeDirection = null
         edgeEnteredAt = 0L
-        active = active?.copy(dragging = false)
+        active = active?.released()
     }
 
     override fun clear() {
-        draggedHandle = null
         magnifierCenter = null
         edgeDirection = null
         edgeEnteredAt = 0L
@@ -203,11 +149,7 @@ internal class ReaderSelectionController(
 
     fun selectedText(): String {
         val current = active ?: return ""
-        val body = controller.chapterBody(current.chapterIndex) ?: return ""
-        val start = current.startOffset.coerceIn(0, body.length)
-        val endExclusive = (current.endOffset + 1).coerceIn(start, body.length)
-        return body.substring(start, endExclusive)
-            .replace('\uFFFC'.toString(), "［图片］")
+        return current.textIn(controller.chapterBody(current.chapterIndex))
     }
 
     fun bodyRange(): IntRange? = active?.bodyRange
@@ -277,7 +219,7 @@ internal class ReaderSelectionController(
         )
     }
 
-    fun toolbarTop(current: ActiveSelection, density: Density): Int {
+    fun toolbarTop(current: ChapterTextSelection, density: Density): Int {
         val (laid, origin) = holder.visiblePages().firstOrNull {
             it.first.page.selectionRects(current.bodyRange).isNotEmpty()
         } ?: return 0
