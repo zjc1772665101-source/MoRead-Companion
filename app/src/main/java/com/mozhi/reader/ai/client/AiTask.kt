@@ -50,6 +50,34 @@ enum class AiTask(val role: ModelRole, val title: Int) {
         context.getSharedPreferences("ai_task_settings", Context.MODE_PRIVATE)
 
     companion object {
+        /** Only export task routing fields: never serialize an entire preferences directory. */
+        internal fun backupSettings(context: Context): JsonObject = buildJsonObject {
+            put("mapLimit", mapLimit(context))
+            entries.forEach { task ->
+                task.modelId(context)?.let { put("${task.name}.model", it) }
+                task.effort(context)?.let { put("${task.name}.effort", it) }
+            }
+        }
+
+        internal fun restoreSettings(context: Context, data: JsonObject?) {
+            val edit = MAP.preferences(context).edit()
+            entries.forEach { task ->
+                val key = "${task.name}.model"
+                val model = data?.get(key)?.jsonPrimitive?.long
+                require(model == null || model > 0L)
+                if (model == null) edit.remove(key) else edit.putLong(key, model)
+                // Old backups have no task routing information. Inherit restored models rather
+                // than reusing a model ID from a different catalog; keep device effort defaults.
+                if (data != null) {
+                    val effort = data["${task.name}.effort"]?.jsonPrimitive?.content
+                    require(effort == null || effort in listOf("default","none") || ReasoningEffort.fromWire(effort) != null)
+                    edit.putString("${task.name}.effort", effort)
+                }
+            }
+            if (data != null) edit.putInt("mapLimit", (data["mapLimit"]?.jsonPrimitive?.int ?: 3).coerceIn(1, MAP_MAX))
+            check(edit.commit()) { "无法还原 AI 任务设置" }
+        }
+
         const val MAP_MAX = 8
         fun mapLimit(context: Context) = MAP.preferences(context).getInt("mapLimit", 3).coerceIn(1,MAP_MAX)
         fun setMapLimit(context: Context, value: Int) {

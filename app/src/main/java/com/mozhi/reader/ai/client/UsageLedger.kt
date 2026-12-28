@@ -1,6 +1,9 @@
 package com.mozhi.reader.ai.client
 
+import android.content.ContentValues
 import android.content.Context
+import android.database.DatabaseUtils
+import java.io.File
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.math.BigDecimal
@@ -34,21 +37,106 @@ internal data class UsageRow(val model: UsageModel, val task: AiTask, val count:
 
 /** Daily buckets, separate from chat history. No book, prompt, response, key or endpoint stored. */
 internal class UsageLedger private constructor(context: Context) :
-    SQLiteOpenHelper(context, "ai-usage.db", null, 1) {
+    SQLiteOpenHelper(context, FILE_NAME, null, 1) {
     companion object {
+        const val FILE_NAME = "ai-usage.db"
+        private val columns = mapOf(
+            "daily" to "day provider model task calls missing total input output reasoning cached pricedIn pricedOut pricedCache",
+            "prices" to "provider model currency input output cached"
+        )
+
+        private fun createSchema(db: SQLiteDatabase) {
+            db.execSQL("""CREATE TABLE daily(day TEXT, provider INTEGER, model TEXT, task TEXT,
+                calls INTEGER, missing INTEGER, total INTEGER, input INTEGER, output INTEGER, reasoning INTEGER,
+                cached INTEGER, pricedIn INTEGER, pricedOut INTEGER, pricedCache INTEGER,
+                PRIMARY KEY(day,provider,model,task))""")
+            db.execSQL("""CREATE TABLE prices(provider INTEGER, model TEXT, currency TEXT, input TEXT,
+                output TEXT, cached TEXT, PRIMARY KEY(provider,model))""")
+        }
+
+        // Copy values through fixed columns into our own schema. Never install an archive's SQL,
+        // triggers, auxiliary files, or opaque tables into the live usage database.
+        private fun snapshot(source: SQLiteDatabase, target: File, detached: Map<Long, Long> = emptyMap()) {
+            require(!target.exists() || target.length() == 0L)
+            SQLiteDatabase.openOrCreateDatabase(target, null).use { dest ->
+                dest.beginTransaction()
+                try {
+                    createSchema(dest)
+                    for ((table, names) in columns) {
+                        source.query(table, names.split(' ').toTypedArray(), null,null,null,null,null).use { rows ->
+                            val values = ContentValues()
+                            while (rows.moveToNext()) {
+                                values.clear()
+                                DatabaseUtils.cursorRowToContentValues(rows, values)
+                                detached[values.getAsLong("provider")]?.let { values.put("provider", it) }
+                                if (table == "prices") ModelPrice(values.getAsString("currency"),
+                                    values.getAsString("input").toBigDecimal(), values.getAsString("output").toBigDecimal(),
+                                    values.getAsString("cached")?.toBigDecimal())
+                                dest.insertOrThrow(table, null, values)
+                            }
+                        }
+                    }
+                    dest.version = 1
+                    dest.setTransactionSuccessful()
+                } finally { dest.endTransaction() }
+            }
+        }
+
+        /** A lite/old archive has no ledger. Preserve local totals, but don't bill a different
+         * restored provider just because Room assigned it the same integer ID. Negative IDs are
+         * historical-only and already appear under Other in the usage screen. */
+        fun preserveLocalUsage(ledger: File, oldLibrary: File, newLibrary: File, destination: File) {
+            if (!ledger.isFile) return
+            fun catalog(file: File): Map<Long, Pair<String, Long>> {
+                if (!file.isFile) return emptyMap()
+                return SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                    val fields = db.rawQuery("PRAGMA table_info(ai_providers)", null).use { c ->
+                        buildSet { while (c.moveToNext()) add(c.getString(1)) }
+                    }
+                    if (!fields.containsAll(listOf("id","baseUrl","createdAt"))) return@use emptyMap()
+                    db.rawQuery("SELECT id,baseUrl,createdAt FROM ai_providers", null).use { c ->
+                        buildMap { while (c.moveToNext()) put(c.getLong(0), c.getString(1) to c.getLong(2)) }
+                    }
+                }
+            }
+            SQLiteDatabase.openDatabase(ledger.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                val ids = db.rawQuery("SELECT provider FROM daily UNION SELECT provider FROM prices", null).use { c ->
+                    buildList { while (c.moveToNext()) add(c.getLong(0)) }
+                }
+                if (ids.none { it > 0 }) return
+                val old = catalog(oldLibrary)
+                val restored = catalog(newLibrary)
+                var next = minOf(0L, ids.minOrNull() ?: 0L)
+                val changed = ids.filter { it > 0 && (old[it] == null || old[it] != restored[it]) }
+                if (changed.isNotEmpty()) snapshot(db, destination, changed.associateWith { --next })
+            }
+        }
+
+        fun prepareBackup(source: File, target: File) {
+            SQLiteDatabase.openDatabase(source.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                require(db.version == 1) { "不支持的用量库版本" }
+                snapshot(db, target)
+            }
+        }
+
+        /** Restoration replaces the backing inode. Drop even an unopened/cached helper first. */
+        fun closeForRestore() = synchronized(this) {
+            instance?.close()
+            instance = null
+        }
+
         @Volatile private var instance: UsageLedger? = null
         fun get(context: Context): UsageLedger = instance ?: synchronized(this) {
             instance ?: UsageLedger(context.applicationContext).also { instance = it }
         }
     }
     private val changes = MutableStateFlow(0L)
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("""CREATE TABLE daily(day TEXT, provider INTEGER, model TEXT, task TEXT,
-            calls INTEGER, missing INTEGER, total INTEGER, input INTEGER, output INTEGER, reasoning INTEGER,
-            cached INTEGER, pricedIn INTEGER, pricedOut INTEGER, pricedCache INTEGER,
-            PRIMARY KEY(day,provider,model,task))""")
-        db.execSQL("""CREATE TABLE prices(provider INTEGER, model TEXT, currency TEXT, input TEXT,
-            output TEXT, cached TEXT, PRIMARY KEY(provider,model))""")
+    override fun onCreate(db: SQLiteDatabase) = createSchema(db)
+    fun writeBackup(target: File) {
+        val source = readableDatabase
+        source.beginTransactionNonExclusive()
+        try { snapshot(source, target); source.setTransactionSuccessful() }
+        finally { source.endTransaction() }
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = error("Unknown usage schema")
 

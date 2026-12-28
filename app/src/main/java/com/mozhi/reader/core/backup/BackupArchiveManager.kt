@@ -2,6 +2,10 @@ package com.mozhi.reader.core.backup
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import com.mozhi.reader.ai.client.AiTask
+import com.mozhi.reader.ai.client.UsageLedger
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import com.mozhi.reader.BuildConfig
 import com.mozhi.reader.core.database.MoReadDatabase
 import com.mozhi.reader.core.datastore.ReaderImageImporter
@@ -98,6 +102,14 @@ class BackupArchiveManager @Inject constructor(
                         )
                     )
                 )
+                zip.writeText(TASK_ENTRY, AiTask.backupSettings(context).toString())
+                if (mode == BackupMode.FULL) {
+                    val snapshot = File.createTempFile("usage-", ".db", context.cacheDir)
+                    try {
+                        UsageLedger.get(context).writeBackup(snapshot)
+                        zip.addFile(snapshot, USAGE_ENTRY) { }
+                    } finally { snapshot.delete() }
+                }
                 database.runInTransaction {
                     zip.addFile(databaseFile, DATABASE_ENTRY, ::report)
                 }
@@ -131,6 +143,11 @@ class BackupArchiveManager @Inject constructor(
             preparing.mkdirs()
             extractArchive(archive, preparing)
             verifyStagedDatabase(File(preparing, DATABASE_ENTRY), manifest.databaseVersion)
+            readTaskSettings(preparing) // Reject malformed metadata before replacing a prepared restore.
+            File(preparing, USAGE_ENTRY).takeIf(File::isFile)?.let {
+                UsageLedger.prepareBackup(it, File(preparing, CLEAN_USAGE))
+                it.delete()
+            }
             val prepared = preparedRestoreDirectory(context)
             prepared.deleteRecursively()
             check(preparing.renameTo(prepared) || preparing.copyRecursively(prepared, overwrite = true)) {
@@ -235,6 +252,15 @@ class BackupArchiveManager @Inject constructor(
     }
 
     companion object {
+        internal const val TASK_ENTRY = "files/.companion-backup/tasks.json"
+        internal const val USAGE_ENTRY = "files/.companion-backup/usage.db"
+        internal const val CLEAN_USAGE = "usage-restored.db"
+        internal fun readTaskSettings(stage: File): JsonObject? {
+            val file = File(stage, TASK_ENTRY)
+            if (!file.exists()) return null
+            require(file.isFile && file.length() <= 65_536) { "任务配置过大" }
+            return Json.parseToJsonElement(file.readText()).jsonObject
+        }
         const val DATABASE_NAME = "moread.db"
         const val DATABASE_ENTRY = "database/moread.db"
         const val DATASTORE_ENTRY = "datastore/reader_settings.preferences_pb"
@@ -347,6 +373,16 @@ object BackupRestoreBootstrap {
         add(Swap("db-wal", null, File("${db.path}-wal")))
         add(Swap("db-shm", null, File("${db.path}-shm")))
         add(Swap("db", File(stage, BackupArchiveManager.DATABASE_ENTRY), db))
+        val usage = context.getDatabasePath(UsageLedger.FILE_NAME)
+        val incomingUsage = File(stage, BackupArchiveManager.CLEAN_USAGE)
+        // Keep local accounting for a lightweight/legacy backup without a ledger.
+        if (incomingUsage.exists() || File(stage, ".previous/usage").exists() ||
+            File(stage, ".previous/usage.absent").exists()) {
+            add(Swap("usage-wal", null, File("${usage.path}-wal")))
+            add(Swap("usage-shm", null, File("${usage.path}-shm")))
+            add(Swap("usage-journal", null, File("${usage.path}-journal")))
+            add(Swap("usage", incomingUsage, usage))
+        }
         BackupArchiveManager.MANAGED_FILE_DIRECTORIES.forEach { name ->
             add(Swap("dir-$name", File(stage, "files/$name"), File(context.filesDir, name)))
         }
@@ -357,7 +393,12 @@ object BackupRestoreBootstrap {
     // Each receipt is recorded before its incoming item is installed. Rolling back twice is safe,
     // including a process death between either rename. Absent entries in an old/light backup do
     // not clear local book directories.
-    private fun rollback(slots: List<Swap>, journal: File) {
+    private fun rollback(context: Context, slots: List<Swap>, journal: File) {
+        val oldSettings = File(journal, "task-settings.json")
+        if (oldSettings.isFile) {
+            AiTask.restoreSettings(context, Json.parseToJsonElement(oldSettings.readText()).jsonObject)
+            check(oldSettings.delete())
+        }
         for ((name, source, target) in slots.asReversed()) {
             val old = File(journal, name)
             val absent = File(journal, "$name.absent")
@@ -392,14 +433,24 @@ object BackupRestoreBootstrap {
             }
         }
         if (!prepared.isDirectory) return
+        UsageLedger.closeForRestore()
         val journal = File(prepared, ".previous")
-        val slots = swaps(context, prepared)
         // A prior process may have stopped after installing the DB, so recover the staged
         // originals *before* checking for that file. Continuing with a mixed library is unsafe.
-        if (journal.exists()) rollback(slots, journal)
+        if (journal.exists()) rollback(context, swaps(context, prepared), journal)
         if (!File(prepared, BackupArchiveManager.DATABASE_ENTRY).isFile) return
 
+        var slots = swaps(context, prepared)
         try {
+            val cleaned = File(prepared, BackupArchiveManager.CLEAN_USAGE)
+            if (!cleaned.exists()) {
+                val temp = File(prepared, "usage-local.part")
+                if (temp.exists()) check(temp.delete())
+                UsageLedger.preserveLocalUsage(context.getDatabasePath(UsageLedger.FILE_NAME),
+                    context.getDatabasePath(BackupArchiveManager.DATABASE_NAME),
+                    File(prepared, BackupArchiveManager.DATABASE_ENTRY), temp)
+                if (temp.exists()) { move(temp, cleaned); slots = swaps(context, prepared) }
+            }
             check(journal.isDirectory || journal.mkdir()) { "无法创建恢复记录" }
             for ((name, source, target) in slots) {
                 if (source != null && !source.exists()) continue
@@ -408,9 +459,14 @@ object BackupRestoreBootstrap {
                 else check(File(journal, "$name.absent").createNewFile())
                 if (source != null) move(source, target)
             }
+            val rollbackSettings = File(journal, "task-settings.json")
+            val temp = File(journal, "snapshot.part")
+            temp.writeText(AiTask.backupSettings(context).toString())
+            move(temp, rollbackSettings)
+            AiTask.restoreSettings(context, BackupArchiveManager.readTaskSettings(prepared))
             move(prepared, applied)
         } catch (error: Exception) {
-            rollback(slots, journal)
+            rollback(context, slots, journal)
             File(root, "restore-error.txt").writeText(error.stackTraceToString())
             return
         }
