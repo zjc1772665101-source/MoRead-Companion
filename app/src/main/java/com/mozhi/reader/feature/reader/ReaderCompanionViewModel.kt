@@ -11,6 +11,11 @@ import com.mozhi.reader.ai.chat.CompanionGenerationTracker
 import com.mozhi.reader.ai.chat.ReplySuggestionService
 import com.mozhi.reader.ai.client.AiClientException
 import com.mozhi.reader.ai.agent.MemoryScope
+import com.mozhi.reader.ai.agent.ReadingPositionChangedException
+import com.mozhi.reader.ai.agent.ReadingTurnGuard
+import com.mozhi.reader.ai.agent.ReadingTurnHistory
+import com.mozhi.reader.core.retrieval.LiveReadingCursor
+import com.mozhi.reader.core.retrieval.ReadingScope
 import com.mozhi.reader.ai.memory.MemoryConsolidationScheduler
 import com.mozhi.reader.ai.embedding.BookEmbeddingProgress
 import com.mozhi.reader.ai.embedding.EmbeddingIndexStage
@@ -191,9 +196,9 @@ class ReaderCompanionViewModel @Inject constructor(
     }
 
     /** 最近几条带互动的回复里用户改过的状态（发消息时附给模型，不显示）。 */
-    private fun genUiContextJson(): String? {
+    private fun genUiContextJson(scope: ReadingScope): String? {
         if (!genUiSettings.value.enabled) return null
-        val keys = session.value.messages
+        val keys = ReadingTurnHistory.filter(session.value.messages, scope)
             .filter { it.role == "assistant" && com.mozhi.reader.ai.genui.GenUiDocument.mightContainDil(it.content) }
             .map { it.clientRoundId ?: it.id.toString() }
         return genUi.digest(keys)?.let(com.mozhi.reader.ai.genui.GenUiStateDigest::encodeContext)
@@ -731,7 +736,7 @@ class ReaderCompanionViewModel @Inject constructor(
                     sourceScopeChapterIndex = readingScope.maxChapterIndex,
                     sourceScopeCharOffset = readingScope.maxCharOffset,
                     // 用户在上一条回复的互动界面里改过什么：随本轮交给模型，不显示
-                    uiContextJson = genUiContextJson()
+                    uiContextJson = genUiContextJson(readingScope)
                 )
                 stream(
                     book = book,
@@ -739,7 +744,8 @@ class ReaderCompanionViewModel @Inject constructor(
                     conversationId = conversationId,
                     sceneQuote = sceneQuote,
                     memoryQuery = trimmed,
-                    requiredTools = requiredTools
+                    requiredTools = requiredTools,
+                    sentScope = readingScope
                 )
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
@@ -830,7 +836,7 @@ class ReaderCompanionViewModel @Inject constructor(
      * AI 回合收尾后为用户拟建议回复。独立 job：不阻塞流式收尾，切会话/新发送
      * 时取消；生成失败静默丢弃（建议属于锦上添花，不值得打扰）。
      */
-    private fun refreshSuggestions(persona: PersonaEntity, conversationId: Long) {
+    private fun refreshSuggestions(persona: PersonaEntity, conversationId: Long, guard: ReadingTurnGuard) {
         suggestionJob?.cancel()
         suggestionJob = viewModelScope.launch {
             if (!settingsRepository.suggestionRepliesEnabled.first()) return@launch
@@ -838,14 +844,15 @@ class ReaderCompanionViewModel @Inject constructor(
                 suggestionService.suggest(
                     personaName = persona.name,
                     bookTitle = chatContext.value.bookTitle,
-                    history = chatRepository.getMessages(conversationId)
+                    history = chatRepository.getMessages(conversationId),
+                    readingGuard = guard
                 )
             }.getOrDefault(emptyList())
             if (suggestions.isNotEmpty() &&
                 session.value.conversationId == conversationId &&
                 !session.value.isStreaming
             ) {
-                session.value = session.value.copy(suggestions = suggestions)
+                if (runCatching { guard.validate() }.isSuccess) session.value = session.value.copy(suggestions = suggestions)
             }
         }
     }
@@ -1027,7 +1034,8 @@ class ReaderCompanionViewModel @Inject constructor(
         conversationId: Long,
         sceneQuote: String,
         memoryQuery: String?,
-        requiredTools: Set<String> = emptySet()
+        requiredTools: Set<String> = emptySet(),
+        sentScope: ReadingScope? = null
     ) {
         streamJob?.cancel()
         suggestionJob?.cancel()
@@ -1051,14 +1059,26 @@ class ReaderCompanionViewModel @Inject constructor(
             streaming.clear()
             val ticker = viewModelScope.launchStreamingTicker(::publishStreamingSnapshot)
             try {
-                val (tools, systemPrompt) = prepareCompanionContext {
+                val (tools, systemPrompt, guard) = prepareCompanionContext {
                     val webSearchEnabled = webSearchSettingsStore.current().enabled
-                    val readingScope = libraryRepository.getBook(book)?.let { entity ->
-                        ReadingScopeResolver.forLiveReader(
-                            settingsRepository.companionSpoilerProtectionEnabled.first(),
-                            entity
-                        )
-                    } ?: error("未找到当前书籍")
+                    suspend fun currentScope(): ReadingScope {
+                        val entity = libraryRepository.getBook(book) ?: error("未找到当前书籍")
+                        return ReadingScopeResolver.forLiveReader(
+                            settingsRepository.companionSpoilerProtectionEnabled.first(), entity)
+                    }
+                    val live = currentScope()
+                    val latestUser = chatRepository.getMessages(conversationId).lastOrNull { it.role == "user" }
+                    val original = sentScope ?: latestUser?.takeIf {
+                        it.sourceScopeChapterIndex >= 0 && it.sourceScopeCharOffset >= 0
+                    }?.let { ReadingScope.upto(it.sourceScopeChapterIndex, it.sourceScopeCharOffset) }
+                    // A retry/edit cannot silently switch the original turn to a later reading scope.
+                    val readingScope = original?.intersect(live) ?: live
+                    if (latestUser == null || !ReadingTurnHistory.allows(latestUser, readingScope))
+                        throw ReadingPositionChangedException()
+                    val guard = ReadingTurnGuard(readingScope, ::currentScope) {
+                        if (readingScope.isWholeBook) null else LiveReadingCursor.snapshot(book)
+                    }
+                    guard.validate()
                     val memorySettings = settingsRepository.companionMemorySettings.first()
                     val autonomy = settingsRepository.companionAutonomySettings.first()
                     val multiBubble = settingsRepository.companionMultiBubbleEnabled.first()
@@ -1086,6 +1106,7 @@ class ReaderCompanionViewModel @Inject constructor(
                         conversationId = conversationId,
                         enabledTools = enabledTools,
                         readingScope = readingScope,
+                        readingGuard = guard,
                         memoryScope = MemoryScope(
                             longTermEnabled = memorySettings.longTermEnabled && persona.memoryEnabled,
                             crossBookChatSearch = memorySettings.crossBookChatSearchEnabled,
@@ -1097,7 +1118,9 @@ class ReaderCompanionViewModel @Inject constructor(
                     val systemPrompt = contextBuilder.build(
                         persona = persona,
                         bookId = book,
-                        scene = sceneQuote.takeIf(String::isNotBlank),
+                        // The UI title flow can lag after a chapter change. Use the frozen source, not a stale UI string.
+                        scene = if (readingScope.isWholeBook) sceneQuote.takeIf(String::isNotBlank)
+                            else libraryRepository.getChapterTitle(book, readingScope.maxChapterIndex),
                         memoryQuery = memoryQuery,
                         readingScope = readingScope,
                         conversationShape = ConversationShape(
@@ -1113,14 +1136,17 @@ class ReaderCompanionViewModel @Inject constructor(
                             )
                         )
                     )
-                    tools to systemPrompt
+                    guard.validate()
+                    Triple(tools, systemPrompt, guard)
                 }
                 if (session.value.conversationId != conversationId) return@launch
-                agentLoop.run(conversationId, tools, systemPrompt)
+                agentLoop.run(conversationId, tools, systemPrompt, readingGuard = guard,
+                    allowVerifiedSummary = true) // AgentLoop only admits a summary with in-scope provenance
                     .buffer(Channel.BUFFERED)
                     .flowOn(Dispatchers.Default)
                     .collect { event ->
                     if (session.value.conversationId != conversationId) return@collect
+                    guard.validateStream()
                     if (event is AgentEvent.RoundCommitted && !messageReconciler.committed(event.message)) return@collect
                     streaming.reduce(event)
                     when (event) {
@@ -1199,10 +1225,13 @@ class ReaderCompanionViewModel @Inject constructor(
                     streamingReasoning = null,
                     toolStatus = null
                 )
-                refreshSuggestions(persona, conversationId)
+                refreshSuggestions(persona, conversationId, guard)
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 if (session.value.conversationId != conversationId) return@launch
+                // A narrower reading boundary invalidates the old partial reply. Keep ordinary
+                // network-error drafts, but never display or save one from the abandoned scope.
+                if (error is ReadingPositionChangedException) streaming.clear()
                 // 已到达的残段完整亮出来，和错误行一起停留在气泡里等重试。
                 session.value = session.value.copy(
                     isStreaming = false,

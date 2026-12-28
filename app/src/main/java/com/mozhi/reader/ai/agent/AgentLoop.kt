@@ -98,8 +98,10 @@ class AgentLoop @Inject constructor(
         systemPrompt: String? = null,
         modelRole: ModelRole = ModelRole.CHAT,
         maxRounds: Int = MAX_ROUNDS,
-        validateContext: suspend () -> Unit = {}
-    ): Flow<AgentEvent> = runWith(conversationId, tools, systemPrompt, maxRounds, validateContext) {
+        validateContext: suspend () -> Unit = {},
+        readingGuard: ReadingTurnGuard? = null,
+        allowVerifiedSummary: Boolean = false
+    ): Flow<AgentEvent> = runWith(conversationId, tools, systemPrompt, maxRounds, validateContext, readingGuard, allowVerifiedSummary) {
         val resolved = clientFactory.get().forRole(modelRole)
         Streamer { messages, specs ->
             resolved.client.chatStream(messages, specs, resolved.options)
@@ -120,8 +122,9 @@ class AgentLoop @Inject constructor(
         history: List<ChatMessage>,
         tools: List<AgentTool>,
         maxRounds: Int = DETACHED_MAX_ROUNDS,
-        modelRole: ModelRole = ModelRole.CHAT
-    ): Flow<AgentEvent> = runDetachedWith(history, tools, maxRounds) {
+        modelRole: ModelRole = ModelRole.CHAT,
+        readingGuard: ReadingTurnGuard? = null
+    ): Flow<AgentEvent> = runDetachedWith(history, tools, maxRounds, readingGuard) {
         val resolved = clientFactory.get().forRole(modelRole)
         Streamer { messages, specs ->
             resolved.client.chatStream(messages, specs, resolved.options)
@@ -132,6 +135,7 @@ class AgentLoop @Inject constructor(
         history: List<ChatMessage>,
         tools: List<AgentTool>,
         maxRounds: Int,
+        readingGuard: ReadingTurnGuard? = null,
         resolve: suspend () -> Streamer
     ): Flow<AgentEvent> = flow {
         if (history.none { it.role == ChatRole.USER }) throw AiClientException.Empty()
@@ -142,9 +146,11 @@ class AgentLoop @Inject constructor(
         var producedText = false
 
         repeat(maxRounds.coerceAtLeast(1)) { round ->
+            readingGuard?.validate()
             val text = StringBuilder()
             var requested: List<ToolCall> = emptyList()
             streamer.stream(working, specs).collect { delta ->
+                readingGuard?.validateStream()
                 when (delta) {
                     is ChatDelta.Text -> {
                         text.append(delta.text)
@@ -156,6 +162,7 @@ class AgentLoop @Inject constructor(
                 }
             }
 
+            readingGuard?.validate()
             if (requested.isEmpty()) {
                 if (text.isBlank() && !producedText) throw AiClientException.Empty()
                 return@flow
@@ -163,7 +170,7 @@ class AgentLoop @Inject constructor(
 
             if (text.isNotBlank()) producedText = true
             working.add(ChatMessage(ChatRole.ASSISTANT, text.toString(), toolCalls = requested))
-            executeTools(requested, byName).forEachIndexed { index, result ->
+            executeTools(requested, byName, readingGuard).forEachIndexed { index, result ->
                 working.add(ChatMessage(ChatRole.TOOL, result.content, toolCallId = requested[index].id))
             }
 
@@ -180,9 +187,18 @@ class AgentLoop @Inject constructor(
         systemPrompt: String? = null,
         maxRounds: Int = MAX_ROUNDS,
         validateContext: suspend () -> Unit = {},
+        readingGuard: ReadingTurnGuard? = null,
+        allowVerifiedSummary: Boolean = false,
         resolve: suspend () -> Streamer
     ): Flow<AgentEvent> = flow {
-        val entities = chatDao.getMessages(conversationId)
+        val allEntities = chatDao.getMessages(conversationId)
+        val entities = readingGuard?.let { guard ->
+            val latest = allEntities.lastOrNull { it.role == ChatRole.USER.wire }
+            if (latest == null || !ReadingTurnHistory.allows(latest, guard.frozen)) {
+                throw ReadingPositionChangedException()
+            }
+            ReadingTurnHistory.filter(allEntities, guard.frozen)
+        } ?: allEntities
         val conversation = chatDao.getConversation(conversationId)
         val consolidatedThrough = conversation?.memoryConsolidatedThroughMessageId ?: 0L
         val persistedSystem = entities
@@ -209,8 +225,11 @@ class AgentLoop @Inject constructor(
             ?: persistedSystem
         // 前情提要补的是「已滑出 20 条窗口、又没攒够 30 条去固化」那段的裂缝。
         // 与 systemPrompt 覆写同一纪律：只在组装请求时注入，永不作为消息落库。
+        val summaryAllowed = readingGuard == null || readingGuard.frozen.isWholeBook ||
+            (allowVerifiedSummary && ReadingTurnHistory.canIncludeSummary(
+                allEntities, readingGuard.frozen, conversation?.summarizedThroughMessageId ?: 0L))
         val summary = rollingSummarizer.get()
-            .block(conversation?.rollingSummary.orEmpty())
+            .block(conversation?.rollingSummary.orEmpty().takeIf { summaryAllowed }.orEmpty())
             ?.let { listOf(ChatMessage(ChatRole.SYSTEM, it)) }
             .orEmpty()
         val rest = pairToolResults(persisted)
@@ -225,6 +244,7 @@ class AgentLoop @Inject constructor(
         repeat(roundLimit) { round ->
             // Multi-book conversations must recheck frozen consent before sending ANY history.
             validateContext()
+            readingGuard?.validate()
             val roundId = UUID.randomUUID().toString()
             emit(AgentEvent.RoundStarted(roundId))
             val text = StringBuilder()
@@ -233,6 +253,7 @@ class AgentLoop @Inject constructor(
             val usage = ChatUsageAccumulator()
             var requested: List<ToolCall> = emptyList()
             streamer.stream(history, specs).collect { delta ->
+                readingGuard?.validateStream()
                 when (delta) {
                     is ChatDelta.Text -> {
                         text.append(delta.text)
@@ -248,6 +269,7 @@ class AgentLoop @Inject constructor(
             }
 
             validateContext()
+            readingGuard?.validate()
 
             if (requested.isEmpty()) {
                 val reply = text.toString()
@@ -282,7 +304,8 @@ class AgentLoop @Inject constructor(
             history.add(ChatMessage(ChatRole.ASSISTANT, text.toString(), toolCalls = requested))
 
             // 互不依赖的只读调用并发执行；落库与写回历史仍按模型给出的调用顺序。
-            val results = executeTools(requested, byName)
+            val results = executeTools(requested, byName, readingGuard)
+            readingGuard?.validate()
             requested.forEachIndexed { index, call ->
                 val result = results[index]
                 val toolCompletedAt = System.currentTimeMillis()
@@ -313,12 +336,19 @@ class AgentLoop @Inject constructor(
 
     private suspend fun FlowCollector<AgentEvent>.executeTools(
         calls: List<ToolCall>,
-        byName: Map<String, AgentTool>
+        byName: Map<String, AgentTool>,
+        readingGuard: ReadingTurnGuard? = null
     ): List<ToolResult> = toolRunner.run(
         calls = calls,
         concurrencySafe = { call -> byName[call.name]?.concurrencySafe == true },
-        execute = { call -> toolExecutor.execute(call, byName[call.name]) }
+        execute = { call ->
+            readingGuard?.validate()
+            val result = toolExecutor.execute(call, byName[call.name])
+            readingGuard?.validate()
+            result
+        }
     ) { progress ->
+        readingGuard?.validateStream()
         val call = calls[progress.index]
         val displayName = byName[call.name]?.displayName ?: "调用 ${call.name}"
         when (progress) {

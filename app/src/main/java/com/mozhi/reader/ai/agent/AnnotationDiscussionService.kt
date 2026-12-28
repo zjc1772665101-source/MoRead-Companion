@@ -8,6 +8,9 @@ import com.mozhi.reader.core.database.entity.AnnotationReplyEntity
 import com.mozhi.reader.core.database.entity.BookEntity
 import com.mozhi.reader.core.database.entity.PersonaEntity
 import com.mozhi.reader.core.library.AnnotationRepository
+import com.mozhi.reader.core.library.AnnotationMedia
+import com.mozhi.reader.core.retrieval.LiveReadingCursor
+import com.mozhi.reader.core.retrieval.ReadingScopeResolver
 import com.mozhi.reader.core.library.LibraryRepository
 import com.mozhi.reader.core.retrieval.ReadingScope
 import javax.inject.Inject
@@ -41,6 +44,18 @@ class AnnotationDiscussionService @Inject constructor(
         data class Failed(val message: String) : Event
     }
 
+    private suspend fun liveScope(bookId: Long): ReadingScope {
+        val book = libraryRepository.getBook(bookId) ?: error("书籍不存在")
+        return ReadingScopeResolver.forLiveReader(
+            settingsRepository.companionSpoilerProtectionEnabled.first(), book)
+    }
+
+    suspend fun addUserReply(bookId: Long, annotationId: Long, content: String): Long {
+        val scope = liveScope(bookId)
+        return annotationRepository.addReply(annotationId, personaId = null, contentMarkdown = content,
+            mediaJson = discussionReplyProvenance(scope))
+    }
+
     /**
      * 让 [personaId] 回复 [annotationId] 的讨论串（最新一条用户发言视为被回复对象）。
      * 完成时把全文写入 annotation_replies 并发出 [Event.Done]。
@@ -56,12 +71,18 @@ class AnnotationDiscussionService @Inject constructor(
                 ?: run { emit(Event.Failed("这条批注已被删除")); return@flow }
             val book = libraryRepository.getBook(bookId)
                 ?: run { emit(Event.Failed("书籍不存在")); return@flow }
-            val scope = com.mozhi.reader.core.retrieval.ReadingScopeResolver.resolve(
-                settingsRepository.companionSpoilerProtectionEnabled.first(), book)
+            val scope = liveScope(bookId)
+            val guard = ReadingTurnGuard(scope, { liveScope(bookId) }) {
+                if (scope.isWholeBook) null else LiveReadingCursor.snapshot(bookId)
+            }
             if (annotation.bookId != bookId) {
                 emit(Event.Failed("这条批注不属于当前书籍")); return@flow
             }
-            val replies = annotationRepository.getReplies(annotationId)
+            if (!discussionAnchorAllowed(annotation, scope)) {
+                emit(Event.Failed("批注超出眼前可读范围。请读到原句及批注来源后再继续聊。")); return@flow
+            }
+            guard.validate()
+            val replies = discussionRepliesInScope(annotationRepository.getReplies(annotationId), scope)
             val personaNames = personaRepository.getPersonas().associate { it.id to it.name }
             val neighborhood = loadAnchorNeighborhood(book, annotation, scope)
             val transcript = buildDiscussionTranscript(annotation, replies, personaNames)
@@ -86,6 +107,7 @@ class AnnotationDiscussionService @Inject constructor(
                 personaId = personaId,
                 enabledTools = enabledTools,
                 readingScope = scope,
+                readingGuard = guard,
                 memoryScope = MemoryScope(
                     longTermEnabled = memoryEnabled,
                     crossBookChatSearch = memorySettings.crossBookChatSearchEnabled,
@@ -102,7 +124,9 @@ class AnnotationDiscussionService @Inject constructor(
                 )
             )
             val text = StringBuilder()
-            agentLoop.runDetached(history, tools, maxRounds = 5).collect { event ->
+            guard.validate()
+            agentLoop.runDetached(history, tools, maxRounds = 5, readingGuard = guard).collect { event ->
+                guard.validateStream()
                 when (event) {
                     is AgentEvent.Text -> {
                         text.append(event.text)
@@ -124,10 +148,12 @@ class AnnotationDiscussionService @Inject constructor(
             libraryRepository.getBook(bookId) ?: return@flow
             val currentAnnotation = annotationRepository.getAnnotation(annotationId) ?: return@flow
             if (currentAnnotation.bookId != bookId) return@flow
+            guard.validate()
             val replyId = annotationRepository.addReply(
                 annotationId = annotationId,
                 personaId = personaId,
-                contentMarkdown = content.take(MAX_REPLY_CHARS)
+                contentMarkdown = content.take(MAX_REPLY_CHARS),
+                mediaJson = discussionReplyProvenance(scope)
             )
             emit(Event.Done(replyId))
         } catch (cancelled: CancellationException) {
@@ -145,7 +171,7 @@ class AnnotationDiscussionService @Inject constructor(
     ): String {
         val chapter = libraryRepository.getChapters(book.id)
             .firstOrNull { it.chapterIndex == annotation.chapterIndex }
-            ?: return annotation.selectedText
+            ?: error("原文章节已不存在")
         val body = libraryRepository.readChapterText(book.id, chapter)
         val readLimit = scope.readableEnd(annotation.chapterIndex, body)
         return extractAnchorNeighborhood(
@@ -232,7 +258,7 @@ internal fun buildDiscussionSystemPrompt(
     }
     append("\n\n你正在和用户共读《").append(book.title).append("》")
     if (readingScope.isWholeBook) append("，用户已关闭防剧透限制。")
-    else append("，用户最远读到第 ").append(readingScope.maxChapterIndex + 1).append(" 章内，工具只提供已读部分。")
+    else append("，当前可阅读范围截至第 ").append(readingScope.maxChapterIndex + 1).append(" 章内，工具只提供已读部分。")
     append("你们在第 ").append(chapterNumber).append(" 章")
     chapterTitle?.takeIf(String::isNotBlank)?.let { append("「").append(it).append("」") }
     append("的一段原文旁展开段落讨论。")
@@ -256,5 +282,32 @@ internal fun buildDiscussionSystemPrompt(
     append("\n- 涉及前文人物、承诺、伏笔或因果而当前材料不足时，先用 search_book / grep_book 查找，再用 read_book_section 核对。检索范围覆盖所有允许读取的章节，不限最近几章；不能把少量命中当作完整结论")
     if (!persona.isRoleplay) {
         append("\n- 你是阅读助手：观点务实、聚焦文本本身")
+    }
+}
+
+
+/** An annotation's anchor and the source scope used to create its commentary are distinct. */
+internal fun discussionAnchorAllowed(annotation: AnnotationEntity, scope: ReadingScope): Boolean {
+    if (scope.isWholeBook) return true
+    if (annotation.chapterIndex < 0 || annotation.startCharOffset < 0 ||
+        annotation.endCharOffset <= annotation.startCharOffset ||
+        !scope.allowsPosition(annotation.chapterIndex, annotation.endCharOffset)) return false
+    val source = annotation.sourceScopeChapterIndex
+    val offset = annotation.sourceScopeCharOffset
+    return annotation.personaId == null || (source != null && offset != null &&
+        source >= 0 && offset >= 0 && scope.allowsPosition(source, offset))
+}
+
+internal fun discussionReplyProvenance(scope: ReadingScope): String =
+    AnnotationMedia(replyScopeChapter = scope.maxChapterIndex, replyScopeOffset = scope.maxCharOffset).encode()
+
+internal fun discussionRepliesInScope(replies: List<AnnotationReplyEntity>, scope: ReadingScope): List<AnnotationReplyEntity> {
+    if (scope.isWholeBook) return replies
+    return replies.filter { reply ->
+        val provenance = AnnotationMedia.decode(reply.mediaJson)
+        val chapter = provenance.replyScopeChapter
+        val offset = provenance.replyScopeOffset
+        chapter != null && offset != null && chapter >= 0 && offset >= 0 &&
+            scope.allowsPosition(chapter, offset)
     }
 }

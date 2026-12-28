@@ -11,6 +11,12 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.mozhi.reader.ai.client.AiClientException
+import com.mozhi.reader.core.retrieval.ReadingScope
+import com.mozhi.reader.core.retrieval.ReadingScopeResolver
+import com.mozhi.reader.core.library.LibraryRepository
+import com.mozhi.reader.core.database.dao.ChatDao
+import com.mozhi.reader.core.datastore.ReaderSettingsRepository
+import kotlinx.coroutines.flow.first
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -25,6 +31,9 @@ import javax.inject.Singleton
 interface MemoryConsolidationEntryPoint {
     fun memoryConsolidator(): MemoryConsolidator
     fun rollingSummarizer(): RollingSummarizer
+    fun chatDao(): ChatDao
+    fun libraryRepository(): LibraryRepository
+    fun readerSettingsRepository(): ReaderSettingsRepository
 }
 
 class MemoryConsolidationWorker(
@@ -41,6 +50,20 @@ class MemoryConsolidationWorker(
     override suspend fun doWork(): Result {
         val conversationId = inputData.getLong(KEY_CONVERSATION_ID, 0)
         if (conversationId == 0L) return Result.failure()
+        // A background summary is not a fresh user authorization to resend later chapters
+        // during a reread. Defer to a later turn/close at the original reading frontier.
+        val conversation = entryPoint.chatDao().getConversation(conversationId) ?: return Result.success()
+        val book = conversation.bookId?.let { entryPoint.libraryRepository().getBook(it) }
+        if (book != null && entryPoint.readerSettingsRepository().companionSpoilerProtectionEnabled.first()) {
+            val scope = ReadingScopeResolver.forLiveReader(true, book)
+            val users = entryPoint.chatDao().getMessages(conversationId).filter { it.role == "user" }
+            val outside = users.any { user ->
+                if (user.sourceScopeChapterIndex >= 0 && user.sourceScopeCharOffset >= 0)
+                    !scope.allowsPosition(user.sourceScopeChapterIndex, user.sourceScopeCharOffset)
+                else !scope.contains(ReadingScope.uptoProgress(book))
+            }
+            if (outside) return Result.success()
+        }
         // 固化在前、提要在后：固化推进的水位会让提要把已成为长期记忆的那段丢掉，
         // 否则同一段内容会既在记忆里又在提要里重复占用上下文。
         val outcome = entryPoint.memoryConsolidator().consolidateAvailable(

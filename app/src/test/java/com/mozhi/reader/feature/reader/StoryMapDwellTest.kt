@@ -16,4 +16,13 @@ class StoryMapDwellTest {
         assertNull(StoryDwellGate.choose(listOf(row.copy(sourceScopeChapterIndex=3)),setOf(3L),2,0,150))
         assertEquals(row, StoryDwellGate.choose(listOf(row),setOf(3L),2,4,27))
     }
+    @Test fun capsuleProseRequiresAnchorToRemainEntirelyOnScreen() {
+        assertTrue(StoryDwellGate.noticeAnchorVisible(row,2,4,27))
+        assertFalse(StoryDwellGate.noticeAnchorVisible(row,2,0,20))
+        assertFalse(StoryDwellGate.noticeAnchorVisible(row,2,23,100))
+        assertFalse(StoryDwellGate.noticeAnchorVisible(row,2,0,25))
+        assertFalse(StoryDwellGate.noticeAnchorVisible(row,1,0,100))
+        assertFalse(StoryDwellGate.noticeAnchorVisible(null,2,0,100))
+    }
+
 }

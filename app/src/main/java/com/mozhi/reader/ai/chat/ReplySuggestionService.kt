@@ -1,6 +1,8 @@
 package com.mozhi.reader.ai.chat
 
 import com.mozhi.reader.ai.client.AiClientException
+import com.mozhi.reader.ai.agent.ReadingTurnGuard
+import com.mozhi.reader.ai.agent.ReadingTurnHistory
 import com.mozhi.reader.ai.client.AiClientFactory
 import com.mozhi.reader.ai.client.AiJson
 import com.mozhi.reader.ai.client.ChatMessage
@@ -58,9 +60,11 @@ class ReplySuggestionService @Inject constructor(
     suspend fun suggest(
         personaName: String,
         bookTitle: String,
-        history: List<MessageEntity>
+        history: List<MessageEntity>,
+        readingGuard: ReadingTurnGuard? = null
     ): List<String> {
-        val recent = history
+        readingGuard?.validate()
+        val recent = (readingGuard?.let { ReadingTurnHistory.filter(history, it.frozen) } ?: history)
             .filter { it.role == ChatRole.USER.wire || it.role == ChatRole.ASSISTANT.wire }
             .filter { it.content.isNotBlank() }
             .takeLast(HISTORY_WINDOW)
@@ -75,6 +79,7 @@ class ReplySuggestionService @Inject constructor(
                 append('\n')
             }
         }
+        readingGuard?.validate()
         val response = resolved.client.chat(
             messages = listOf(
                 ChatMessage(
@@ -98,6 +103,7 @@ class ReplySuggestionService @Inject constructor(
             ),
             options = resolved.options
         )
+        readingGuard?.validate()
         return ReplySuggestionParser.parse(response)
     }
 

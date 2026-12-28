@@ -1062,6 +1062,10 @@ fun ReaderScreen(
                 message = notice.message,
                 annotations = visibleAnnotations,
                 readingScope = annotationScope.intersect(readFrontier),
+                anchoredAnnotationId = notice.anchoredAnnotationId,
+                visibleChapter = if (state.visibleSourceChapter == state.currentChapterIndex) state.visibleSourceChapter else -1,
+                visibleStart = state.visibleSourceStart,
+                visibleEnd = state.visibleSourceEnd,
                 palette = palette,
                 onView = { annotation ->
                     // The target is already source-scope eligible; never navigate to an unread note.

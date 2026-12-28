@@ -31,13 +31,17 @@ data class UpdateRelease(
     val assetUrl: String,
     val assetName: String,
     val assetBytes: Long,
-    val publishedAt: String
+    val publishedAt: String,
+    val isPrerelease: Boolean = false,
+    val versionCode: Long = 0L
 )
 
 data class AppUpdateState(
     val checking: Boolean = false,
     val available: UpdateRelease? = null,
     val upToDate: Boolean = false,
+    val latestRelease: UpdateRelease? = null,
+    val noReleases: Boolean = false,
     val downloading: Boolean = false,
     val downloadProgress: Float? = null,
     val downloadedApk: File? = null,
@@ -55,39 +59,49 @@ class AppUpdateRepository @Inject constructor(
     val state = mutableState.asStateFlow()
 
     suspend fun check(force: Boolean = false) = mutex.withLock {
-        // This locally signed companion has its own package; an upstream APK can never update it.
-        if (BuildConfig.APPLICATION_ID == "com.mozhi.reader.companion") {
-            mutableState.value = AppUpdateState(error = if (force) "共读版通过本地安装包更新；原版墨汁的安装包不适用于共读版。" else null)
-            return@withLock
-        }
         if (!force && !preferences.shouldCheck()) return@withLock
-        mutableState.value = mutableState.value.copy(checking = true, error = null, upToDate = false)
+        mutableState.value = mutableState.value.copy(checking = true, error = null, upToDate = false, noReleases = false)
         try {
             val releases = withContext(Dispatchers.IO) { fetchReleases() }
-            val latest = releases
-                .filterNot { it.draft }
-                .mapNotNull { it.toUpdateRelease() }
-                .maxWithOrNull { a, b -> compareVersionNames(a.tag, b.tag) }
-            val available = latest?.takeIf { compareVersionNames(it.tag, BuildConfig.VERSION_NAME) > 0 }
+            val latest = selectCompanionRelease(releases)
+            val available = latest?.takeIf {
+                compareVersionNames(it.tag, BuildConfig.VERSION_NAME) > 0 &&
+                    it.versionCode > BuildConfig.VERSION_CODE.toLong()
+            }
             mutableState.value = mutableState.value.copy(
                 checking = false,
                 available = available,
-                upToDate = available == null,
+                upToDate = latest != null && available == null,
+                latestRelease = latest,
+                noReleases = latest == null,
+                downloadedApk = mutableState.value.downloadedApk.takeIf {
+                    available != null && mutableState.value.available == available
+                },
                 error = null
             )
             preferences.markChecked()
         } catch (error: Throwable) {
             mutableState.value = mutableState.value.copy(
                 checking = false,
+                available = null,
+                latestRelease = null,
+                noReleases = false,
+                downloadedApk = null,
                 error = error.message ?: "检查更新失败"
             )
         }
     }
 
     suspend fun download(release: UpdateRelease): File = mutex.withLock {
+        require(isCompanionAsset(release.tag, release.assetName, release.assetUrl) == release.versionCode) {
+            "仅允许此共读仓库的正式签名更新包"
+        }
         val existing = mutableState.value.downloadedApk
             ?.takeIf { it.isFile && mutableState.value.available?.tag == release.tag }
-        if (existing != null) return@withLock existing
+        if (existing != null) {
+            withContext(Dispatchers.IO) { verifyDownloadedApk(existing, release) }
+            return@withLock existing
+        }
         mutableState.value = mutableState.value.copy(
             downloading = true,
             downloadProgress = 0f,
@@ -162,13 +176,13 @@ class AppUpdateRepository @Inject constructor(
                 }
             }
         }
-        verifyDownloadedApk(partial)
+        verifyDownloadedApk(partial, release)
         if (output.exists()) output.delete()
         check(partial.renameTo(output)) { "无法保存更新文件" }
         return output
     }
 
-    private fun verifyDownloadedApk(file: File) {
+    private fun verifyDownloadedApk(file: File, release: UpdateRelease) {
         val flags = if (Build.VERSION.SDK_INT >= 28) {
             PackageManager.GET_SIGNING_CERTIFICATES
         } else {
@@ -177,11 +191,18 @@ class AppUpdateRepository @Inject constructor(
         val archive = context.packageManager.getPackageArchiveInfo(file.absolutePath, flags)
             ?: error("下载的文件不是有效 APK")
         check(archive.packageName == context.packageName) { "更新包的应用标识不匹配" }
+        check(PackageInfoCompat.getLongVersionCode(archive) == release.versionCode) {
+            "更新包与发布记录的版本号不匹配"
+        }
+        check(archive.applicationInfo?.flags?.and(android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
+            "更新包不是正式构建"
+        }
         check(PackageInfoCompat.getLongVersionCode(archive) > BuildConfig.VERSION_CODE.toLong()) {
             "更新包版本号不高于当前版本"
         }
         val installed = context.packageManager.getPackageInfo(context.packageName, flags)
-        check(archive.signerDigests() == installed.signerDigests()) {
+        val archiveCerts = archive.signerDigests()
+        check(archiveCerts.isNotEmpty() && archiveCerts == installed.signerDigests()) {
             "更新包签名与当前应用不一致，已阻止安装"
         }
     }
@@ -201,45 +222,65 @@ class AppUpdateRepository @Inject constructor(
         }
     }
 
-    @Serializable
-    private data class GitHubRelease(
-        @SerialName("tag_name") val tagName: String = "",
-        val name: String? = null,
-        val body: String? = null,
-        val draft: Boolean = false,
-        @SerialName("published_at") val publishedAt: String? = null,
-        val assets: List<GitHubAsset> = emptyList()
-    ) {
-        fun toUpdateRelease(): UpdateRelease? {
-            val asset = assets.firstOrNull {
-                it.name.endsWith(".apk", ignoreCase = true) &&
-                    it.name.contains("mozhi", ignoreCase = true)
-            } ?: assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) } ?: return null
-            if (tagName.isBlank() || asset.url.isBlank()) return null
-            return UpdateRelease(
-                tag = tagName,
-                title = name?.takeIf(String::isNotBlank) ?: tagName,
-                notes = body.orEmpty(),
-                assetUrl = asset.url,
-                assetName = asset.name,
-                assetBytes = asset.size,
-                publishedAt = publishedAt.orEmpty()
-            )
-        }
-    }
-
-    @Serializable
-    private data class GitHubAsset(
-        val name: String = "",
-        @SerialName("browser_download_url") val url: String = "",
-        val size: Long = 0
-    )
-
     private companion object {
-        const val RELEASES_API = "https://api.github.com/repos/ovo066/MoRead/releases?per_page=10"
+        const val RELEASES_API = "https://api.github.com/repos/zjc1772665101-source/MoRead-Companion/releases?per_page=10"
         val JSON = Json { ignoreUnknownKeys = true }
     }
 }
+
+@Serializable
+internal data class GitHubRelease(
+    @SerialName("tag_name") val tagName: String = "",
+    val name: String? = null,
+    val body: String? = null,
+    val draft: Boolean = false,
+    val prerelease: Boolean = false,
+    @SerialName("published_at") val publishedAt: String? = null,
+    val assets: List<GitHubAsset> = emptyList()
+) {
+    fun toUpdateRelease(): UpdateRelease? {
+        if (draft) return null
+        val candidate = assets.mapNotNull { asset ->
+            isCompanionAsset(tagName, asset.name, asset.url)?.let { versionCode -> asset to versionCode }
+        }.maxByOrNull { it.second } ?: return null
+        val (asset, versionCode) = candidate
+        return UpdateRelease(
+            tag = tagName,
+            title = name?.takeIf(String::isNotBlank) ?: tagName,
+            notes = body.orEmpty(),
+            assetUrl = asset.url,
+            assetName = asset.name,
+            assetBytes = asset.size,
+            publishedAt = publishedAt.orEmpty(),
+            isPrerelease = prerelease,
+            versionCode = versionCode
+        )
+    }
+}
+
+@Serializable
+internal data class GitHubAsset(
+    val name: String = "",
+    @SerialName("browser_download_url") val url: String = "",
+    val size: Long = 0
+)
+
+/** A published update must name this fork's asset, not an arbitrary .apk attachment.
+ * Android package/version/signature verification is still required after downloading. */
+internal fun isCompanionAsset(tag: String, name: String, url: String): Long? {
+    if (!Regex("""v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?""").matches(tag)) return null
+    val prefix = "MoRead-Companion-" + tag.removePrefix("v") + "-vc"
+    if (!name.startsWith(prefix) || !name.endsWith(".apk")) return null
+    val code = name.removePrefix(prefix).removeSuffix(".apk").toLongOrNull()?.takeIf { it > 0 } ?: return null
+    val expected = "https://github.com/zjc1772665101-source/MoRead-Companion/releases/download/$tag/$name"
+    return code.takeIf { url == expected }
+}
+
+internal fun selectCompanionRelease(releases: List<GitHubRelease>): UpdateRelease? =
+    releases.mapNotNull { it.toUpdateRelease() }.maxWithOrNull { a, b ->
+        val version = compareVersionNames(a.tag, b.tag)
+        if (version == 0) a.versionCode.compareTo(b.versionCode) else version
+    }
 
 /** 足够覆盖项目版本号（v0.10.0-beta4 / 1.2.0-rc.1）的 SemVer 比较。 */
 internal fun compareVersionNames(left: String, right: String): Int {

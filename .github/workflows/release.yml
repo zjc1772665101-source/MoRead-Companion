@@ -24,6 +24,8 @@ concurrency:
 
 jobs:
   release:
+    # Upstream-only signing and publishing. Fork releases use their own independently verified APK.
+    if: github.repository == 'ovo066/MoRead'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:

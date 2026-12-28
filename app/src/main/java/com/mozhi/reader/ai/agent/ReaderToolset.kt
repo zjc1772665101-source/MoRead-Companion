@@ -66,7 +66,8 @@ class ReaderToolset @Inject constructor(
         enabledTools: Collection<String>? = null,
         readingScope: ReadingScope,
         memoryScope: MemoryScope = MemoryScope(),
-        buildMissingIndex: Boolean = true
+        buildMissingIndex: Boolean = true,
+        readingGuard: ReadingTurnGuard? = null
     ): List<AgentTool> {
         val embedQuery: suspend (String) -> FloatArray = { query ->
             val resolved = clientFactory.get().forRole(ModelRole.EMBEDDING)
@@ -74,9 +75,11 @@ class ReaderToolset @Inject constructor(
         }
         val currentScope: suspend () -> ReadingScope = {
             val book = libraryRepository.getBook(bookId) ?: error("书籍已不存在")
-            readingScope.intersect(ReadingScopeResolver.resolve(
-                settingsRepository.companionSpoilerProtectionEnabled.first(), book
-            ))
+            val enabled = settingsRepository.companionSpoilerProtectionEnabled.first()
+            readingGuard?.validate()
+            readingScope.intersect(if (readingGuard != null)
+                ReadingScopeResolver.forLiveReader(enabled, book)
+            else ReadingScopeResolver.resolve(enabled, book))
         }
         val loadChapter: suspend (Int) -> ChapterDocument? = { index ->
             libraryRepository.getChapter(bookId, index)?.let { chapter ->
@@ -102,10 +105,12 @@ class ReaderToolset @Inject constructor(
                     annotations = annotationRepository,
                     bookId = bookId,
                     currentPersonaId = personaId,
-                    readingScope = readingScope
+                    readingScope = readingScope,
+                    strictSourceScope = readingGuard != null && !readingScope.isWholeBook
                 )
             )
-            add(ListNotesTool(noteRepository, bookId, personaId, readingScope))
+            add(ListNotesTool(noteRepository, bookId, personaId, readingScope,
+                strictSourceScope = readingGuard != null && !readingScope.isWholeBook))
             add(
                 SearchBookTool(
                     bookId = bookId,
@@ -232,12 +237,17 @@ private class GetReadingProgressTool(
 
     override suspend fun execute(arguments: JsonObject): ToolResult {
         val book = libraryRepository.getBook(bookId) ?: return ToolResult.Failure("SOURCE_MISSING", "未找到当前书籍")
-        val currentIndex = book.lastReadChapterIndex.coerceAtLeast(0)
-        val notes = noteRepository.getForBook(bookId)
+        val currentIndex = if (readingScope.isWholeBook) book.lastReadChapterIndex.coerceAtLeast(0)
+            else minOf(book.lastReadChapterIndex.coerceAtLeast(0), readingScope.maxChapterIndex)
+        val boundedBook = if (readingScope.isWholeBook) book else book.copy(
+            lastReadChapterIndex = currentIndex,
+            lastReadCharOffset = if (currentIndex == readingScope.maxChapterIndex)
+                minOf(book.lastReadCharOffset, readingScope.maxCharOffset) else book.lastReadCharOffset)
+        val notes = noteRepository.getForBook(bookId).filter { readingScope.isWholeBook || it.withinLibraryScope(readingScope) }
         val visibleAnnotations = annotationRepository.getVisibleCounts(bookId, currentIndex, readingScope)
         return ToolResult.Success(formatProgressOverview(
             overview = ProgressOverview(
-                book = book,
+                book = boundedBook,
                 currentChapter = libraryRepository.getChapter(bookId, currentIndex),
                 previousChapter = currentIndex.takeIf { it > 0 }
                     ?.let { libraryRepository.getChapter(bookId, it - 1) },

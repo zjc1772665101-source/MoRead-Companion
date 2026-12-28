@@ -28,7 +28,7 @@ class AnnotationDiscussionServiceTest {
     private val memory = slot<MemoryScope>()
     private val book = BookEntity(id = 1, title = "测试书", author = "", coverPath = null,
         epubPath = "", sourceType = BookSourceType.TXT, importedAt = 0, totalChapters = 100,
-        lastReadChapterIndex = 2, maxReachedChapterIndex = 98, maxReachedCharOffset = 350)
+        lastReadChapterIndex = 2, lastReadCharOffset = 8, maxReachedChapterIndex = 98, maxReachedCharOffset = 350)
 
     private fun prepare(globalMemory: Boolean = true, personaMemory: Boolean = true, protect: Boolean = true): AnnotationDiscussionService {
         val persona = PersonaEntity(id = 7, name = "伴读", personality = "细读文本", isRoleplay = true, memoryEnabled = personaMemory, createdAt = 0)
@@ -37,7 +37,9 @@ class AnnotationDiscussionServiceTest {
         coEvery { personas.getPersona(7) } returns persona
         coEvery { personas.getPersonas() } returns listOf(persona)
         coEvery { library.getBook(1) } returns book
-        coEvery { library.getChapters(1) } returns emptyList()
+        val chapter = ChapterEntity(bookId=1, chapterIndex=2, title="旧事", href="", charCount=30)
+        coEvery { library.getChapters(1) } returns listOf(chapter)
+        coEvery { library.readChapterText(1, chapter) } returns "承诺旧事归来啊啊NEXT_SCREEN_MARKER"
         coEvery { library.getChapterTitle(1, 2) } returns "旧事"
         coEvery { annotations.getAnnotation(3) } returns annotation
         coEvery { annotations.getReplies(3) } returns emptyList()
@@ -47,8 +49,8 @@ class AnnotationDiscussionServiceTest {
             longTermEnabled = globalMemory, crossBookChatSearchEnabled = false))
         coEvery { masks.activeMask() } returns UserMask(id = 42, name = "读者")
         every { toolset.forBook(bookId = 1, personaId = 7, enabledTools = capture(names),
-            readingScope = capture(scope), memoryScope = capture(memory)) } returns emptyList()
-        every { loop.runDetached(capture(history), any(), maxRounds = 5) } returns flowOf(AgentEvent.Text("他还记得那份承诺。"))
+            readingScope = capture(scope), memoryScope = capture(memory), readingGuard = any()) } returns emptyList()
+        every { loop.runDetached(capture(history), any(), maxRounds = 5, readingGuard = any()) } returns flowOf(AgentEvent.Text("他还记得那份承诺。"))
         return AnnotationDiscussionService(loop, toolset, library, annotations, personas, settings, masks)
     }
 
@@ -57,10 +59,11 @@ class AnnotationDiscussionServiceTest {
         assertTrue(events.last() is AnnotationDiscussionService.Event.Done)
         assertTrue(names.captured.containsAll(setOf("search_book", "grep_book", "read_book_section", "list_chapters", "recall_memory")))
         assertFalse(names.captured.contains("add_annotation"))
-        assertEquals(ReadingScope.upto(98, 350), scope.captured)
+        assertEquals(ReadingScope.upto(2, 8), scope.captured)
         assertEquals(MemoryScope(true, false, 42), memory.captured)
-        assertTrue(history.captured.first().content.orEmpty().contains("最远读到第 99 章"))
+        assertTrue(history.captured.first().content.orEmpty().contains("当前可阅读范围截至第 3 章"))
         assertTrue(history.captured.first().content.orEmpty().contains("章未读部分及之后"))
+        assertFalse(history.captured.toString().contains("NEXT_SCREEN_MARKER"))
         coVerify(exactly = 1) { annotations.addReply(3, 7, "他还记得那份承诺。", any(), any()) }
     }
 
@@ -84,16 +87,31 @@ class AnnotationDiscussionServiceTest {
         assertFalse(history.captured.first().content.orEmpty().contains("绝不涉及第"))
     }
 
-    @Test fun readerCanDiscussAnAlreadyGeneratedAnnotationBeforeItsSourceIsRead() = runTest {
+    @Test fun cannotSendAlreadyGeneratedAnnotationFromUnreadSource() = runTest {
         val service = prepare()
         coEvery { annotations.getAnnotation(3) } returns AnnotationEntity(id = 3, bookId = 1, personaId = 7,
-            chapterIndex = 99, startCharOffset = 0, endCharOffset = 2, selectedText = "承诺", note = "这句话呼应了前文。",
-            sourceScopeChapterIndex = 99, sourceScopeCharOffset = 80, createdAt = 0)
-        coEvery { library.getChapterTitle(1, 99) } returns "重逢"
+            chapterIndex = 2, startCharOffset = 0, endCharOffset = 2, selectedText = "承诺", note = "EIGHT_MARKER",
+            sourceScopeChapterIndex = 7, sourceScopeCharOffset = 80, createdAt = 0)
         val events = service.respond(1, 3, 7).toList()
-        assertTrue(events.last() is AnnotationDiscussionService.Event.Done)
-        assertTrue(history.captured.first().content.orEmpty().contains("这句话呼应了前文。"))
-        assertEquals(ReadingScope.upto(98, 350), scope.captured)
-        coVerify(exactly = 1) { annotations.addReply(3, 7, any(), any(), any()) }
+        assertTrue(events.last() is AnnotationDiscussionService.Event.Failed)
+        verify(exactly = 0) { loop.runDetached(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { annotations.addReply(any(), any(), any(), any(), any()) }
+    }
+
+    @Test fun rewindDoesNotSendLaterDiscussionOrNextScreenAndKeepsEarlierReply() = runTest {
+        val service = prepare()
+        coEvery { annotations.getReplies(3) } returns listOf(
+            AnnotationReplyEntity(id=1,annotationId=3,personaId=7,contentMarkdown="SAFE_DISCUSSION",
+                createdAt=0,mediaJson=discussionReplyProvenance(ReadingScope.upto(2,8))),
+            AnnotationReplyEntity(id=2,annotationId=3,personaId=7,contentMarkdown="EIGHT_MARKER",
+                createdAt=0,mediaJson=discussionReplyProvenance(ReadingScope.upto(7,100))),
+            AnnotationReplyEntity(id=3,annotationId=3,personaId=7,contentMarkdown="LEGACY_MARKER",createdAt=0)
+        )
+        assertTrue(service.respond(1,3,7).toList().last() is AnnotationDiscussionService.Event.Done)
+        val prompt=history.captured.toString()
+        assertTrue(prompt.contains("SAFE_DISCUSSION"))
+        assertFalse(prompt.contains("EIGHT_MARKER"))
+        assertFalse(prompt.contains("LEGACY_MARKER"))
+        assertFalse(prompt.contains("NEXT_SCREEN_MARKER"))
     }
 }

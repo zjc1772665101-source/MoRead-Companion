@@ -37,13 +37,24 @@ fun ReaderAnnotationNoticeCapsule(
     palette: ReaderPalette,
     onView: (AnnotationEntity) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    anchoredAnnotationId: Long? = null,
+    visibleChapter: Int = -1,
+    visibleStart: Int = 0,
+    visibleEnd: Int = 0
 ) {
     val dismiss = rememberUpdatedState(onDismiss)
     val view = rememberUpdatedState(onView)
     val target = rememberUpdatedState(AnnotationVisibility.firstVisible(annotations, result.annotationIds, readingScope,
         spoilerProtection = true))
-    LaunchedEffect(result) { delay(5_000); dismiss.value() }
+    val anchorVisible = anchoredAnnotationId == null || (target.value?.id == anchoredAnnotationId && StoryDwellGate.noticeAnchorVisible(
+        annotations.firstOrNull { it.id == anchoredAnnotationId }, visibleChapter, visibleStart, visibleEnd
+    ))
+    LaunchedEffect(result, anchorVisible) {
+        if (anchorVisible) delay(5_000)
+        dismiss.value()
+    }
+    if (!anchorVisible) return
     Surface(
         shape = RoundedCornerShape(50),
         color = palette.glassStrong,

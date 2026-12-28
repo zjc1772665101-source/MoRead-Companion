@@ -10,6 +10,8 @@ import com.mozhi.reader.ai.client.ToolSpec
 import com.mozhi.reader.core.database.dao.ChatDao
 import com.mozhi.reader.core.database.entity.ConversationEntity
 import com.mozhi.reader.core.database.entity.MessageEntity
+import com.mozhi.reader.core.retrieval.ReadingScope
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -45,6 +47,7 @@ class AgentLoopTest {
         val messages = seed.toMutableList()
         private var nextId = seed.size + 1L
         var onInsert: (MessageEntity) -> Unit = {}
+        var conversation: ConversationEntity? = null
         override suspend fun getStorageOwners(): List<com.mozhi.reader.core.database.dao.ConversationStorageOwner> = emptyList()
         override suspend fun getConversationIdsForBook(bookId: Long): List<Long> = emptyList()
         override suspend fun getAllConversationIds(): List<Long> = messages.map { it.conversationId }.distinct()
@@ -58,7 +61,7 @@ class AgentLoopTest {
         override suspend fun updateUserRoundId(messageId: Long, roundId: String) = Unit
 
         override suspend fun insertConversation(conversation: ConversationEntity): Long = 1
-        override suspend fun getConversation(conversationId: Long): ConversationEntity? = null
+        override suspend fun getConversation(conversationId: Long): ConversationEntity? = conversation
         override suspend fun getLatestConversation(
             bookId: Long,
             personaId: Long,
@@ -657,4 +660,111 @@ class AgentLoopTest {
         assertEquals(listOf("a", "b"), repaired.filter { it.role == ChatRole.TOOL }.map { it.toolCallId })
         assertEquals("结果a", repaired[2].content)
     }
+
+    @Test fun rewindFiltersWholeTurnsAndRollingSummaryWithoutDeletingHistory() = runTest {
+        val safe = ReadingScope.upto(3, 200)
+        val later = ReadingScope.upto(7, 900)
+        val rows = seed(
+            ChatRole.SYSTEM to "OLD_SYSTEM",
+            ChatRole.USER to "前文问题",
+            ChatRole.ASSISTANT to "SAFE_EARLY",
+            ChatRole.USER to "FUTURE_EIGHT",
+            ChatRole.ASSISTANT to "FUTURE_EIGHT assistant",
+            ChatRole.TOOL to "FUTURE_EIGHT tool",
+            ChatRole.ASSISTANT to "FUTURE_EIGHT result",
+            ChatRole.USER to "退回第四章"
+        ).mapIndexed { i, row -> when(i) {
+            1, 7 -> row.copy(sourceScopeChapterIndex = safe.maxChapterIndex, sourceScopeCharOffset = safe.maxCharOffset)
+            3 -> row.copy(sourceScopeChapterIndex = later.maxChapterIndex, sourceScopeCharOffset = later.maxCharOffset)
+            4 -> row.copy(toolCallsJson = """[{"id":"future","name":"echo_tool","arguments":"{}"}]""")
+            5 -> row.copy(toolCallId = "future")
+            else -> row
+        } }
+        val dao = FakeChatDao(rows)
+        dao.conversation = ConversationEntity(id=1, bookId=1, title="回读", type="COMPANION",
+            rollingSummary="FUTURE_EIGHT summary", summarizedThroughMessageId=7, createdAt=0)
+        val guard = ReadingTurnGuard(safe, { safe })
+        val requests = mutableListOf<List<ChatMessage>>()
+        loop(dao).runWith(1, emptyList(), systemPrompt = "safe current prompt",
+            readingGuard=guard, allowVerifiedSummary=false) {
+            AgentLoop.Streamer { messages, _ ->
+                requests += messages.toList()
+                flowOf(ChatDelta.Text("好"))
+            }
+        }.toList()
+        assertEquals(1, requests.size)
+        val captured = requests.single().toString()
+        assertTrue(captured.contains("SAFE_EARLY"))
+        assertTrue(captured.contains("退回第四章"))
+        assertTrue(!captured.contains("FUTURE_EIGHT") && !captured.contains("future"))
+        assertTrue(!captured.contains("OLD_SYSTEM"))
+        assertEquals(rows, dao.messages.take(rows.size))
+        // Forward again: scoped earlier turns, tool pairs and summary can be used.
+        val forward = mutableListOf<ChatMessage>()
+        loop(dao).runWith(1, emptyList(), systemPrompt = "forward",
+            readingGuard=ReadingTurnGuard(later, { later }), allowVerifiedSummary=true) {
+            AgentLoop.Streamer { messages, _ -> forward.addAll(messages); flowOf(ChatDelta.Text("ok")) }
+        }.toList()
+        assertTrue(forward.toString().contains("FUTURE_EIGHT"))
+        assertTrue(forward.any { it.role == ChatRole.TOOL && it.toolCallId == "future" })
+    }
+
+    @Test fun rewindWhileStreamingRejectsOldResultAndNeverSendsAnotherRequest() = runTest {
+        val start = ReadingScope.upto(7, 900)
+        var live = start
+        val dao = FakeChatDao(seed(ChatRole.USER to "test").map {
+            it.copy(sourceScopeChapterIndex=7, sourceScopeCharOffset=900)
+        })
+        var requests = 0
+        val tool = EchoTool("FUTURE_EIGHT")
+        val result = runCatching {
+            loop(dao).runWith(1, listOf(tool), readingGuard=ReadingTurnGuard(start,{ live }, { live })) {
+                AgentLoop.Streamer { _, _ -> requests++; flow {
+                    live = ReadingScope.upto(3, 40)
+                    emit(ChatDelta.Text("FUTURE_EIGHT"))
+                    emit(ChatDelta.ToolCalls(listOf(ToolCall("t","echo_tool","{}"))))
+                } }
+            }.toList()
+        }
+        assertTrue(result.exceptionOrNull() is ReadingPositionChangedException)
+        assertEquals(1, requests)
+        assertEquals(0, tool.invocations)
+        assertEquals(1, dao.messages.size)
+    }
+
+    @Test fun rewindDuringToolDiscardsToolOutputIncludingDetachedDiscussion() = runTest {
+        for (detached in listOf(false, true)) {
+            val start = ReadingScope.upto(7, 100)
+            var live = start
+            val dao = FakeChatDao(seed(ChatRole.USER to "test").map {
+                it.copy(sourceScopeChapterIndex=7, sourceScopeCharOffset=100)
+            })
+            val tool = object : AgentTool {
+                override val spec = ToolSpec("echo_tool","test",buildJsonObject { put("type","object") })
+                override val displayName = "read"
+                override suspend fun execute(arguments: JsonObject): ToolResult {
+                    live = ReadingScope.upto(3, 5)
+                    return ToolResult.Success("FUTURE_EIGHT result")
+                }
+            }
+            val guard = ReadingTurnGuard(start, { live }, { live })
+            var calls = 0
+            val resolve = { AgentLoop.Streamer { _, _ ->
+                calls++
+                flowOf(ChatDelta.ToolCalls(listOf(ToolCall("t","echo_tool","{}"))))
+            } }
+            val seen = mutableListOf<AgentEvent>()
+            val result = runCatching {
+                val events = if (detached) loop(dao).runDetachedWith(listOf(ChatMessage(ChatRole.USER,"test")),
+                    listOf(tool), 3, readingGuard=guard, resolve=resolve)
+                else loop(dao).runWith(1, listOf(tool), readingGuard=guard, resolve=resolve)
+                events.toList(seen)
+            }
+            assertTrue(result.exceptionOrNull() is ReadingPositionChangedException)
+            assertEquals(1, calls)
+            assertTrue(seen.none { it is AgentEvent.ToolFinished && it.resultPreview.contains("FUTURE_EIGHT") })
+            assertTrue(dao.messages.none { it.role == "tool" })
+        }
+    }
+
 }

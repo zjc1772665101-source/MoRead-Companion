@@ -106,7 +106,7 @@ class AnnotationDiscussionViewModel @Inject constructor(
             if (target.personaId == null && target.note.isBlank()) {
                 annotationRepository.updateNote(target.id, content)
             } else {
-                annotationRepository.addReply(target.id, personaId = null, contentMarkdown = content)
+                discussionService.addUserReply(bookId, target.id, content)
             }
             if (respondPersonaId != null) {
                 respond(bookId, target.id, respondPersonaId)

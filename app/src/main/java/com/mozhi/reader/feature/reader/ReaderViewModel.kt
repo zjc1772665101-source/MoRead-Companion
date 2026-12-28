@@ -837,6 +837,11 @@ class ReaderViewModel @Inject constructor(
         val mode = conversionMode
         visibleReadJob?.cancel()
         annotationScheduler.noteViewport(bookId,-1,0,0)
+        // The old sentence is no longer trustworthy while the new viewport is being resolved.
+        // Count/budget notices do not contain a particular sentence and remain unaffected.
+        mutableState.update { state -> state.copy(annotationNotice = state.annotationNotice?.takeIf {
+            it.anchoredAnnotationId == null
+        }) }
         com.mozhi.reader.core.retrieval.LiveReadingCursor.at(bookId,chapterIndex,0)
         visibleReadJob = viewModelScope.launch {
             val point = snapshot.displayEnd.coerceIn(0, body.length)
@@ -856,6 +861,7 @@ class ReaderViewModel @Inject constructor(
                     ?.coerceIn(0, point) ?: return@launch
                 val firstAnchor = ReaderTextAnchors.create(body, displayStart, displayStart, mode)
                 val sourceStart = sourceOffsetForCapturedPresentation(displayStart, firstAnchor, source) ?: return@launch
+                mutableState.update { it.copy(visibleSourceStart = sourceStart) }
                 annotationScheduler.noteViewport(bookId,chapterIndex,sourceStart,sourceEnd)
                 delay(4_500)
                 fun stillHere() = readerVisible && readerVisibilityEpoch == epoch && mode == conversionMode && isCurrent()
@@ -878,7 +884,7 @@ class ReaderViewModel @Inject constructor(
                 val event = com.mozhi.reader.ai.companion.ProactiveAnnotationBatchResult(bookId, chapterIndex,
                     persona.name, persona.avatarPath, 1, listOf(note.id), persona.id)
                 mutableState.update { it.copy(annotationNotice = ReaderAnnotationNotice(event,
-                    com.mozhi.reader.ai.knowledge.StoryMap.clip(note.note.trim(), 78))) }
+                    com.mozhi.reader.ai.knowledge.StoryMap.clip(note.note.trim(), 78), anchoredAnnotationId = note.id)) }
             }
         }
     }

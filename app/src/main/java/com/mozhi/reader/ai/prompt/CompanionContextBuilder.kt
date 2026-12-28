@@ -83,18 +83,24 @@ class CompanionContextBuilder @Inject constructor(
     ): String {
         val progress = bookId?.let { id ->
             libraryRepository.getBook(id)?.let { book ->
-                val current = libraryRepository.getChapter(id, book.lastReadChapterIndex)
+                val index = if (readingScope.isWholeBook) book.lastReadChapterIndex
+                    else minOf(book.lastReadChapterIndex, readingScope.maxChapterIndex)
+                val current = libraryRepository.getChapter(id, index)
                 BookProgress(
                     title = book.title,
                     author = book.author,
                     totalChapters = book.totalChapters,
-                    currentChapterIndex = book.lastReadChapterIndex,
+                    currentChapterIndex = index,
                     currentChapterTitle = current?.title,
-                    previousChapterTitle = book.lastReadChapterIndex.takeIf { it > 0 }
+                    previousChapterTitle = index.takeIf { it > 0 }
                         ?.let { libraryRepository.getChapterTitle(id, it - 1) },
                     currentChapterProgressPercent = current?.charCount
                         ?.takeIf { it > 0 }
-                        ?.let { total -> (book.lastReadCharOffset.coerceIn(0, total) * 100 / total) }
+                        ?.let { total ->
+                            val offset = if (index == readingScope.maxChapterIndex)
+                                minOf(book.lastReadCharOffset, readingScope.maxCharOffset) else book.lastReadCharOffset
+                            (offset.coerceIn(0, total) * 100 / total)
+                        }
                 )
             }
         }
@@ -103,7 +109,11 @@ class CompanionContextBuilder @Inject constructor(
             val safe = currentBook?.let { com.mozhi.reader.core.retrieval.ReadingScopeResolver.forLiveReader(true, it) }
                 ?: ReadingScope.upto(0, 0)
             formatPromptAnnotations(annotationRepository.getForChapter(bookId, progress.currentChapterIndex)
-                .filter { com.mozhi.reader.core.retrieval.AnnotationVisibility.isVisible(it, if (it.proactiveJobId != null) readingScope.intersect(safe) else readingScope) })
+                .filter {
+                    val scope = if (it.proactiveJobId != null) readingScope.intersect(safe) else readingScope
+                    scope.allowsChunk(it.chapterIndex, it.startCharOffset, it.endCharOffset) &&
+                        com.mozhi.reader.core.retrieval.AnnotationVisibility.isVisible(it, scope)
+                })
         } else {
             emptyList()
         }
@@ -144,7 +154,7 @@ class CompanionContextBuilder @Inject constructor(
             userProfile = persona
                 ?.takeIf {
                     it.memoryEnabled && memorySettings.longTermEnabled &&
-                        (bookId == null || memorySettings.crossBookEnabled)
+                        (bookId == null || (memorySettings.crossBookEnabled && readingScope.isWholeBook))
                 }
                 ?.userProfile
                 .orEmpty(),

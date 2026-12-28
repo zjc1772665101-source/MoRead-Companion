@@ -90,6 +90,7 @@ class ReadingScope private constructor(
 internal object LiveReadingCursor {
     @Volatile private var active: Pair<Long,ReadingScope>? = null
     fun at(bookId:Long,chapter:Int,end:Int) { if(chapter>=0) active=bookId to ReadingScope.upto(chapter,end.coerceAtLeast(0)) }
+    fun snapshot(bookId: Long): ReadingScope? = active?.takeIf { it.first == bookId }?.second
     fun leave(bookId:Long) { if(active?.first==bookId) active=null }
     fun scope(book:BookEntity) = (active?.takeIf { it.first==book.id }?.second ?:
         ReadingScope.upto(book.lastReadChapterIndex,book.lastReadCharOffset)).intersect(ReadingScope.uptoProgress(book))

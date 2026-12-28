@@ -27,6 +27,7 @@ data class ReaderUiState(
     /** End of the actually visible source text, not the furthest ever read or a prefetched page. */
     val visibleSourceChapter: Int = -1,
     val visibleSourceEnd: Int = 0,
+    val visibleSourceStart: Int = 0,
     val annotationNotice: ReaderAnnotationNotice? = null,
     /** 即划即改：上次使用的划线样式与颜色。 */
     val lastAnnotationStyle: AnnotationStyle = AnnotationStyle.HIGHLIGHT,
@@ -52,7 +53,12 @@ data class ReaderUiState(
 
 data class ReaderTranslationState(val busy: Boolean = false, val done: Int = 0, val total: Int = 0, val message: String? = null)
 
-data class ReaderAnnotationNotice(val result: ProactiveAnnotationBatchResult, val message: String)
+data class ReaderAnnotationNotice(
+    val result: ProactiveAnnotationBatchResult,
+    val message: String,
+    /** Only these notices contain actual annotation prose rather than a generic new-comment/count message. */
+    val anchoredAnnotationId: Long? = null
+)
 
 data class ReadingDayStat(
     val epochDay: Long,
