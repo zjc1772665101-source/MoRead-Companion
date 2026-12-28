@@ -83,6 +83,7 @@ fun ProactiveAnnotationSettingsScreen(
         viewModel::setAnnotationNotice, viewModel::setAnnotationPersonas, onOpenPrompts, viewModel::toggleAnnotationPersona,
         usedToday, mediaToday, viewModel::setAnnotationInterplay, viewModel::setAnnotationDwell, viewModel::setAnnotationLiveDecision, viewModel::setAnnotationLiveCadence,
         onSetBookActivation = viewModel::setBookAnnotationActivation,
+        onDecisionLimits = viewModel::setDecisionLimits,
         bookStatus = {
             bookViewModel?.let {
                 BookCompanionStatus(
@@ -114,6 +115,7 @@ internal fun ProactiveAnnotationSettingsContent(
     onSetDwell: (Boolean) -> Unit = {},
     onSetLiveDecision: (Boolean) -> Unit = {},
     onSetCadence: (com.mozhi.reader.core.datastore.LiveCadence) -> Unit = {},
+    onDecisionLimits: (Int?, Int?) -> Unit = { _, _ -> },
     onSetBookActivation: (Long, Boolean?) -> Unit = { _, _ -> },
     bookStatus: @Composable () -> Unit = {},
     bookSearch: @Composable () -> Unit = {}
@@ -310,9 +312,9 @@ internal fun ProactiveAnnotationSettingsContent(
                     }
                     MoReadValueRow(title = "阅读资料上限", value = "每次 ${editing.context.budgetChars} 字符")
                     if (editing.context.mode == AnnotationContextMode.CUSTOM) MoReadBlock {
-                        MoReadSlider(label = "自定义上限", valueText = editing.context.budgetChars.toString(), value = editing.context.budgetChars.toFloat(),
-                            range = ProactiveAnnotationContextSettings.MIN_CHARS.toFloat()..ProactiveAnnotationContextSettings.MAX_CHARS.toFloat(), step = 1_000f,
-                            onValueChange = { if (editable) commit(editing.copy(context = editing.context.copy(customChars = it.toInt()).normalized())) })
+                        MoReadNumberRow(title = "自定义上限", value = editing.context.budgetChars, enabled = editable, step = 1000,
+                            range = ProactiveAnnotationContextSettings.MIN_CHARS..ProactiveAnnotationContextSettings.MAX_CHARS,
+                            onValueChange = { next -> next?.let { commit(editing.copy(context = editing.context.copy(customChars = it).normalized())) } })
                     }
                 }
             }
@@ -388,9 +390,17 @@ internal fun ProactiveAnnotationSettingsContent(
                     if (state.autonomy.annotationDwell && state.autonomy.annotationLiveDecision) {
                         val choices = com.mozhi.reader.core.datastore.LiveCadence.entries
                         val cadence = state.autonomy.liveCadence
-                        MoReadRow(title = stringResource(R.string.cadence_title, stringResource(cadence.labelRes())),
-                            subtitle = stringResource(R.string.cadence_hint, cadence.pauseMs / 60_000, cadence.maxDecisions),
-                            onClick = { onSetCadence(choices[(cadence.ordinal+1)%choices.size]) })
+                        SettingChoiceField(stringResource(R.string.cadence_title, stringResource(cadence.labelRes())),
+                            stringResource(R.string.cadence_hint, state.autonomy.decisionPause / 60_000, state.autonomy.decisionCap),
+                            cadence.name, choices.map { SettingChoice(it.name, stringResource(it.labelRes())) },
+                            { name -> onSetCadence(choices.first { it.name == name }) })
+                        if (cadence == com.mozhi.reader.core.datastore.LiveCadence.CUSTOM) {
+                            MoReadNumberRow(title = stringResource(R.string.cadence_cap), value = state.autonomy.decisionCap,
+                                range = 1..1440, onValueChange = { onDecisionLimits(it, null) })
+                            MoReadNumberRow(title = stringResource(R.string.cadence_gap), value = state.autonomy.customPauseMinutes,
+                                range = 1..1440, onValueChange = { onDecisionLimits(null, it) })
+                            MoReadBlock { Text(stringResource(R.string.cadence_help), style = MaterialTheme.typography.bodySmall) }
+                        }
                     }
                 }
             }
@@ -437,6 +447,7 @@ private fun com.mozhi.reader.core.datastore.LiveCadence.labelRes(): Int = when (
     com.mozhi.reader.core.datastore.LiveCadence.QUIET -> R.string.cadence_quiet
     com.mozhi.reader.core.datastore.LiveCadence.BALANCED -> R.string.cadence_balanced
     com.mozhi.reader.core.datastore.LiveCadence.LIVELY -> R.string.cadence_lively
+    com.mozhi.reader.core.datastore.LiveCadence.CUSTOM -> R.string.cadence_custom
 }
 
 private fun noticeLabel(mode: ProactiveAnnotationNotice): String = when (mode) {

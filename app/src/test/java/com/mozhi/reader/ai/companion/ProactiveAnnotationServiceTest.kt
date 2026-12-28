@@ -57,9 +57,10 @@ class ProactiveAnnotationServiceTest {
     private val scenicRequest = request.copy(body = scenicBody, imagesPerChapter = 1)
 
     init {
-        coEvery { factory.forRole(ModelRole.PROACTIVE_ANNOTATION) } returns ResolvedChatClient(client, ChatOptions(), mockk(), "mock")
+        coEvery { factory.forRole(ModelRole.PROACTIVE_ANNOTATION, any()) } returns ResolvedChatClient(client, ChatOptions(), mockk(), "mock")
         coEvery { contextRepository.prepare(any(), any()) } returns PreparedAnnotationContext("revision")
         coEvery { contextRepository.isCurrent(any(), any()) } returns true
+        coEvery { contextRepository.mapStamp(any(), any()) } returns 0L
         coEvery { media.illustrationBackendReady() } returns true
     }
 

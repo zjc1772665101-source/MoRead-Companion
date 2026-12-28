@@ -110,7 +110,7 @@ class ReplySuggestionService @Inject constructor(
     /** SUGGESTION → CHEAP → CHAT 逐级回落；仅在「未配置」时继续尝试下一级。 */
     private suspend fun resolveClient() = FALLBACK_ROLES.firstNotNullOfOrNull { role ->
         try {
-            clientFactory.forRole(role)
+            clientFactory.forRole(role, com.mozhi.reader.ai.client.AiTask.SUGGEST)
         } catch (error: AiClientException.NotConfigured) {
             null
         } catch (error: AiClientException.MissingKey) {

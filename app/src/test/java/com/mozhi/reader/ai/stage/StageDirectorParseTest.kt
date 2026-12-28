@@ -91,7 +91,7 @@ class StageDirectorCacheTest {
         every { context.filesDir } returns temporary.root
         val factory = mockk<AiClientFactory>()
         val client = mockk<ChatApiClient>()
-        coEvery { factory.forRole(ModelRole.CHEAP) } returns ResolvedChatClient(client, ChatOptions.Default, mockk(), "cheap")
+        coEvery { factory.forRole(ModelRole.CHEAP, any()) } returns ResolvedChatClient(client, ChatOptions.Default, mockk(), "cheap")
         coEvery { client.chat(any(), options = ChatOptions.Default) } returns """{"scenes":[{"p":0,"setting":"INTERIOR"}],"key":[]}"""
         return Triple(StageDirector(dagger.Lazy { factory }, context), factory, client)
     }
@@ -102,7 +102,7 @@ class StageDirectorCacheTest {
         val result = director.direct(7, 2, "", "Aa", null)
         assertEquals(result, director.cached(7, 2, "Aa"))
         assertEquals(result, director.direct(7, 2, "", "Aa", null))
-        coVerify(exactly = 1) { factory.forRole(ModelRole.CHEAP) }
+        coVerify(exactly = 1) { factory.forRole(ModelRole.CHEAP, any()) }
         coVerify(exactly = 1) { client.chat(any(), options = ChatOptions.Default) }
         assertNull(director.cached(7, 2, "BB"))
         assertNotNull(director.direct(7, 2, "", "BB", null))
@@ -115,10 +115,10 @@ class StageDirectorCacheTest {
 
     @Test fun `配置缺失与网络失败静默返回且不写失败缓存`() = runBlocking {
         val (director, factory, client) = fixture()
-        coEvery { factory.forRole(ModelRole.CHEAP) } throws AiClientException.MissingKey("provider")
+        coEvery { factory.forRole(ModelRole.CHEAP, any()) } throws AiClientException.MissingKey("provider")
         assertNull(director.direct(1, 0, "", "正文", null))
         coVerify(exactly = 0) { client.chat(any(), any()) }
-        coEvery { factory.forRole(ModelRole.CHEAP) } returns ResolvedChatClient(client, ChatOptions.Default, mockk(), "cheap")
+        coEvery { factory.forRole(ModelRole.CHEAP, any()) } returns ResolvedChatClient(client, ChatOptions.Default, mockk(), "cheap")
         coEvery { client.chat(any(), any()) } throws java.io.IOException("offline")
         assertNull(director.direct(1, 0, "", "正文", null))
         assertNull(director.cached(1, 0, "正文"))

@@ -71,6 +71,8 @@ class ChapterKnowledgeRepository @Inject constructor(
 ) {
     private val dao get() = database.chapterKnowledgeDao()
     private val generating = ConcurrentHashMap.newKeySet<Pair<Long, Int>>()
+    internal suspend fun mapRoutes() = listOf(com.mozhi.reader.ai.client.AiTask.MAP,
+        com.mozhi.reader.ai.client.AiTask.BAND).map { clients.routeInfo(it) }
 
     /** Count real valid rows, independent of old task runs; never expose unread contents. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -195,7 +197,7 @@ class ChapterKnowledgeRepository @Inject constructor(
             KnowledgeSource(bookId, book.title, chapterIndex, chapter.title, body, chapter.charCount, revision,
                 manualOutlineAtPreview = existing?.content?.takeIf { it.userEdited }?.outline)
         }
-        KnowledgeGenerationPlan(source, clients.forRole(ModelRole.CHEAP))
+        KnowledgeGenerationPlan(source, clients.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.OUTLINE))
     }
 
     /** Explicit map-builder entry point only. Never used to resolve a prompt's spoiler scope. */
@@ -219,11 +221,24 @@ class ChapterKnowledgeRepository @Inject constructor(
                 (saved.sourceEnd >= body.length || cached.content.userEdited) &&
                 ChapterKnowledgeCodec.hash(raw.take(saved.sourceEnd)) == saved.sourceHash) {
                 if (saved.sourceRevision != expectedRevision) dao.save(saved.copy(sourceRevision = expectedRevision))
+                if (cached.content.userEdited && saved.sourceEnd < body.length) currentCoroutineContext()[MapRun]?.partialEdit = true
                 return@withBook null
             }
             KnowledgeSource(bookId, book.title, index, chapter.title, body, raw.length, expectedRevision, whole, mapPreparation = true)
         }
-        source?.let { KnowledgeGenerationPlan(it, if (ChapterKnowledgeCodec.localSourceOnly(it.text) != null) null else clients.forRole(ModelRole.CHEAP)) }
+        source?.let { KnowledgeGenerationPlan(it, if (ChapterKnowledgeCodec.localSourceOnly(it.text) != null) null else clients.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.MAP)) }
+    }
+
+    /** The smallest discussion budget is 2000 characters, 62% reserved for chronology. */
+    internal suspend fun needsBands(bookId: Long, stop: Int, end: Int, whole: Boolean, revision: String): Boolean {
+        val scope = if (whole) ReadingScope.WholeBook else ReadingScope.upto(stop, end)
+        var size = 0
+        for (entry in dao.range(bookId, 0, stop)) {
+            val row = ChapterKnowledgeCodec.visible(entry, scope, revision) ?: continue
+            size += row.content.readableOutline.length + 6
+            if (size > 1240) return true
+        }
+        return false
     }
 
     /** A completed block of 8, 64, ... chapters gets a reusable interval digest, hosted only
@@ -265,7 +280,7 @@ class ChapterKnowledgeRepository @Inject constructor(
                         "〔${b.first+1}–${b.last+1}章〕"+b.overview
                     }
                 }
-                val digest = agent.composeBand(clients.forRole(ModelRole.CHEAP),first,last,children) {
+                val digest = agent.composeBand(clients.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.BAND),first,last,children) {
                     val bound=scopeNow()
                     require(ChapterKnowledgeCodec.allowsSource(bound,last,host.entry.sourceEnd)) { "已读范围已缩小" }
                 }
@@ -310,13 +325,18 @@ class ChapterKnowledgeRepository @Inject constructor(
                 return existing
             }
             val results = mutableListOf<ChapterKnowledge>()
+            val cache = if (plan.parts.size > 1 && source.mapPreparation)
+                MapPartCache(context.cacheDir, plan) else null
             var finishedRequests = 0
             for (part in plan.parts) {
                 validate(source)
                 val localPart = if (source.mapPreparation) ChapterKnowledgeCodec.localSourceOnly(part.text) else null
-                val result = if (localPart != null) localPart else {
+                val result = localPart ?: cache?.read(part) ?: run {
                     onProgress(++finishedRequests, plan.requestCount)
-                    agent.extract(plan, part) { validate(source) }
+                    agent.extract(plan, part) { validate(source) }.also { value ->
+                        validate(source)
+                        cache?.write(part, value)
+                    }
                 }
                 validate(source)
                 results += result
@@ -347,6 +367,7 @@ class ChapterKnowledgeRepository @Inject constructor(
             return withContext(Dispatchers.IO) { BookContentMutation.withBook(source.bookId) {
                 validateLocked(source)
                 database.withTransaction { dao.save(entry) }
+                cache?.complete()
                 entry
             } }
         } finally { generating.remove(key) }

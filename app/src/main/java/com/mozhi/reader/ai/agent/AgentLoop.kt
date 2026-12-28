@@ -100,11 +100,12 @@ class AgentLoop @Inject constructor(
         maxRounds: Int = MAX_ROUNDS,
         validateContext: suspend () -> Unit = {},
         readingGuard: ReadingTurnGuard? = null,
-        allowVerifiedSummary: Boolean = false
+        allowVerifiedSummary: Boolean = false,
+        task: com.mozhi.reader.ai.client.AiTask = com.mozhi.reader.ai.client.AiTask.CHAT
     ): Flow<AgentEvent> = runWith(conversationId, tools, systemPrompt, maxRounds, validateContext, readingGuard, allowVerifiedSummary) {
-        val resolved = clientFactory.get().forRole(modelRole)
+        val resolved = clientFactory.get().forRole(modelRole, task)
         Streamer { messages, specs ->
-            resolved.client.chatStream(messages, specs, resolved.options)
+            com.mozhi.reader.ai.client.ChatPriority.interactive(resolved.client.chatStream(messages, specs, resolved.options))
         }
     }
 
@@ -123,11 +124,14 @@ class AgentLoop @Inject constructor(
         tools: List<AgentTool>,
         maxRounds: Int = DETACHED_MAX_ROUNDS,
         modelRole: ModelRole = ModelRole.CHAT,
-        readingGuard: ReadingTurnGuard? = null
+        readingGuard: ReadingTurnGuard? = null,
+        task: com.mozhi.reader.ai.client.AiTask = com.mozhi.reader.ai.client.AiTask.DISCUSS
     ): Flow<AgentEvent> = runDetachedWith(history, tools, maxRounds, readingGuard) {
-        val resolved = clientFactory.get().forRole(modelRole)
+        val resolved = clientFactory.get().forRole(modelRole, task)
         Streamer { messages, specs ->
-            resolved.client.chatStream(messages, specs, resolved.options)
+            val stream = resolved.client.chatStream(messages, specs, resolved.options)
+            if (task == com.mozhi.reader.ai.client.AiTask.DISCUSS)
+                com.mozhi.reader.ai.client.ChatPriority.interactive(stream) else stream
         }
     }
 

@@ -99,6 +99,7 @@ class OpenAiCompatClient(
 
     override suspend fun chat(messages: List<ChatMessage>, options: ChatOptions): String {
         val body = execute(plainClient, buildChatRequest(messages, emptyList(), options, stream = false))
+        reportPlainUsage(body, ApiDialect.OPENAI)
         val response = AiJson.decodeFromString(ChatCompletionResponse.serializer(), body)
         return response.choices.firstOrNull()?.message?.content
             ?.takeIf(String::isNotBlank)

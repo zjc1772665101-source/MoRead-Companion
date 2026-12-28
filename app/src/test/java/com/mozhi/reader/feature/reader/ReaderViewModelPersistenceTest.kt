@@ -474,7 +474,7 @@ class ReaderViewModelPersistenceTest {
                         cachedTranslations
                     }
                 }, mockk {
-                    coEvery { forRole(com.mozhi.reader.core.database.entity.ModelRole.TRANSLATION) } answers {
+                    coEvery { forRole(com.mozhi.reader.core.database.entity.ModelRole.TRANSLATION, any()) } answers {
                         translationCalls++
                         ResolvedChatClient(translationClient, ChatOptions(), mockk(), "translation")
                     }

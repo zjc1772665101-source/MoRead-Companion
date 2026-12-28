@@ -519,7 +519,7 @@ class ReaderViewModel @Inject constructor(
                     val existing = cached.firstOrNull { it.start == paragraph.start && it.targetCode == TranslationTarget.fromCode(targetCode).code }
                         .takeUnless { replaceCached }
                     val translated = existing?.copy(hidden = false) ?: run {
-                        val client = resolvedModel ?: translationClients.forRole(ModelRole.TRANSLATION).also { resolvedModel = it }
+                        val client = resolvedModel ?: translationClients.forRole(ModelRole.TRANSLATION, com.mozhi.reader.ai.client.AiTask.TRANSLATE).also { resolvedModel = it }
                         val parts = paragraph.text.chunked(6000)
                         val prompt = com.mozhi.reader.core.dictionary.TranslationPrompts.system(
                             resolvedLearningLanguage(body),
@@ -529,7 +529,7 @@ class ReaderViewModel @Inject constructor(
                             client.client.chat(listOf(
                                 ChatMessage(ChatRole.SYSTEM, prompt),
                                 ChatMessage(ChatRole.USER, part)
-                            ), client.options.copy(reasoning = null)).trim().also { require(it.isNotBlank()) { "AI 返回了空译文，请重试" }; require(it.length <= 24_000) { "AI 译文过长，请重试" } }
+                            ), client.options).trim().also { require(it.isNotBlank()) { "AI 返回了空译文，请重试" }; require(it.length <= 24_000) { "AI 译文过长，请重试" } }
                         }.joinToString("\n")
                         ParagraphTranslation(paragraph.start, paragraph.end, paragraph.key, chinese,
                             target = TranslationTarget.fromCode(targetCode).code.takeUnless { it == TranslationTarget.ZH_HANS.code }.orEmpty())

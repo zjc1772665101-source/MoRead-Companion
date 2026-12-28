@@ -82,9 +82,24 @@ internal fun BookMapControls(
     val status = listOfNotNull(
         durable,
         runtime,
+        if (data != null && data.getInt("calls", 0) > 0) {
+            fun value(key: String) = data.getLong(key, -1).takeIf { it >= 0 }?.toString() ?: "—"
+            val reused = data.getInt("reused", 0)
+            val elapsed = data.getLong("elapsed", 0)
+            val speed = (count - reused) * 60000.0 / elapsed.coerceAtLeast(1)
+            listOfNotNull(
+                stringResource(R.string.map_usage, reused, data.getInt("calls", 0), data.getInt("retries", 0)),
+                stringResource(R.string.map_tokens, value("input"), value("output"), value("thought")),
+                if (data.getBoolean("missing", false)) stringResource(R.string.map_partial_usage) else null,
+                if (active != null && total > count && speed > 0 && elapsed >= 1000)
+                    stringResource(R.string.map_speed, speed, kotlin.math.ceil((total-count)/speed).toInt()) else null
+            ).joinToString("\n")
+        } else null,
+        if (data?.getBoolean("edit", false) == true) stringResource(R.string.map_partial_edit) else null,
         failure.takeIf { it.isNotBlank() },
         if (!modelConfigured) stringResource(R.string.story_map_no_model) else null
     ).joinToString("\n")
+    var routes by remember(book.id) { mutableStateOf(emptyList<String>()) }
     BookMapPanel(
         book = book,
         chapters = chapters,
@@ -95,8 +110,8 @@ internal fun BookMapControls(
         failure = failure,
         modelName = modelName,
         pause = { manager?.cancelUniqueWork(BookMapWorker.name(book.id)); Unit },
-        prepare = { BookMapWorker.preview(context, book.id) },
-        start = { whole, last, end, revision -> BookMapWorker.start(context, book.id, whole, last, end, revision) }
+        prepare = { BookMapWorker.preview(context, book.id).also { consent -> routes = consent.routes.map { it.second } } },
+        start = { whole, last, end, revision -> BookMapWorker.start(context, book.id, whole, last, end, revision, routes) }
     )
     if (loadRecap != null) {
         val horizontalPadding = if (palette == null) 16.dp else 20.dp
@@ -136,12 +151,13 @@ internal fun estimateBookMapWork(
     // conservative upper estimate for uncached chapters and includes the two-attempt budget.
     val chapterCalls = pending.sumOf { ch ->
         val length = allowedChars(ch).toLong().coerceAtLeast(0L)
-        val parts = if (length == 0L) 0 else ((length + 4998L) / 4999L).toInt()
+        val limit = com.mozhi.reader.ai.knowledge.ChapterKnowledgeCodec.PART_CHARS
+        val parts = if (length < 4) 0 else 1 + ((length - limit).coerceAtLeast(0) + limit / 2 - 1).div(limit / 2).toInt()
         2L * (parts + KnowledgeGenerationPlan.mergeCalls(parts))
     }
     val bandCalls = generateSequence(8L) { it * 8 }
         .takeWhile { it <= 32768L }
-        .sumOf { width -> 2L * target.size / width }
+        .sumOf { width -> 2L * (target.size / width) }
     return BookMapEstimate(
         totalItems = target.size,
         cachedItems = cached,
@@ -234,13 +250,17 @@ internal fun BookMapPanel(
         val estimate = confirmed?.let {
             estimateBookMapWork(target, whole, last, end, it.cachedCompleteChapters)
         }
-        val modelLabel = modelName?.takeIf { it.isNotBlank() } ?: stringResource(R.string.book_companion_model_unassigned)
+        val modelLabel = confirmed?.routes?.firstOrNull()?.first ?: modelName?.takeIf { it.isNotBlank() }
+            ?: stringResource(R.string.book_companion_model_unassigned)
         AlertDialog(
             onDismissRequest = { open = false },
             title = { Text(stringResource(R.string.story_map_dialog_title)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(stringResource(R.string.story_map_dialog_intro), style = MaterialTheme.typography.bodyMedium)
+                    confirmed?.routes?.getOrNull(1)?.let {
+                        Text(stringResource(R.string.ai_task_band) + " · " + it.first, style = MaterialTheme.typography.bodySmall)
+                    }
                     Spacer(Modifier.height(8.dp))
                     listOf(
                         false to stringResource(R.string.story_map_scope_read),

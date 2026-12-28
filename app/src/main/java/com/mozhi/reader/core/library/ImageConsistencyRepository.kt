@@ -116,10 +116,10 @@ class ImageConsistencyRepository @Inject constructor(
         if (look.natural.none { it in '\u3400'..'\u9FFF' }) return look.copy(tags = look.natural)
         for (role in listOf(ModelRole.CHEAP, ModelRole.CHAT)) {
             try {
-                val model = clients.forRole(role)
+                val model = clients.forRole(role, com.mozhi.reader.ai.client.AiTask.LOOK)
                 val result = model.client.chat(listOf(ChatMessage(ChatRole.SYSTEM,
                     "Translate this fixed $subject description into concise comma-separated English tags. Do not add or omit details. Output tags only."),
-                    ChatMessage(ChatRole.USER, look.natural)), model.options.copy(reasoning = null))
+                    ChatMessage(ChatRole.USER, look.natural)), model.options)
                 val tags = ImagePromptComposer.normalizeDanbooruTags(result)
                 require(tags.isNotBlank() && tags.none { it in '\u3400'..'\u9FFF' })
                 return look.copy(tags = tags)
@@ -144,11 +144,11 @@ class ImageConsistencyRepository @Inject constructor(
             if (picked.isNotBlank()) { passages[chapter.chapterIndex] = picked; remaining -= picked.length }
         }
         require(passages.isNotEmpty()) { "已读内容中没有找到这个人物的原文，请手动填写外貌" }
-        val model = try { clients.forRole(ModelRole.CHEAP) } catch (_: Exception) { clients.forRole(ModelRole.CHAT) }
+        val model = try { clients.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.LOOK) } catch (_: Exception) { clients.forRole(ModelRole.CHAT, com.mozhi.reader.ai.client.AiTask.LOOK) }
         val response = model.client.chat(listOf(ChatMessage(ChatRole.SYSTEM,
             "Extract ONLY explicit physical appearance of the named character. Return JSON {natural: concise description, tags: English comma-separated appearance tags, attributes:[{label,value,chapterIndex,quote}]}. " +
                 "Each quote must be an exact verbatim substring of its supplied chapter. Do not infer ethnicity, age, clothing or colors. Omit unknown facts. Chapter indices are zero based."),
-            ChatMessage(ChatRole.USER, "Character: ${current.name}\n${json.encodeToString(passages)}")), model.options.copy(reasoning = null))
+            ChatMessage(ChatRole.USER, "Character: ${current.name}\n${json.encodeToString(passages)}")), model.options)
         val clean = response.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
         val draft = json.decodeFromString<AppearanceDraft>(clean)
         val attributes = draft.attributes.map { attribute ->
@@ -179,13 +179,13 @@ class ImageConsistencyRepository @Inject constructor(
         var shot = ShotSpec(cast = fallbackCast, action = source.take(8_000))
         for (role in listOf(ModelRole.CHEAP, ModelRole.CHAT)) {
             try {
-                val chat = clients.forRole(role)
+                val chat = clients.forRole(role, com.mozhi.reader.ai.client.AiTask.LOOK)
                 val names = book.people.map { mapOf("id" to it.identity, "name" to it.name, "aliases" to it.aliases.joinToString(", ")) }
                 val instruction = "Plan one novel illustration. Return only JSON {cast:[known character ids], action, setting, composition, lighting, mood}. " +
                     "Only describe actions, location, camera, light and mood. NEVER describe hair, eyes, face, body, age, clothing or visual style; fixed appearance cards are added by code. " +
                     "Do not infer future plot or invent character ids. " + if (client.client.capabilities.tags) "Use concise English comma-separated tags in each scene field." else "Use concise English scene fields."
                 val response = chat.client.chat(listOf(ChatMessage(ChatRole.SYSTEM, instruction),
-                    ChatMessage(ChatRole.USER, "Known cast: ${json.encodeToString(names)}\nScene: ${source.take(12_000)}")), chat.options.copy(reasoning = null))
+                    ChatMessage(ChatRole.USER, "Known cast: ${json.encodeToString(names)}\nScene: ${source.take(12_000)}")), chat.options)
                 shot = ShotParser.parse(response, allowed)
                 break
             } catch (cancelled: CancellationException) { throw cancelled }

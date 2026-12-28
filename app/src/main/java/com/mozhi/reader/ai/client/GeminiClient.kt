@@ -184,6 +184,7 @@ class GeminiClient(
     override suspend fun chat(messages: List<ChatMessage>, options: ChatOptions): String {
         val url = "$base/v1beta/models/$model:generateContent"
         val body = execute(plainClient, buildRequest(url, messages, emptyList(), options))
+        reportPlainUsage(body, ApiDialect.GEMINI)
         val response = AiJson.decodeFromString(GenerateResponse.serializer(), body)
         return response.candidates.firstOrNull()?.content?.parts
             // 思维链摘要不算回答：非流式调用（建议回复、批量总结）拿到的必须是干净正文。

@@ -26,7 +26,7 @@ class VoiceDesignAssistantTest {
         val factory = mockk<AiClientFactory>()
         val client = mockk<ChatApiClient>()
         val provider = AiProviderEntity(id = 1, name = "chat", baseUrl = "https://example.test", apiKeyAlias = "test", type = AiProviderType.CHAT, createdAt = 0)
-        coEvery { factory.forRole(any()) } returns ResolvedChatClient(client, ChatOptions.Default, provider, "chat")
+        coEvery { factory.forRole(any(), any()) } returns ResolvedChatClient(client, ChatOptions.Default, provider, "chat")
         val persona = PersonaEntity(id = 7, name = "苏晚", personality = "温柔的书店店主", speakingStyle = "自然从容", isRoleplay = true,
             userProfile = "PRIVATE_USER_PROFILE", createdAt = 0)
         coEvery { personas.getPersonas() } returns listOf(persona)

@@ -9,5 +9,9 @@ import kotlinx.coroutines.sync.withPermit
 @Singleton
 class KnowledgeRequestLimiter @Inject constructor() {
     private val permits = Semaphore(3)
-    suspend fun <T> request(block: suspend () -> T): T = permits.withPermit { block() }
+    private val mapPermits = Semaphore(com.mozhi.reader.ai.client.AiTask.MAP_MAX)
+    suspend fun <T> request(block: suspend () -> T): T {
+        val pool = if (kotlinx.coroutines.currentCoroutineContext()[MapRun] != null) mapPermits else permits
+        return pool.withPermit { block() }
+    }
 }

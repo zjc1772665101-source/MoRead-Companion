@@ -165,7 +165,7 @@ class MemoryConsolidator @Inject constructor(
         ) ?: return MemoryConsolidationOutcome.NotReady
 
         val cheap = try {
-            clientFactory.forRole(ModelRole.CHEAP)
+            clientFactory.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.MEMORY)
         } catch (error: Throwable) {
             if (error.isConfigurationIssue()) {
                 return MemoryConsolidationOutcome.Skipped(error.message.orEmpty())

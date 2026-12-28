@@ -101,6 +101,7 @@ class ClaudeClient(
 
     override suspend fun chat(messages: List<ChatMessage>, options: ChatOptions): String {
         val body = execute(plainClient, buildRequest(messages, emptyList(), options, stream = false))
+        reportPlainUsage(body, ApiDialect.CLAUDE)
         val response = AiJson.decodeFromString(MessagesResponse.serializer(), body)
         return response.content
             .filter { it.type == "text" }

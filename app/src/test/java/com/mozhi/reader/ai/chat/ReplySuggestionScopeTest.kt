@@ -23,7 +23,7 @@ class ReplySuggestionScopeTest {
         val factory=mockk<AiClientFactory>()
         val client=mockk<ChatApiClient>()
         val resolved=ResolvedChatClient(client, ChatOptions.Default, mockk<AiProviderEntity>(), "test")
-        coEvery { factory.forRole(ModelRole.SUGGESTION) } returns resolved
+        coEvery { factory.forRole(ModelRole.SUGGESTION, any()) } returns resolved
         val seen=slot<List<ChatMessage>>()
         coEvery { client.chat(capture(seen),any()) } returns """["接着聊"]"""
         val svc=ReplySuggestionService(factory)

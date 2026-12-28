@@ -199,7 +199,8 @@ class AudiobookScriptAgent @Inject constructor(
             history = history,
             tools = emptyList(),
             maxRounds = 1,
-            modelRole = if (review) ModelRole.CHAT else ModelRole.CHEAP
+            modelRole = if (review) ModelRole.CHAT else ModelRole.CHEAP,
+            task = if (review) com.mozhi.reader.ai.client.AiTask.PROOF else com.mozhi.reader.ai.client.AiTask.SCRIPT
         ).collect { event ->
             if (event is AgentEvent.Text) output.append(event.text)
         }

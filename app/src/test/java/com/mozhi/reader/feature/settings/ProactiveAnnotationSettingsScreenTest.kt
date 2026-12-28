@@ -92,6 +92,10 @@ class ProactiveAnnotationSettingsScreenTest {
         compose.onNodeWithContentDescription("自定义上限 增大").performClick()
         compose.runOnIdle { assertEquals(25_000, state.autonomy.annotationLimits.context.budgetChars) }
         compose.onNodeWithContentDescription("自定义上限 减小").performClick()
+        compose.onNodeWithContentDescription("自定义上限 数值，点按输入")
+            .performClick().performTextReplacement("23456")
+        compose.onNodeWithContentDescription("自定义上限 数值，点按输入").performImeAction()
+        compose.runOnIdle { assertEquals(23_456, state.autonomy.annotationLimits.context.budgetChars) }
         compose.runOnIdle {
             assertEquals(AnnotationContextMode.CUSTOM, state.autonomy.annotationLimits.context.mode)
             val image = Bitmap.createBitmap(rootView.width, rootView.height, Bitmap.Config.ARGB_8888)

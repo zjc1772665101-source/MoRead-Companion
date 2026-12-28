@@ -45,7 +45,7 @@ class RollingSummarizer @Inject constructor(
         ) ?: return false
 
         val resolved = try {
-            clientFactory.get().forRole(ModelRole.CHEAP)
+            clientFactory.get().forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.ROLLING)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {

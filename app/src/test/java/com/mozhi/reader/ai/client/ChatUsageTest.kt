@@ -21,7 +21,7 @@ class ChatUsageTest {
         assertEquals(ChatDelta.Usage(100, 20, 120), parseChatUsage("""{"response":{"usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}""", ApiDialect.OPENAI_RESPONSES))
     }
     @Test fun geminiIncludesReportedThinkingTokensAndMissingUsageStaysUnknown() {
-        assertEquals(ChatDelta.Usage(100, 70, 170), parseChatUsage("""{"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":20,"thoughtsTokenCount":50,"totalTokenCount":170}}""", ApiDialect.GEMINI))
+        assertEquals(ChatDelta.Usage(100, 70, 170, 50), parseChatUsage("""{"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":20,"thoughtsTokenCount":50,"totalTokenCount":170}}""", ApiDialect.GEMINI))
         assertNull(parseChatUsage("""{"choices":[],"usage":{}}""", ApiDialect.OPENAI))
         assertNull(parseChatUsage("""{"usage":{"prompt_tokens":-1}}""", ApiDialect.OPENAI))
         assertNull(ChatUsageAccumulator().totalTokens)

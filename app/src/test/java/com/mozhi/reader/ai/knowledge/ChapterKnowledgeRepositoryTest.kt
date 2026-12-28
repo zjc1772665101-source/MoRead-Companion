@@ -45,7 +45,7 @@ class ChapterKnowledgeRepositoryTest {
         coEvery { library.bookTextRevision(1) } answers { revision }
         every { library.observeBook(1) } returns MutableStateFlow(book)
         val provider = AiProviderEntity(id = 1, name = "测试模型", baseUrl = "https://example.test", apiKeyAlias = "alias", type = AiProviderType.CHAT, createdAt = 1)
-        coEvery { factory.forRole(ModelRole.CHEAP) } returns ResolvedChatClient(client, ChatOptions.Default, provider, "test-extractor")
+        coEvery { factory.forRole(ModelRole.CHEAP, any()) } returns ResolvedChatClient(client, ChatOptions.Default, provider, "test-extractor")
         val loop = AgentLoop(chatDao, dagger.Lazy { error("Use resolved model") }, dagger.Lazy { error("No attachments") }, dagger.Lazy { error("No summaries") }, com.mozhi.reader.ai.agent.AgentToolExecutor { })
         repository = ChapterKnowledgeRepository(library, database, factory, ChapterKnowledgeAgent(loop, KnowledgeRequestLimiter()),
             ApplicationProvider.getApplicationContext())
@@ -68,6 +68,25 @@ class ChapterKnowledgeRepositoryTest {
         assertEquals(0 to readText.indexOf(fact.quote), repository.locate(entry, fact))
         coVerify(exactly = 0) { chatDao.insertMessage(any()) }
         coVerify(exactly = 0) { chatDao.insertConversation(any()) }
+    }
+
+    @Test fun failedLongChapterResumesOnlyItsUnfinishedPart() = runBlocking {
+        val text = "林舟在灯塔等候。小满带来一封信。" + "甲".repeat(10_000-readText.length) + "雨后灯塔亮起。"
+        val longChapter = chapter.copy(charCount = text.length)
+        coEvery { library.getChapter(1,0) } returns longChapter
+        coEvery { library.readChapterTextStrict(1, longChapter) } returns text
+        client.onStream = { if (client.requests == 2) error("interrupted") }
+        val plan = requireNotNull(repository.previewForMap(1,0,true,0,Int.MAX_VALUE,revision))
+        assertEquals(2,plan.parts.size)
+        assertTrue(runCatching { repository.generate(plan) }.isFailure)
+        assertNull(database.chapterKnowledgeDao().get(1,0))
+        client.onStream = {}
+        client.responses += """{"outline":"雨后灯塔亮起。","summary":[{"text":"灯亮","quote":"雨后灯塔亮起。"}]}"""
+        client.responses += """{"outline":"小满送信，雨后灯塔亮起。"}"""
+        repository.generate(requireNotNull(repository.previewForMap(1,0,true,0,Int.MAX_VALUE,revision)))
+        assertEquals(4,client.requests)
+        assertEquals(1,client.received.count { history -> history.any { "甲甲甲" in it.content } })
+        assertNotNull(database.chapterKnowledgeDao().get(1,0))
     }
 
     @Test fun repeatedMapPlanDoesNotBillAgainOrReplaceAheadOfReaderWithPartial() = runBlocking {
@@ -132,7 +151,8 @@ class ChapterKnowledgeRepositoryTest {
         client.responses += raw
         val entry = repository.generate(repository.preview(1, 0))
         assertEquals(2, client.requests)
-        assertTrue(client.received.last().any { it.role == ChatRole.TOOL && it.content.startsWith("工具执行失败") })
+        assertTrue(client.received.last().any { it.role == ChatRole.SYSTEM && it.content.contains("只修正") })
+        assertFalse(client.received.last().any { it.content.contains("林舟在灯塔等候时") })
         assertNotNull(database.chapterKnowledgeDao().get(entry.bookId, entry.chapterIndex))
     }
 

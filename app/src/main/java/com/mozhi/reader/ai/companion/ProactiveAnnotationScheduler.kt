@@ -74,14 +74,16 @@ internal data class ProactiveBookPolicy(
     val prompts: List<com.mozhi.reader.core.datastore.GlobalPromptPreset>,
     val interplay: Boolean,
     val live: Boolean = false,
-    val cadence: com.mozhi.reader.core.datastore.LiveCadence = com.mozhi.reader.core.datastore.LiveCadence.BALANCED
+    val cadence: com.mozhi.reader.core.datastore.LiveCadence = com.mozhi.reader.core.datastore.LiveCadence.BALANCED,
+    val decisionCap: Int = cadence.maxDecisions,
+    val decisionPause: Long = cadence.pauseMs
 )
 
 internal fun CompanionAutonomySettings.policyFor(bookId: Long, personaId: Long?) = ProactiveBookPolicy(
     annotationEnabledFor(bookId), annotationPersonasFor(personaId), annotationLimitsFor(bookId).normalized(),
     annotationVoiceFor(bookId), annotationImageFor(bookId), annotationPrompts.filter { it.enabled },
     annotationInterplay && annotationPersonasFor(personaId).size > 1,
-    annotationDwell && annotationLiveDecision && noticeActiveFor(bookId), liveCadence
+    annotationDwell && annotationLiveDecision && noticeActiveFor(bookId), liveCadence, decisionCap, decisionPause
 )
 
 /** One worker for the entire process. Queue is bounded to six chapters of the visible book. */
@@ -530,8 +532,8 @@ class ProactiveAnnotationScheduler @Inject constructor(
                     claimLive = target?.let { candidate -> suspend {
                         valid() && settings.claimLiveDecision(trigger.bookId,
                             "$revision:${trigger.chapterIndex}:${candidate.start}:${candidate.end}",
-                            if (limits.dailyUnlimited) initial.cadence.maxDecisions else minOf(initial.cadence.maxDecisions, limits.dailyMax),
-                            System.currentTimeMillis(), initial.cadence.pauseMs) && readerContextValid()
+                            if (limits.dailyUnlimited) initial.decisionCap else minOf(initial.decisionCap, limits.dailyMax),
+                            System.currentTimeMillis(), initial.decisionPause) && readerContextValid()
                     } }),
                 allowance = { allowance() },
                 recordMedia = { voices, images ->

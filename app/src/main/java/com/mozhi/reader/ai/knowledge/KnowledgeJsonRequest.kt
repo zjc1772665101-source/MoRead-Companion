@@ -94,7 +94,7 @@ class KnowledgeJsonRequest @Inject constructor(private val limiter: KnowledgeReq
         const val MAX_OUTPUT_CHARS = 64_000
         private const val MAX_ECHO_CHARS = 6_000
 
-        fun options(model: ResolvedChatClient): ChatOptions = model.options.copy(temperature = model.options.temperature ?: 0.3f,
+        fun options(model: ResolvedChatClient): ChatOptions = model.options.copy(
             maxTokens = model.options.maxTokens ?: DEFAULT_MAX_TOKENS)
 
         /**
@@ -102,6 +102,21 @@ class KnowledgeJsonRequest @Inject constructor(private val limiter: KnowledgeReq
          * [onDelta] 在调用方协程里执行，可以安全地改局部状态；不要在里面 emit 到外层 Flow。
          */
         suspend fun collectWatched(stream: Flow<ChatDelta>, onDelta: (ChatDelta) -> Unit) {
+            val run = kotlinx.coroutines.currentCoroutineContext()[MapRun]
+            val usage = com.mozhi.reader.ai.client.ChatUsageAccumulator()
+            var success = false
+            try {
+                collectStream(stream) { delta ->
+                    if (delta is ChatDelta.Usage) usage.accept(delta)
+                    onDelta(delta)
+                }
+                success = true
+            } finally {
+                run?.record(usage, success)
+            }
+        }
+
+        private suspend fun collectStream(stream: Flow<ChatDelta>, onDelta: (ChatDelta) -> Unit) {
             val finished = withTimeoutOrNull(ROUND_MS) {
                 coroutineScope {
                     val deltas = produce { stream.collect { send(it) } }
@@ -129,6 +144,8 @@ class KnowledgeJsonRequest @Inject constructor(private val limiter: KnowledgeReq
         suspend fun <T> withRetry(validate: suspend () -> Unit, block: suspend () -> T): T {
             var attempt = 0
             while (true) {
+                if (kotlinx.coroutines.currentCoroutineContext()[MapRun] != null)
+                    com.mozhi.reader.ai.client.ChatPriority.awaitIdle()
                 validate()
                 try {
                     return block()
@@ -136,6 +153,7 @@ class KnowledgeJsonRequest @Inject constructor(private val limiter: KnowledgeReq
                     throw cancelled
                 } catch (error: Exception) {
                     val wait = retryDelay(error, attempt) ?: throw describe(error)
+                    kotlinx.coroutines.currentCoroutineContext()[MapRun]?.retry(backoff = true)
                     CharacterResearchAgent.logFailure("request retry ${attempt + 1}: ${error.javaClass.simpleName}")
                     attempt++
                     delay(wait)

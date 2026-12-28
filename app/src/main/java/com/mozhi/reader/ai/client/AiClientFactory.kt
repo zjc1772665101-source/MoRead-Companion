@@ -54,10 +54,31 @@ class AiClientFactory @Inject constructor(
     private val globalPromptPresetStore: GlobalPromptPresetStore,
     @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context
 ) {
+    private suspend fun taskRoute(role: ModelRole, task: AiTask?) = resolve(role, task?.modelId(context)
+        ?: if (task == AiTask.BAND) AiTask.MAP.modelId(context) else null)
+
+    /** No key lookup or client construction while previewing a background job. */
+    internal suspend fun routeInfo(task: AiTask): Pair<String, String> {
+        val (provider, model) = taskRoute(task.role, task)
+        return "${provider.name} · ${model.modelName}" to routeKey(provider, model, task.effort(context))
+    }
+
+    private fun routeKey(provider: AiProviderEntity, model: AiModelEntity, effort: String?) =
+        com.mozhi.reader.ai.knowledge.ChapterKnowledgeCodec.hash(listOf(provider.id, provider.baseUrl,
+            provider.apiFormat, provider.extraJson, model.id, model.modelName, model.chatApiFormat,
+            model.endpointPath, model.extraJson, effort).joinToString("|"))
+
     /** Resolves the model assigned to [role] or throws a guided [AiClientException]. */
-    suspend fun forRole(role: ModelRole): ResolvedChatClient {
-        val (provider, model) = resolve(role)
-        val resolved = forModel(provider, model)
+    suspend fun forRole(role: ModelRole, task: AiTask? = null): ResolvedChatClient {
+        val (provider, model) = taskRoute(role, task)
+        val effort = task?.effort(context)
+        val base = forModel(provider, model, effort)
+        val resolved = if (task == null) base else base.copy(client =
+            MeteredClient(base.client, context, UsageModel(provider.id, model.modelName), task))
+        if (task == AiTask.MAP || task == AiTask.BAND) {
+            kotlinx.coroutines.currentCoroutineContext()[com.mozhi.reader.ai.knowledge.MapRun]
+                ?.verifyRoute(task, routeKey(provider, model, effort))
+        }
         if (role != ModelRole.CHAT) return resolved
         val presets = globalPromptPresetStore.current().filter { it.enabled }
         return if (presets.isEmpty()) resolved else resolved.copy(
@@ -65,7 +86,7 @@ class AiClientFactory @Inject constructor(
         )
     }
 
-    fun forModel(provider: AiProviderEntity, model: AiModelEntity): ResolvedChatClient {
+    fun forModel(provider: AiProviderEntity, model: AiModelEntity, effort: String? = null): ResolvedChatClient {
         val apiKey = providerRepository.apiKeyFor(provider)
             ?.takeIf(String::isNotBlank)
             ?: throw AiClientException.MissingKey(provider.name)
@@ -114,7 +135,9 @@ class AiClientFactory @Inject constructor(
         }
         return ResolvedChatClient(
             client = client,
-            options = ChatOptions.fromExtraJson(mergedExtraJson),
+            options = ChatOptions.fromExtraJson(mergedExtraJson).withEffort(
+                effort ?: configuredEffort(model.extraJson) ?: configuredEffort(provider.extraJson)
+                    ?.takeIf { it == "default" || it == "none" }, dialect),
             provider = provider,
             modelName = model.modelName
         )
@@ -295,8 +318,8 @@ class AiClientFactory @Inject constructor(
         return GeminiTtsClient(resolved.provider, resolved.model, key, httpClient)
     }
 
-    private suspend fun resolve(role: ModelRole): Pair<AiProviderEntity, AiModelEntity> {
-        val modelId = providerDao.getAssignment(role)?.modelId
+    private suspend fun resolve(role: ModelRole, overrideId: Long? = null): Pair<AiProviderEntity, AiModelEntity> {
+        val modelId = overrideId ?: providerDao.getAssignment(role)?.modelId
             ?: (if (role == ModelRole.PROACTIVE_ANNOTATION) providerDao.getAssignment(ModelRole.CHEAP)?.modelId else null)
             ?: (if (role == ModelRole.TRANSLATION) providerDao.getAssignment(ModelRole.CHAT)?.modelId else null)
             ?: throw AiClientException.NotConfigured(role.label())

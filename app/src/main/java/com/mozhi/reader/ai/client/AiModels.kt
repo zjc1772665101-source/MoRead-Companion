@@ -80,7 +80,8 @@ sealed interface ChatPart {
 /** Streaming increments. A stream is a sequence of [Text] optionally terminated by [ToolCalls]. */
 sealed interface ChatDelta {
     /** Provider-reported cumulative usage; null means absent, never an estimate. */
-    data class Usage(val inputTokens: Long? = null, val outputTokens: Long? = null, val totalTokens: Long? = null) : ChatDelta
+    data class Usage(val inputTokens: Long? = null, val outputTokens: Long? = null, val totalTokens: Long? = null,
+        val reasoningTokens: Long? = null, val cachedTokens: Long? = null) : ChatDelta
     data class Text(val text: String) : ChatDelta
 
     /**

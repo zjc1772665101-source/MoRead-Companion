@@ -81,9 +81,19 @@ internal fun AiServiceContent(
     onAssign: (ModelRole, Long?) -> Unit, onRetry: () -> Unit = {}, onRebuild: () -> Unit = {}
 ) {
     val modelsByProvider = remember(state.models) { state.models.groupBy(AiModelEntity::providerId) }
+    var usage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (usage) {
+        androidx.activity.compose.BackHandler { usage = false }
+        UsageScreen(state) { usage = false }
+        return
+    }
     MoReadSecondaryPage(title = "AI 服务", subtitle = "连接模型供应商，为不同阅读任务选择合适的模型。", onBack = onBack,
         actions = { IconButton(onClick = { onOpenProvider(0) }) { Icon(Icons.Outlined.Add, "添加供应商") } }) {
         if (!state.isLoaded) return@MoReadSecondaryPage
+        item {
+            com.mozhi.reader.ui.components.MoReadRow(title = stringResource(R.string.usage_open),
+                subtitle = stringResource(R.string.usage_hint), icon = Icons.Outlined.BarChart, onClick = { usage = true })
+        }
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("模型供应商", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -101,6 +111,7 @@ internal fun AiServiceContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item { ModelAssignmentCard(state.providers, state.models, state.assignments, onAssign) }
+        item { TaskSettings(state) }
         item {
             Text(stringResource(R.string.ai_hint),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -151,6 +162,11 @@ internal fun ModelAssignmentCard(providers: List<AiProviderEntity>, models: List
                         else -> null
                     }
                     ModelAssignmentRow(role, eligible, providersById, assignments[role], fallback) { onSelect(role, it) }
+                    val task = com.mozhi.reader.ai.client.AiTask.entries.firstOrNull { it.assignedByRole && it.role == role }
+                    if (task != null) {
+                        val model = eligible.firstOrNull { it.id == assignments[role] } ?: fallback.takeIf { assignments[role] == null }
+                        if (model != null) RoleEffort(task, model, providersById.getValue(model.providerId))
+                    }
                 }
             }
         }

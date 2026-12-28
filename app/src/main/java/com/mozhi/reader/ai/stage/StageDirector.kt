@@ -120,7 +120,7 @@ class StageDirector @Inject constructor(
             lock.withLock {
                 cached(bookId, chapterIndex, body)?.let { return@withLock it }
                 try {
-                    val resolved = clientFactory.get().forRole(ModelRole.CHEAP)
+                    val resolved = clientFactory.get().forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.STAGE)
                     val directions = mutableListOf<StageDirection>()
                     val keyLines = mutableListOf<StageKeyLine>()
                     for (window in StageDirectorWindows.split(body)) {

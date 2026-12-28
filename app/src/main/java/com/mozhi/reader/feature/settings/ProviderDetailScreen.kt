@@ -405,6 +405,7 @@ internal fun ModelEditorContent(
                 MoReadSection(title = "生成参数", icon = Icons.Outlined.Tune, footer = "未单独设置的参数跟随供应商；修改只影响这个模型。") {
                     ModelParameterRows(extraJson, { extraJson = it }, inheritedJson = provider.extraJson,
                         temperatureMax = if (dialect == ApiDialect.CLAUDE) 1.0 else 2.0)
+                    ModelEffortField(extraJson, provider.extraJson, dialect) { extraJson = it }
                 }
             }
             item {

@@ -155,7 +155,7 @@ class BookCoverService @Inject constructor(
     private suspend fun composeSearchQueriesWithAgent(bookId: Long): List<String> {
         val book = libraryRepository.getBook(bookId) ?: error("书籍不存在")
         val output = StringBuilder()
-        agentLoop.runDetached(
+        agentLoop.runDetached(task = com.mozhi.reader.ai.client.AiTask.COVER,
             history = listOf(
                 ChatMessage(
                     ChatRole.SYSTEM,
@@ -311,7 +311,7 @@ class BookCoverService @Inject constructor(
         val excerpt = firstChapter?.let { libraryRepository.readChapterText(bookId, it) }
             .orEmpty().replace(Regex("\\s+"), " ").take(1_200)
         val output = StringBuilder()
-        agentLoop.runDetached(
+        agentLoop.runDetached(task = com.mozhi.reader.ai.client.AiTask.COVER,
             history = listOf(
                 ChatMessage(
                     ChatRole.SYSTEM,

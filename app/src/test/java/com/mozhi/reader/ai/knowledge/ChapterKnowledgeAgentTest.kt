@@ -17,6 +17,17 @@ class ChapterKnowledgeAgentTest {
     private val part = KnowledgePart(30, "林舟在灯塔等候。小满带来一封信。")
     private val valid = """{"characters":[{"name":"林舟","facts":[{"text":"在灯塔等候","quote":"林舟在灯塔等候。"}]}]}"""
     private val client = ScriptedClient()
+
+    @Test fun repairKeepsGoodEvidenceAndNeverAsksForTheOutlineTwice() = runBlocking {
+        val source = KnowledgeSource(1,"灯塔",0,"来信",part.text,part.text.length,"rev")
+        client.responses += listOf(ChatDelta.Text("""{"outline":"林舟等候，小满送信。","summary":[{"text":"等候","quote":"林舟在灯塔等候."},{"text":"送信","quote":"并不存在的句子"}]}"""))
+        client.responses += listOf(ChatDelta.Text("""{"summary":[{"text":"送信","quote":"小满带来一封信。"}]}"""))
+        val result = agent.extract(KnowledgeGenerationPlan(source, model),part) {}
+        assertEquals("林舟等候，小满送信。", result.outline)
+        assertEquals(listOf("林舟在灯塔等候。","小满带来一封信。"), result.summary.map { it.quote })
+        assertEquals(2,client.requests.size)
+        assertFalse(client.requests.last().any { result.outline in it.content })
+    }
     private val model = ResolvedChatClient(client, ChatOptions.Default,
         AiProviderEntity(id = 1, name = "test", baseUrl = "https://example.test", apiKeyAlias = "alias",
             type = AiProviderType.CHAT, createdAt = 1), "extractor")

@@ -9,6 +9,18 @@ object QuoteMatcher {
     /** 原文中的半开区间 [start, end)。 */
     data class Span(val start: Int, val end: Int)
 
+    /** Only formatting may differ. Reject ambiguous spans, including overlapping occurrences. */
+    fun uniqueLiteral(text: String, quote: String): Span? {
+        val span = find(text, quote) ?: return null
+        val needle = Normalized.of(quote).value
+        if (needle.length < MIN_NORMALIZED_CHARS) {
+            return span.takeIf { text.indexOf(quote) == it.start && text.indexOf(quote, it.start + 1) < 0 }
+        }
+        val source = Normalized.of(text).value
+        val at = source.indexOf(needle)
+        return span.takeIf { at >= 0 && source.indexOf(needle, at + 1) < 0 }
+    }
+
     /** 先逐字，再按归一化文字匹配；都找不到返回 null。 */
     fun find(text: String, quote: String): Span? {
         if (quote.isEmpty()) return null

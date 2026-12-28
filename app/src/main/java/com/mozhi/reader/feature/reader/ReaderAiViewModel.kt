@@ -167,6 +167,11 @@ class ReaderAiViewModel @Inject constructor(
             val ticker = launchStreamingTicker(::publishStreamingSnapshot)
             try {
                 agentLoop.run(
+                    task = when (startedRequest?.action) {
+                        SelectionAiAction.TRANSLATE -> com.mozhi.reader.ai.client.AiTask.TRANSLATE
+                        SelectionAiAction.ANALYZE -> com.mozhi.reader.ai.client.AiTask.ANALYZE
+                        else -> com.mozhi.reader.ai.client.AiTask.ASK
+                    },
                     conversationId = conversationId,
                     tools = emptyList(),
                     modelRole = if (startedRequest?.action == SelectionAiAction.TRANSLATE) ModelRole.TRANSLATION else ModelRole.CHEAP

@@ -88,9 +88,10 @@ class ProactiveAnnotationLookaheadTest {
             val contexts = mockk<ProactiveAnnotationContextRepository>()
             coEvery { contexts.prepare(any(), any()) } returns PreparedAnnotationContext("revision")
             coEvery { contexts.isCurrent(any(), any()) } returns true
+            coEvery { contexts.mapStamp(any(), any()) } returns 0L
             val factory = mockk<AiClientFactory>()
             val client = mockk<ChatApiClient>()
-            coEvery { factory.forRole(ModelRole.PROACTIVE_ANNOTATION) } returns ResolvedChatClient(client, ChatOptions(), mockk(), "mock")
+            coEvery { factory.forRole(ModelRole.PROACTIVE_ANNOTATION, any()) } returns ResolvedChatClient(client, ChatOptions(), mockk(), "mock")
             val paidChapters = mutableListOf<Int>()
             val paidOffsets = mutableListOf<Pair<Int, Int>>()
             coEvery { client.chat(any(), any()) } answers {

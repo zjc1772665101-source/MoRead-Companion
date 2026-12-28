@@ -1,0 +1,89 @@
+package com.mozhi.reader.ai.client
+
+import android.content.Context
+import com.mozhi.reader.R
+import com.mozhi.reader.core.database.entity.ModelRole
+import kotlinx.serialization.json.*
+
+/** Roles select a shared model. A task identifies the operation even on fallback routes. */
+enum class AiTask(val role: ModelRole, val title: Int) {
+    CHAT(ModelRole.CHAT, R.string.ai_task_chat),
+    MAP(ModelRole.CHEAP, R.string.ai_task_map),
+    BAND(ModelRole.CHEAP, R.string.ai_task_band),
+    DISCUSS(ModelRole.CHAT, R.string.ai_task_discuss),
+    ANNOTATE(ModelRole.PROACTIVE_ANNOTATION, R.string.ai_task_annotate),
+    SUGGEST(ModelRole.SUGGESTION, R.string.ai_task_suggest),
+    TRANSLATE(ModelRole.TRANSLATION, R.string.ai_task_translate),
+    OUTLINE(ModelRole.CHEAP, R.string.ai_task_outline),
+    CAST(ModelRole.CHEAP, R.string.ai_task_cast),
+    LIVE(ModelRole.PROACTIVE_ANNOTATION, R.string.ai_task_live),
+    PEER(ModelRole.PROACTIVE_ANNOTATION, R.string.ai_task_peer),
+    RESEARCH(ModelRole.CHAT, R.string.ai_task_research),
+    LIBRARY(ModelRole.CHAT, R.string.ai_task_library),
+    ROLLING(ModelRole.CHEAP, R.string.ai_task_rolling),
+    MEMORY(ModelRole.CHEAP, R.string.ai_task_memory),
+    NOTICE(ModelRole.CHEAP, R.string.ai_task_notice),
+    ANALYZE(ModelRole.CHEAP, R.string.ai_task_analyze),
+    ASK(ModelRole.CHEAP, R.string.ai_task_ask),
+    ENGLISH(ModelRole.CHEAP, R.string.ai_task_english),
+    REVIEW(ModelRole.CHAT, R.string.ai_task_review),
+    CHAPTERS(ModelRole.CHEAP, R.string.ai_task_chapters),
+    REPLACE(ModelRole.CHAT, R.string.ai_task_replace),
+    AUDIO_CAST(ModelRole.CHEAP, R.string.ai_task_audio_cast),
+    SCRIPT(ModelRole.CHEAP, R.string.ai_task_script),
+    PROOF(ModelRole.CHAT, R.string.ai_task_proof),
+    VOICE(ModelRole.CHAT, R.string.ai_task_voice),
+    COVER(ModelRole.CHEAP, R.string.ai_task_cover),
+    PROMPT(ModelRole.CHAT, R.string.ai_task_prompt),
+    LOOK(ModelRole.CHEAP, R.string.ai_task_look),
+    STAGE(ModelRole.CHEAP, R.string.ai_task_stage);
+
+    val assignedByRole get() = this in listOf(CHAT, TRANSLATE, ANNOTATE, SUGGEST)
+    fun modelId(context: Context) = if (assignedByRole) null else
+        preferences(context).getLong("$name.model", 0L).takeIf { it > 0 }
+    fun effort(context: Context) = preferences(context).getString("$name.effort", null)
+    fun save(context: Context, id: Long?, effort: String?) {
+        preferences(context).edit().putLong("$name.model", id ?: 0L)
+            .putString("$name.effort", effort).apply()
+    }
+    private fun preferences(context: Context) =
+        context.getSharedPreferences("ai_task_settings", Context.MODE_PRIVATE)
+
+    companion object {
+        const val MAP_MAX = 8
+        fun mapLimit(context: Context) = MAP.preferences(context).getInt("mapLimit", 3).coerceIn(1,MAP_MAX)
+        fun setMapLimit(context: Context, value: Int) {
+            MAP.preferences(context).edit().putInt("mapLimit", value.coerceIn(1,MAP_MAX)).apply()
+        }
+    }
+}
+
+internal fun configuredEffort(json: String): String? =
+    runCatching { (AiJson.parseToJsonElement(json).jsonObject["reasoning"] as? JsonPrimitive)?.content }.getOrNull()
+
+/** Keep unrelated advanced options, including Responses summary controls. Never mutate a shared client. */
+internal fun ChatOptions.withEffort(choice: String?, dialect: ApiDialect): ChatOptions {
+    if (choice == null) return this
+    val level = ReasoningEffort.fromWire(choice)
+    require(level != null || choice == "default" || choice == "none") { "未知思考档位" }
+    val body = extraBody.orEmpty().toMutableMap()
+    body.remove("reasoning_effort")
+    val nested = (body.remove("reasoning") as? JsonObject).orEmpty().toMutableMap()
+    nested.remove("effort")
+    if (dialect == ApiDialect.OPENAI_RESPONSES) {
+        if (choice != "default") nested["effort"] = JsonPrimitive(choice)
+        if (nested.isNotEmpty()) body["reasoning"] = JsonObject(nested)
+    } else {
+        require(choice != "none") { "当前接口无法确认关闭思考，请重新选择思考强度" }
+        if (dialect == ApiDialect.CLAUDE) body.remove("thinking")
+        if (dialect == ApiDialect.GEMINI) {
+            val generation = body["generationConfig"] as? JsonObject
+            if (generation != null) {
+                val updated = (generation - "thinkingConfig").toMutableMap()
+                if (level != null) updated["thinkingConfig"] = buildJsonObject { put("thinkingBudget", level.budgetTokens) }
+                body["generationConfig"] = JsonObject(updated)
+            }
+        }
+    }
+    return copy(reasoning = level, extraBody = JsonObject(body))
+}

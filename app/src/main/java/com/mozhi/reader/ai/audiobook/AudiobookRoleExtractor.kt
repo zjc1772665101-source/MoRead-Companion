@@ -90,7 +90,7 @@ class AudiobookRoleExtractor @Inject constructor(
         val candidates = voices.joinToString("\n") { it.voiceId+"｜"+it.displayName+"｜"+it.gender+"｜"+it.tags }
         val characters = roles.joinToString("\n") { it.name+"｜"+it.gender+"｜"+it.extraJson }
         val output = StringBuilder()
-        agentLoop.runDetached(
+        agentLoop.runDetached(task = com.mozhi.reader.ai.client.AiTask.AUDIO_CAST,
             history = listOf(
                 ChatMessage(ChatRole.SYSTEM, "你是有声书选角导演。为给定角色含旁白选择音色，结合身份、性格、年龄、性别；主要角色尽量不同，候选不足时允许复用。只能使用提供的精确角色名和音色ID，不能编造。只输出JSON：{\"voiceAssignments\":{\"角色名\":\"voice-id\"}}"),
                 ChatMessage(ChatRole.USER, "角色：\n"+characters+"\n候选音色：\n"+candidates)
@@ -134,7 +134,7 @@ class AudiobookRoleExtractor @Inject constructor(
             )
         )
         val output = StringBuilder()
-        agentLoop.runDetached(
+        agentLoop.runDetached(task = com.mozhi.reader.ai.client.AiTask.AUDIO_CAST,
             history = history,
             tools = readerToolset.forBook(
                 bookId = bookId,

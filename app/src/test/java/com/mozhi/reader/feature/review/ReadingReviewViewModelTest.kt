@@ -7,6 +7,10 @@ import com.mozhi.reader.core.datastore.ReaderSettingsRepository
 import com.mozhi.reader.core.library.*
 import io.mockk.*
 import kotlinx.coroutines.Dispatchers
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.*
@@ -42,16 +46,22 @@ class ReadingReviewViewModelTest {
         coEvery { library.getBook(1) } returns book
         coEvery { annotations.getAnnotation(1) } returns annotation
         coEvery { personas.getPersona(7) } returns reviewTestPersona()
-        coEvery { clients.forRole(ModelRole.CHAT) } returns ResolvedChatClient(client, ChatOptions.Default, mockk(relaxed = true), "test")
+        coEvery { clients.forRole(ModelRole.CHAT, any()) } returns ResolvedChatClient(client, ChatOptions.Default, mockk(relaxed = true), "test")
         every { client.chatStream(capture(history), any(), any()) } returns flowOf(ChatDelta.Text("我的新视角 [1]"))
         coEvery { notes.create(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns 42
     }
-    @After fun clean() { Dispatchers.resetMain() }
+    private val activeModels = mutableListOf<ReadingReviewViewModel>()
+    @After fun clean() {
+        // The Default-dispatcher review index must finish before replacing Main for the next test.
+        try { runBlocking { activeModels.forEach { it.viewModelScope.coroutineContext.job.cancelAndJoin() } } }
+        finally { Dispatchers.resetMain() }
+    }
     private fun model() = ReadingReviewViewModel(library, annotations, notes, personas, settings, clients, exporter)
+        .also { activeModels.add(it) }
 
     @Test fun openingNeverCallsAiAndGenerationNeverAutosaves() = runTest {
         val vm = model()
-        coVerify(exactly = 0) { clients.forRole(any()) }
+        coVerify(exactly = 0) { clients.forRole(any(), any()) }
         vm.generate(selected, 7, "谈谈记忆", false)
         advanceUntilIdle()
         assertEquals("我的新视角 [1]", vm.draft.value?.content)

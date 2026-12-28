@@ -415,7 +415,8 @@ fun MoReadNumberRow(
     subtitle: String? = null,
     unit: String? = null,
     allowUnlimited: Boolean = false,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    step: Int = 1
 ) {
     MoReadRow(
         title = title,
@@ -429,6 +430,7 @@ fun MoReadNumberRow(
                 onValueChange = onValueChange,
                 unit = unit,
                 allowUnlimited = allowUnlimited,
+                step = step,
                 enabled = enabled
             )
         }
@@ -444,7 +446,8 @@ fun MoReadNumberStepper(
     modifier: Modifier = Modifier,
     unit: String? = null,
     allowUnlimited: Boolean = false,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    step: Int = 1
 ) {
     val metrics = moReadMetrics()
     val latestChange by rememberUpdatedState(onValueChange)
@@ -499,7 +502,7 @@ fun MoReadNumberStepper(
                 icon = Icons.Outlined.Remove,
                 description = stringResource(R.string.number_stepper_decrease, label),
                 enabled = enabled && (shown == null || shown!! > range.first),
-                onStep = { shown = steppedNumber(shown, lastFinite, -1, range) },
+                onStep = { shown = steppedNumber(shown, lastFinite, -step, range) },
                 onRelease = { commit(shown) }
             )
             val inputDescription = stringResource(R.string.number_stepper_input, label)
@@ -570,7 +573,7 @@ fun MoReadNumberStepper(
                 icon = Icons.Outlined.Add,
                 description = stringResource(R.string.number_stepper_increase, label),
                 enabled = enabled && (shown == null || shown!! < range.last),
-                onStep = { shown = steppedNumber(shown, lastFinite, 1, range) },
+                onStep = { shown = steppedNumber(shown, lastFinite, step, range) },
                 onRelease = { commit(shown) }
             )
         }

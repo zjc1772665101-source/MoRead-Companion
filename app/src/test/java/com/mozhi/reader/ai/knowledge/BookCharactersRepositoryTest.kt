@@ -48,7 +48,7 @@ class BookCharactersRepositoryTest {
         coEvery { library.bookTextRevision(1) } answers { revision }
         every { library.observeBook(1) } returns MutableStateFlow(book)
         val provider = AiProviderEntity(id = 1, name = "测试模型", baseUrl = "https://example.test", apiKeyAlias = "alias", type = AiProviderType.CHAT, createdAt = 1)
-        coEvery { factory.forRole(ModelRole.CHEAP) } returns ResolvedChatClient(client, ChatOptions.Default, provider, "test-extractor")
+        coEvery { factory.forRole(ModelRole.CHEAP, any()) } returns ResolvedChatClient(client, ChatOptions.Default, provider, "test-extractor")
         val loop = AgentLoop(chatDao, dagger.Lazy { error("Use resolved model") }, dagger.Lazy { error("No attachments") }, dagger.Lazy { error("No summaries") }, com.mozhi.reader.ai.agent.AgentToolExecutor { })
         val knowledgeAgent = ChapterKnowledgeAgent(loop, KnowledgeRequestLimiter())
         val readerTools = mockk<com.mozhi.reader.ai.agent.ReaderToolset>()
@@ -75,7 +75,7 @@ class BookCharactersRepositoryTest {
     @Test fun manualCharactersNeedNoModelAndEditsSurviveExtractionAndSourceChanges() = runBlocking {
         repository.saveCharacter(1, null, "船夫", "手动补充：熟悉河道。")
         assertEquals(0, client.requests)
-        coVerify(exactly = 0) { factory.forRole(any()) }
+        coVerify(exactly = 0) { factory.forRole(any(), any()) }
         repository.generate(repository.preview(1))
         repository.saveCharacter(1, "林舟", "阿舟", "手动整理：灯塔守望者。")
         repository.generate(repository.preview(1))

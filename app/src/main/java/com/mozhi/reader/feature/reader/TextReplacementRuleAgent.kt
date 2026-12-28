@@ -23,7 +23,7 @@ class TextReplacementRuleAgent @Inject constructor(
         require(cleanRequirement.isNotBlank()) { "请先说明要清理什么文本" }
         val excerpts = collectExcerpts(bookId)
         require(excerpts.isNotBlank()) { "这本书没有可分析的正文" }
-        val resolved = clientFactory.forRole(ModelRole.CHAT)
+        val resolved = clientFactory.forRole(ModelRole.CHAT, com.mozhi.reader.ai.client.AiTask.REPLACE)
         val raw = resolved.client.chat(
             messages = listOf(
                 ChatMessage(ChatRole.SYSTEM, SYSTEM_PROMPT),
@@ -35,7 +35,7 @@ class TextReplacementRuleAgent @Inject constructor(
                     }
                 )
             ),
-            options = resolved.options.copy(reasoning = null)
+            options = resolved.options
         )
         val draft = parseDraft(raw)
         val rule = ReaderTextReplacementRule(

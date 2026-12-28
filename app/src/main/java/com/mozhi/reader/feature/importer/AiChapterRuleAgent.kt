@@ -45,7 +45,7 @@ class AiChapterRuleAgent @Inject constructor(
                 AiChapterRuleSampler.sample(it)
             }
         }
-        val resolved = clientFactory.forRole(ModelRole.CHEAP)
+        val resolved = clientFactory.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.CHAPTERS)
         val messages = mutableListOf(
             ChatMessage(ChatRole.SYSTEM, SYSTEM_PROMPT),
             ChatMessage(

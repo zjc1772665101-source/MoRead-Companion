@@ -60,7 +60,7 @@ class DictionaryLookupViewModelTest {
             coEvery { repository.list() } returns emptyList()
             coEvery { repository.lookup("tugs") } returns emptyList()
             coEvery { settings.saveVocabulary(any(), any()) } just Runs
-            coEvery { clients.forRole(ModelRole.CHEAP) } returns ResolvedChatClient(client, ChatOptions(), mockk(), "dictionary-cheap")
+            coEvery { clients.forRole(ModelRole.CHEAP, any()) } returns ResolvedChatClient(client, ChatOptions(), mockk(), "dictionary-cheap")
             val definition = "## tugs\n\n原形：tug\n\n1. 用力拉；拽。"
             coEvery { client.chat(any(), any()) } returns buildJsonObject {
                 put("gloss", "轻拽"); put("phonetic", "/tʌɡz/"); put("definition", definition)
@@ -74,8 +74,8 @@ class DictionaryLookupViewModelTest {
             assertEquals(definition, model.state.value.aiDefinition)
             assertFalse(model.state.value.aiBusy)
             assertNull(model.state.value.message)
-            coVerify(exactly = 1) { clients.forRole(ModelRole.CHEAP) }
-            coVerify(exactly = 0) { clients.forRole(ModelRole.CHAT) }
+            coVerify(exactly = 1) { clients.forRole(ModelRole.CHEAP, any()) }
+            coVerify(exactly = 0) { clients.forRole(ModelRole.CHAT, any()) }
             coVerify { client.chat(match { messages -> messages.last().content.contains("He tugs her sleeve.") }, any()) }
             model.saveWord(8, null, true)
             runCurrent()

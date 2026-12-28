@@ -53,6 +53,22 @@ class AiSettingsVisualTest {
         }
     }
 
+    @Test @Config(qualifiers = "zh-rCN-w320dp-h640dp-mdpi")
+    fun usageAndRatesAreReachableWithoutEditingJson() {
+        show { AiServiceContent(state, {}, {}, { _, _ -> }) }
+        compose.onNodeWithText("Token 用量与费用").performClick()
+        compose.onNodeWithText("本月").assertIsDisplayed()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("deepseek-chat"))
+        compose.onNodeWithText("deepseek-chat").performClick()
+        compose.onNodeWithText("USD").performClick()
+        compose.onNode(hasSetTextAction() and hasText("1")).performTextReplacement("0.125")
+        compose.onNodeWithText("确定").performClick()
+        compose.waitUntil(5000) {
+            compose.onAllNodesWithText("USD · 每百万输入 0.125 / 输出 4").fetchSemanticsNodes().isNotEmpty()
+        }
+        capture("usage-prices-narrow.png")
+    }
+
     @Test fun providerCardsAndAssignmentPickerShowModelIdentities() {
         var selection: Pair<ModelRole, Long?>? = null
         show { AiServiceContent(state, {}, {}, { role, id -> selection = role to id }) }
@@ -77,6 +93,19 @@ class AiSettingsVisualTest {
         compose.onNodeWithText("保存模型").performClick()
         assertEquals("0.5", parameterValue(requireNotNull(saved).extraJson, "temperature"))
         assertEquals("2048", parameterValue(requireNotNull(saved).extraJson, "max_tokens"))
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w320dp-h640dp-mdpi")
+    fun taskOverridesAreIndependentOnNarrowScreens() {
+        show { TaskSettings(state) }
+        compose.onNodeWithText("故事地图").performClick()
+        compose.onNodeWithText("思考强度").performClick()
+        compose.onNodeWithText("低").performClick()
+        compose.onNodeWithText("确定").performClick()
+        compose.onNodeWithText("deepseek-chat · 低").assertExists()
+        val context = root.context
+        assertEquals("low", com.mozhi.reader.ai.client.AiTask.MAP.effort(context))
+        assertNull(com.mozhi.reader.ai.client.AiTask.BAND.effort(context))
     }
 
     @Test fun invalidExplicitAssignmentDoesNotAppearToFollowCheap() {

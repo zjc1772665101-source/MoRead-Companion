@@ -26,13 +26,13 @@ class ImagePromptComposer @Inject constructor(
         require(clean.isNotEmpty()) { "生图提示词不能为空" }
         val format = currentFormat()
         return try {
-            val chat = clientFactory.forRole(ModelRole.CHAT)
+            val chat = clientFactory.forRole(ModelRole.CHAT, com.mozhi.reader.ai.client.AiTask.PROMPT)
             chat.client.chat(
                 messages = listOf(
                     ChatMessage(ChatRole.SYSTEM, systemInstruction(format)),
                     ChatMessage(ChatRole.USER, clean)
                 ),
-                options = chat.options.copy(reasoning = null)
+                options = chat.options
             ).trim().let { result ->
                 when (format) {
                     ImagePromptFormat.NATURAL_LANGUAGE -> result.ifBlank { clean }

@@ -6,6 +6,45 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StoryMapResumeTest {
+    @Test fun simultaneousChaptersNeverSkipAHoleAndResumeFromStoredResults() = runTest {
+        val saved = mutableSetOf<Int>()
+        val billed = mutableListOf<Int>()
+        var cursor = 0
+        var broken = true
+        suspend fun pass() = BookMapPass.run(20, cursor, {}, { index ->
+            if (index !in saved) {
+                billed += index
+                kotlinx.coroutines.delay(if (index % 2 == 0) 100L else 20L)
+                if (broken && index == 4) error("invalid")
+                saved += index
+            }
+        }, { cursor = it }, { false }, { 3 })
+        assertTrue(runCatching { pass() }.isFailure)
+        assertEquals(3, cursor)
+        assertTrue(5 in saved)
+        broken = false
+        pass()
+        assertEquals(20, cursor)
+        assertEquals(21, billed.size)
+        assertEquals(2, billed.count { it == 4 })
+    }
+
+    @Test fun twentyChapterSyntheticRunPreservesAllWorkAndReducesElapsedTime() = runTest {
+        suspend fun measure(width: Int): Long {
+            val start = testScheduler.currentTime
+            val seen = mutableSetOf<Int>()
+            BookMapPass.run(20, 0, {}, { chapter ->
+                kotlinx.coroutines.delay(if (chapter % 3 == 0) 300L else 100L)
+                assertTrue(seen.add(chapter))
+            }, {}, { false }, { width })
+            assertEquals(20, seen.size)
+            return testScheduler.currentTime - start
+        }
+        val serial = measure(1)
+        val parallel = measure(3)
+        println("20 simulated chapters: serial=$serial ms, concurrent=$parallel ms")
+        assertTrue(parallel < serial)
+    }
 
     @Test fun aQueuedOrRetryingRequestCannotAcceptSourceEditedAfterConfirmation()=runTest {
         var calls=0

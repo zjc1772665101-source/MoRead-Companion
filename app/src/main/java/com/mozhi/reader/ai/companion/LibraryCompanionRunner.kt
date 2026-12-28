@@ -187,7 +187,7 @@ class LibraryCompanionRunner @Inject constructor(
                 }
                 try {
                     val capabilities = withContext(Dispatchers.IO) { tools.forConversation(sources, current.personaId) }
-                    loop.run(id, capabilities, ready.prompt,
+                    loop.run(id, capabilities, ready.prompt, task = com.mozhi.reader.ai.client.AiTask.LIBRARY,
                         maxRounds = 4, validateContext = sources::validate)
                         .buffer(32).flowOn(Dispatchers.IO).collect { event ->
                             when (event) {

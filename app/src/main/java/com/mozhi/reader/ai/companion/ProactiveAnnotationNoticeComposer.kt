@@ -103,7 +103,7 @@ class ProactiveAnnotationNoticeComposer @Inject constructor(private val clientFa
             // 回落到内置短句时用户看不出差别，只会觉得「AI 选项没生效」；至少让日志说清原因。
             onFallback = { reason -> Log.w(TAG, "annotation notice fell back to built-in phrase: $reason") }
         ) { role ->
-            val resolved = clientFactory.forRole(ModelRole.CHEAP)
+            val resolved = clientFactory.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.NOTICE)
             resolved.client.chat(messages = annotationReactionMessages(role), options = resolved.options)
         }
     }

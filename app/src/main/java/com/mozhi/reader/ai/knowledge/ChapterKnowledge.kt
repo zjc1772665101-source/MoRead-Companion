@@ -132,9 +132,10 @@ internal object ChapterKnowledgeCodec {
         val text = fact.text.trim()
         val quote = fact.quote.trim()
         require(text.length in 1..600 && quote.length in 4..300) { "整理结果缺少简短描述或原文依据" }
-        val start = part.text.indexOf(quote)
-        require(start >= 0 && part.text.indexOf(quote, start + 1) == -1) { "部分引文无法唯一核对，请重新整理" }
-        return KnowledgeFact(text, quote, part.start + start, part.start + start + quote.length)
+        val span = requireNotNull(QuoteMatcher.uniqueLiteral(part.text, quote)) { "部分引文无法唯一核对，请重新整理" }
+        val original = part.text.substring(span.start, span.end)
+        require(original.length in 4..300)
+        return KnowledgeFact(text, original, part.start + span.start, part.start + span.end)
     }
 
     /**

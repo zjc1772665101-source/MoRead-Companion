@@ -7,7 +7,7 @@ internal fun parseChatUsage(data: String, dialect: ApiDialect): ChatDelta.Usage?
     val root = AiJson.parseToJsonElement(data) as? JsonObject ?: return null
     val usage = when (dialect) {
         ApiDialect.OPENAI -> root["usage"]
-        ApiDialect.OPENAI_RESPONSES -> (root["response"] as? JsonObject)?.get("usage")
+        ApiDialect.OPENAI_RESPONSES -> (root["response"] as? JsonObject)?.get("usage") ?: root["usage"]
         ApiDialect.CLAUDE -> (root["message"] as? JsonObject)?.get("usage") ?: root["usage"]
         ApiDialect.GEMINI -> root["usageMetadata"]
     } as? JsonObject ?: return null
@@ -26,17 +26,27 @@ internal fun parseChatUsage(data: String, dialect: ApiDialect): ChatDelta.Usage?
         else -> count("output_tokens")
     }
     val total = if (dialect == ApiDialect.GEMINI) count("totalTokenCount") else count("total_tokens")
-    ChatDelta.Usage(input, output, total).takeIf { input != null || output != null || total != null }
+    val details = usage["output_tokens_details"] ?: usage["completion_tokens_details"]
+    val reasoning = count("thoughtsTokenCount") ?:
+        ((details as? JsonObject)?.get("reasoning_tokens") as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 }
+    val inputDetails = usage["input_tokens_details"] ?: usage["prompt_tokens_details"]
+    val cached = count("cache_read_input_tokens") ?: count("cachedContentTokenCount") ?:
+        ((inputDetails as? JsonObject)?.get("cached_tokens") as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 }
+    ChatDelta.Usage(input, output, total, reasoning, cached).takeIf { input != null || output != null || total != null }
 }.getOrNull()
 
 internal class ChatUsageAccumulator(private val nanoTime: () -> Long = System::nanoTime) {
     private val started = nanoTime()
     var inputTokens: Long? = null; private set
     var outputTokens: Long? = null; private set
+    var reasoningTokens: Long? = null; private set
+    var cachedTokens: Long? = null; private set
     private var reportedTotal: Long? = null
     fun accept(usage: ChatDelta.Usage) {
         usage.inputTokens?.let { inputTokens = it }
         usage.outputTokens?.let { outputTokens = it }
+        usage.reasoningTokens?.let { reasoningTokens = it }
+        usage.cachedTokens?.let { cachedTokens = it }
         usage.totalTokens?.let { reportedTotal = it }
     }
     val totalTokens: Int? get() = (reportedTotal ?: inputTokens?.let { input -> outputTokens?.let { input + it } })

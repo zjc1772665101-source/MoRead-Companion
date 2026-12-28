@@ -98,9 +98,9 @@ class BookCharactersRepository @Inject constructor(
      * 全书模式保留自己的明确同意，不继承阅读进度边界。
      */
     suspend fun preview(bookId: Long, progressBounded: Boolean = false, quick: Boolean = false): BookCharactersPlan = withContext(Dispatchers.IO) {
-        val model = clients.forRole(ModelRole.CHEAP)
+        val model = clients.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.CAST)
         // 联网补充需要会调工具的对话模型；没配就跳过联网，名单与档案照样只用批量任务模型。
-        val webModel = if (quick && webSearchSettings.current().enabled) runCatching { clients.forRole(ModelRole.CHAT) }.getOrNull() else null
+        val webModel = if (quick && webSearchSettings.current().enabled) runCatching { clients.forRole(ModelRole.CHAT, com.mozhi.reader.ai.client.AiTask.RESEARCH) }.getOrNull() else null
         BookContentMutation.withBook(bookId) {
             val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: error("书籍正文已移除")
             val scope = if (progressBounded) ReadingScope.uptoProgress(book) else ReadingScope.WholeBook

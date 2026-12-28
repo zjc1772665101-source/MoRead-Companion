@@ -1,7 +1,8 @@
 package com.mozhi.reader.core.datastore
 
 enum class LiveCadence(val label: String, val maxDecisions: Int, val pauseMs: Long) {
-    QUIET("克制", 10, 300_000L), BALANCED("自然", 30, 120_000L), LIVELY("活跃", 100, 60_000L)
+    QUIET("克制", 10, 300_000L), BALANCED("自然", 30, 120_000L), LIVELY("活跃", 100, 60_000L),
+    CUSTOM("自定义", 30, 120_000L)
 }
 
 enum class ProactiveAnnotationNotice { OFF, BUILT_IN, FAST_MODEL }
@@ -43,8 +44,12 @@ data class CompanionAutonomySettings(
     val annotationInterplay: Boolean = true,
     val annotationDwell: Boolean = true,
     val annotationLiveDecision: Boolean = false,
-    val liveCadence: LiveCadence = LiveCadence.BALANCED
+    val liveCadence: LiveCadence = LiveCadence.BALANCED,
+    val customDecisionCap: Int = 30,
+    val customPauseMinutes: Int = 2
 ) {
+    val decisionCap get() = if (liveCadence == LiveCadence.CUSTOM) customDecisionCap.coerceIn(1,1440) else liveCadence.maxDecisions
+    val decisionPause get() = if (liveCadence == LiveCadence.CUSTOM) customPauseMinutes.coerceIn(1,1440) * 60_000L else liveCadence.pauseMs
     fun annotationPersonasFor(activePersonaId: Long?): List<Long> =
         if (annotationPersonaIds.isEmpty()) listOfNotNull(activePersonaId)
         else annotationPersonaIds.filter { it > 0 }.sorted()

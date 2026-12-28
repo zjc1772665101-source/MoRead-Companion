@@ -14,6 +14,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ResponsesParameterCompatibilityTest {
+    @Test fun sameModelDifferentTasksSendOnlyTheirOwnNativeEffort() = runBlocking {
+        Fixture { _, _ -> Reply(200, success) }.use { fixture ->
+            val client = OpenAiResponsesClient("https://example.invalid", "test", "shared", fixture.http)
+            val base = ChatOptions(reasoning = ReasoningEffort.HIGH)
+            val choices = listOf(null, "medium", "low", "none", "default", null)
+            for (choice in choices) client.chat(messages, base.withEffort(choice, ApiDialect.OPENAI_RESPONSES))
+            assertEquals(listOf("high", "medium", "low", "none", null, "high"), fixture.requests.map {
+                assertFalse("reasoning_effort" in it)
+                assertEquals(JsonPrimitive(false), it["store"])
+                it["reasoning"]?.jsonObject?.get("effort")?.jsonPrimitive?.content
+            })
+        }
+    }
     private val messages = listOf(ChatMessage(ChatRole.SYSTEM, "保持原提示词"), ChatMessage(ChatRole.USER, "解释故字"))
     private val success = """{"output":[{"type":"message","content":[{"type":"output_text","text":"旧的"}]}]}"""
     private fun error(parameter: String, code: String = "unsupported_parameter") = """{"error":{"message":"Unsupported parameter: '$parameter' is not supported with this model.","type":"invalid_request_error","param":"$parameter","code":"$code"}}"""

@@ -1261,6 +1261,8 @@ class ReaderSettingsRepository @Inject constructor(
                 annotationInterplay = preferences[Keys.CompanionAnnotationInterplay] ?: true,
                 annotationLiveDecision = preferences[Keys.CompanionAnnotationLiveDecision] ?: false,
                 liveCadence = enumValues<LiveCadence>().firstOrNull { it.name == preferences[Keys.CompanionLiveCadence] } ?: LiveCadence.BALANCED,
+                customDecisionCap = preferences[Keys.CustomDecisionCap] ?: 30,
+                customPauseMinutes = preferences[Keys.CustomPauseMinutes] ?: 2,
                 annotationDwell = preferences[Keys.CompanionAnnotationDwell] ?: true,
                 annotationNotice = preferences[Keys.CompanionAnnotationNotice]
                     ?.let { runCatching { ProactiveAnnotationNotice.valueOf(it) }.getOrNull() }
@@ -1313,6 +1315,13 @@ class ReaderSettingsRepository @Inject constructor(
         dataStore.edit { it[Keys.CompanionLiveCadence] = value.name }
     }
 
+    suspend fun setDecisionLimits(cap: Int?, minutes: Int?) {
+        dataStore.edit { prefs ->
+            cap?.let { prefs[Keys.CustomDecisionCap] = it.coerceIn(1,1440) }
+            minutes?.let { prefs[Keys.CustomPauseMinutes] = it.coerceIn(1,1440) }
+        }
+    }
+
     /** Reserve before a paid decision even if it stays quiet. Store only source hashes. */
     suspend fun claimLiveDecision(bookId: Long, identity: String, cap: Int, now: Long, pauseMs: Long = LiveCadence.BALANCED.pauseMs): Boolean {
         val seen=stringPreferencesKey("companion_live_seen_"+bookId)
@@ -1325,8 +1334,8 @@ class ReaderSettingsRepository @Inject constructor(
             val previous=p[clock] ?: 0L
             val ids=p[seen].orEmpty().split(',').filter(String::isNotEmpty)
             val count=if (p[dayKey]==today) p[countKey] ?: 0 else 0
-            if (identity !in ids && count < cap.coerceIn(0,LiveCadence.LIVELY.maxDecisions) && (previous<=0 || now-previous>=pauseMs.coerceAtLeast(60_000L))) {
-                p[seen]=(ids.takeLast(255)+identity).joinToString(",")
+            if (identity !in ids && count < cap.coerceIn(0,1440) && (previous<=0 || now-previous>=pauseMs.coerceAtLeast(60_000L))) {
+                p[seen]=(ids.takeLast(1439)+identity).joinToString(",")
                 p[clock]=now; p[dayKey]=today; p[countKey]=count+1; claimed=true
             }
         }
@@ -1485,6 +1494,8 @@ class ReaderSettingsRepository @Inject constructor(
         val WidePageLayout = stringPreferencesKey("reader_wide_page_layout")
         val CompanionSidePaneEnabled = booleanPreferencesKey("reader_companion_side_pane")
         val CompanionLiveCadence = stringPreferencesKey("companion_annotation_live_cadence")
+        val CustomDecisionCap = intPreferencesKey("companion_decision_cap")
+        val CustomPauseMinutes = intPreferencesKey("companion_pause_minutes")
         val CompanionAnnotationLiveDecision = booleanPreferencesKey("companion_annotation_live_decision")
         val CompanionAnnotationDwell = booleanPreferencesKey("companion_annotation_dwell")
         val CompanionAnnotationNotice = stringPreferencesKey("companion_annotation_notice")

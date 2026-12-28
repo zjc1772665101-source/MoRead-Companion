@@ -65,7 +65,8 @@ internal fun removeRejectedResponsesParameter(payload: JsonObject, errorBody: St
     return remove(payload, parameter.split('.'))
 }
 
+// A rejected explicit effort must not silently turn into a potentially costlier default.
 private val OPTIONAL_RESPONSES_TUNING = setOf(
     "temperature", "top_p", "top_logprobs", "logprobs", "presence_penalty", "frequency_penalty", "seed",
-    "reasoning.effort", "reasoning.summary", "text.verbosity", "verbosity"
+    "reasoning.summary", "text.verbosity", "verbosity"
 )

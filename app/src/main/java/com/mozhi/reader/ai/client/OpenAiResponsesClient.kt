@@ -175,6 +175,7 @@ class OpenAiResponsesClient(
 
     override suspend fun chat(messages: List<ChatMessage>, options: ChatOptions): String {
         val body = execute(chatClient, buildRequest(messages, emptyList(), options, stream = false))
+        reportPlainUsage(body, ApiDialect.OPENAI_RESPONSES)
         val response = AiJson.decodeFromString(ResponsesResponse.serializer(), body)
         return response.output
             .filter { it.type == "message" }

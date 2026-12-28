@@ -349,6 +349,10 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setDecisionLimits(cap: Int?, minutes: Int?) {
+        viewModelScope.launch { readerSettingsRepository.setDecisionLimits(cap, minutes) }
+    }
+
     fun setAnnotationLiveCadence(value: com.mozhi.reader.core.datastore.LiveCadence) {
         viewModelScope.launch { readerSettingsRepository.setCompanionLiveCadence(value) }
     }
