@@ -1,0 +1,87 @@
+package com.mozhi.reader.core.backup
+
+import android.app.Application
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.mozhi.reader.core.database.MoReadDatabase
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class CompanionRestoreTest {
+    private val context: Context get() = ApplicationProvider.getApplicationContext<Application>()
+
+    @Test fun failedReplacementLeavesOldLibraryIntactAndPreparedDataRetryable() {
+        val stage = BackupArchiveManager.preparedRestoreDirectory(context)
+        val db = context.getDatabasePath(BackupArchiveManager.DATABASE_NAME)
+        fun put(file: File, value: String) { file.parentFile!!.mkdirs(); file.writeText(value) }
+        val stored = File(stage, BackupArchiveManager.DATASTORE_ENTRY)
+        val settingsDir = File(context.filesDir, "datastore")
+        val book = File(context.filesDir, "books/fixture.txt")
+        put(db, "old-db")
+        put(book, "old-book")
+        put(settingsDir, "blocked-parent")
+        put(File(stage, BackupArchiveManager.DATABASE_ENTRY), "new-db")
+        put(File(stage, "files/books/fixture.txt"), "new-book")
+        put(stored, "new-settings")
+
+        BackupRestoreBootstrap.applyPending(context)
+        assertEquals("Failed restore must leave original DB readable", "old-db", db.readText())
+        assertEquals("old-book", book.readText())
+        assertTrue(File(stage, BackupArchiveManager.DATABASE_ENTRY).exists())
+        assertTrue(settingsDir.delete()) // remove our synthetic obstruction, then retry as on restart
+        BackupRestoreBootstrap.applyPending(context)
+        assertEquals("new-db", db.readText())
+        assertEquals("new-book", book.readText())
+        assertEquals("new-settings", File(settingsDir, "reader_settings.preferences_pb").readText())
+        assertFalse(stage.exists())
+    }
+
+
+    @Test fun restartRecoversWhenPreviousProcessStoppedAfterInstallingTheDatabase() {
+        val stage = BackupArchiveManager.preparedRestoreDirectory(context)
+        val db = context.getDatabasePath(BackupArchiveManager.DATABASE_NAME)
+        db.parentFile!!.mkdirs()
+        db.writeText("new-db")
+        // Simulate durable state after old DB was saved and new DB moved into place.
+        File(stage, ".previous/db").apply { parentFile!!.mkdirs(); writeText("old-db") }
+        File(stage, "files/books/fixture.txt").apply { parentFile!!.mkdirs(); writeText("new-book") }
+        BackupRestoreBootstrap.applyPending(context)
+        assertEquals("new-db", db.readText())
+        assertEquals("new-book", File(context.filesDir, "books/fixture.txt").readText())
+        assertFalse(stage.exists())
+    }
+
+    @Test fun archiveWithEmptyDatabaseDoesNotDisplacePreparedOrCurrentLibrary() = runBlocking {
+        val db = Room.databaseBuilder(context, MoReadDatabase::class.java, BackupArchiveManager.DATABASE_NAME)
+            .allowMainThreadQueries().build()
+        try {
+            val archive = BackupArchiveManager(context, db)
+            val valid = archive.create(BackupMode.LIGHTWEIGHT)
+            archive.stageRestore(valid.inputStream())
+            val staged = File(BackupArchiveManager.preparedRestoreDirectory(context), BackupArchiveManager.DATABASE_ENTRY)
+            val before = staged.readBytes()
+            val bad = java.io.ByteArrayOutputStream().apply {
+                java.util.zip.ZipOutputStream(this).use { zip ->
+                    java.util.zip.ZipFile(valid).use { source ->
+                        for (entry in source.entries()) {
+                            zip.putNextEntry(java.util.zip.ZipEntry(entry.name))
+                            if (entry.name != BackupArchiveManager.DATABASE_ENTRY) source.getInputStream(entry).use { it.copyTo(zip) }
+                            zip.closeEntry()
+                        }
+                    }
+                }
+            }
+            assertTrue(runCatching { archive.stageRestore(bad.toByteArray().inputStream()) }.isFailure)
+            assertArrayEquals(before, staged.readBytes())
+            assertTrue(db.openHelper.writableDatabase.isOpen)
+        } finally { db.close() }
+    }
+}

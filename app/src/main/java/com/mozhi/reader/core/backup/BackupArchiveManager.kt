@@ -1,6 +1,7 @@
 package com.mozhi.reader.core.backup
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import com.mozhi.reader.BuildConfig
 import com.mozhi.reader.core.database.MoReadDatabase
 import com.mozhi.reader.core.datastore.ReaderImageImporter
@@ -129,7 +130,7 @@ class BackupArchiveManager @Inject constructor(
             preparing.deleteRecursively()
             preparing.mkdirs()
             extractArchive(archive, preparing)
-            check(File(preparing, DATABASE_ENTRY).isFile) { "恢复包缺少数据库" }
+            verifyStagedDatabase(File(preparing, DATABASE_ENTRY), manifest.databaseVersion)
             val prepared = preparedRestoreDirectory(context)
             prepared.deleteRecursively()
             check(preparing.renameTo(prepared) || preparing.copyRecursively(prepared, overwrite = true)) {
@@ -146,6 +147,21 @@ class BackupArchiveManager @Inject constructor(
 
     suspend fun validate(file: File): BackupManifest = withContext(Dispatchers.IO) {
         validateArchive(file)
+    }
+
+    // Opening a partial SQLite file as a live Room database can destroy the only good copy.
+    // Verify the actual staged payload, not just its ZIP entry and the manifest's claimed version.
+    private fun verifyStagedDatabase(file: File, expectedVersion: Int) {
+        require(file.isFile && file.length() >= 100) { "备份数据库为空或不完整" }
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            require(db.version == expectedVersion && db.version > 0) { "备份数据库版本与清单不一致" }
+            db.rawQuery("PRAGMA quick_check(1)", null).use {
+                require(it.moveToFirst() && it.getString(0) == "ok") { "备份数据库损坏" }
+            }
+            db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='books'", null).use {
+                require(it.moveToFirst()) { "备份缺少书库数据表" }
+            }
+        }
     }
 
     private fun validateArchive(file: File): BackupManifest {
@@ -317,75 +333,88 @@ private fun extractArchive(archive: File, stage: File) {
 
 /** 在任何 Hilt/Room/DataStore 单例创建之前应用上次确认的恢复数据。 */
 object BackupRestoreBootstrap {
+    private data class Swap(val name: String, val source: File?, val target: File)
+
+    // All payloads, rollback slots and targets live on the same app-private volume.
+    // Renaming a whole book directory is constant-time and doesn't duplicate the library.
+    private fun move(from: File, to: File) {
+        to.parentFile?.mkdirs()
+        check(!to.exists() && from.renameTo(to)) { "无法移动 ${from.name} 到 ${to.name}" }
+    }
+
+    private fun swaps(context: Context, stage: File): List<Swap> = buildList {
+        val db = context.getDatabasePath(BackupArchiveManager.DATABASE_NAME)
+        add(Swap("db-wal", null, File("${db.path}-wal")))
+        add(Swap("db-shm", null, File("${db.path}-shm")))
+        add(Swap("db", File(stage, BackupArchiveManager.DATABASE_ENTRY), db))
+        BackupArchiveManager.MANAGED_FILE_DIRECTORIES.forEach { name ->
+            add(Swap("dir-$name", File(stage, "files/$name"), File(context.filesDir, name)))
+        }
+        add(Swap("settings", File(stage, BackupArchiveManager.DATASTORE_ENTRY),
+            File(context.filesDir, BackupArchiveManager.DATASTORE_ENTRY)))
+    }
+
+    // Each receipt is recorded before its incoming item is installed. Rolling back twice is safe,
+    // including a process death between either rename. Absent entries in an old/light backup do
+    // not clear local book directories.
+    private fun rollback(slots: List<Swap>, journal: File) {
+        for ((name, source, target) in slots.asReversed()) {
+            val old = File(journal, name)
+            val absent = File(journal, "$name.absent")
+            if (!old.exists() && !absent.exists()) continue
+            if (source != null && !source.exists() && target.exists()) move(target, source)
+            if (old.exists()) move(old, target)
+            if (absent.exists()) check(absent.delete()) { "无法清除恢复记录" }
+        }
+    }
+
     fun applyPending(context: Context) {
         val root = File(context.noBackupFilesDir, "restore")
         val prepared = BackupArchiveManager.preparedRestoreDirectory(context)
-        val legacyPending = BackupArchiveManager.pendingRestoreFile(context)
-        val stage = when {
-            prepared.isDirectory -> prepared
-            legacyPending.isFile -> File(root, "legacy-stage").also {
-                runCatching {
-                    it.deleteRecursively()
-                    it.mkdirs()
-                    extractArchive(legacyPending, it)
-                }.onFailure { error ->
-                    File(root, "restore-error.txt").writeText(error.message ?: "恢复失败")
-                    it.deleteRecursively()
-                }
-            }
-            else -> return
+        val legacy = BackupArchiveManager.pendingRestoreFile(context)
+        val applied = File(root, "applied")
+        // The directory rename below is the commit point. Never undo a committed restore.
+        if (applied.exists()) {
+            if (legacy.exists() && !legacy.delete()) return
+            if (!applied.deleteRecursively()) return
         }
-        if (!stage.isDirectory || !File(stage, BackupArchiveManager.DATABASE_ENTRY).isFile) return
-
-        runCatching {
-            val restoredDb = File(stage, BackupArchiveManager.DATABASE_ENTRY)
-            val targetDb = context.getDatabasePath(BackupArchiveManager.DATABASE_NAME)
-            replaceFile(restoredDb, targetDb)
-            File("${targetDb.absolutePath}-wal").delete()
-            File("${targetDb.absolutePath}-shm").delete()
-
-            BackupArchiveManager.MANAGED_FILE_DIRECTORIES.forEach { directoryName ->
-                val restored = File(stage, "files/$directoryName")
-                if (!restored.exists()) return@forEach
-                replaceDirectory(restored, File(context.filesDir, directoryName))
-            }
-            val restoredDataStore = File(stage, BackupArchiveManager.DATASTORE_ENTRY)
-            if (restoredDataStore.isFile) {
-                replaceFile(
-                    restoredDataStore,
-                    File(context.filesDir, "datastore/reader_settings.preferences_pb")
-                )
-            }
-            legacyPending.delete()
-            stage.deleteRecursively()
-            File(root, "restore-error.txt").delete()
-        }.onFailure { error ->
-            File(root, "restore-error.txt").apply {
-                parentFile?.mkdirs()
-                writeText(error.stackTraceToString())
+        if (!prepared.isDirectory && legacy.isFile) {
+            val unpacking = File(root, "legacy-stage.part")
+            try {
+                unpacking.deleteRecursively()
+                unpacking.mkdirs()
+                extractArchive(legacy, unpacking)
+                check(File(unpacking, BackupArchiveManager.DATABASE_ENTRY).isFile) { "恢复包缺少数据库" }
+                move(unpacking, prepared)
+            } catch (error: Exception) {
+                File(root, "restore-error.txt").writeText(error.message ?: "恢复失败")
+                return
             }
         }
-    }
+        if (!prepared.isDirectory) return
+        val journal = File(prepared, ".previous")
+        val slots = swaps(context, prepared)
+        // A prior process may have stopped after installing the DB, so recover the staged
+        // originals *before* checking for that file. Continuing with a mixed library is unsafe.
+        if (journal.exists()) rollback(slots, journal)
+        if (!File(prepared, BackupArchiveManager.DATABASE_ENTRY).isFile) return
 
-    private fun replaceFile(source: File, target: File) {
-        target.parentFile?.mkdirs()
-        val temporary = File(target.parentFile, "${target.name}.restore-part")
-        temporary.delete()
-        if (!source.renameTo(temporary)) source.copyTo(temporary, overwrite = true)
-        check(!target.exists() || target.delete()) { "无法替换 ${target.name}" }
-        check(temporary.renameTo(target) || temporary.copyTo(target, overwrite = true).isFile) {
-            "无法写入 ${target.name}"
+        try {
+            check(journal.isDirectory || journal.mkdir()) { "无法创建恢复记录" }
+            for ((name, source, target) in slots) {
+                if (source != null && !source.exists()) continue
+                if (target.exists()) move(target, File(journal, name))
+                else if (source == null) continue
+                else check(File(journal, "$name.absent").createNewFile())
+                if (source != null) move(source, target)
+            }
+            move(prepared, applied)
+        } catch (error: Exception) {
+            rollback(slots, journal)
+            File(root, "restore-error.txt").writeText(error.stackTraceToString())
+            return
         }
-        temporary.delete()
-        source.delete()
-    }
-
-    private fun replaceDirectory(source: File, target: File) {
-        target.deleteRecursively()
-        target.parentFile?.mkdirs()
-        if (!source.renameTo(target)) {
-            check(source.copyRecursively(target, overwrite = true)) { "无法恢复 ${target.name}" }
-            source.deleteRecursively()
-        }
+        if (!legacy.exists() || legacy.delete()) applied.deleteRecursively()
+        File(root, "restore-error.txt").delete()
     }
 }
