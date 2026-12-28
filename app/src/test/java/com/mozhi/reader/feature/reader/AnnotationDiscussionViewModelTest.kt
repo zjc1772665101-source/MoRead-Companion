@@ -1,6 +1,7 @@
 package com.mozhi.reader.feature.reader
 
 import androidx.lifecycle.viewModelScope
+import android.view.Choreographer
 import com.mozhi.reader.ai.agent.AnnotationDiscussionService
 import com.mozhi.reader.ai.agent.discussionReplyProvenance
 import com.mozhi.reader.core.database.entity.AnnotationReplyEntity
@@ -79,20 +80,37 @@ class AnnotationDiscussionViewModelTest {
             emit(AnnotationDiscussionService.Event.Text("LATE_STREAM"))
             awaitCancellation()
         }
+        // JVM test uses a controlled frame source, so we can prove actual streamed text was
+        // present before retreat and that its pending frame is cancelled when scope narrows.
+        mockkStatic(Choreographer::class)
+        val clock=mockk<Choreographer>()
+        val frames=ArrayDeque<Choreographer.FrameCallback>()
+        every { Choreographer.getInstance() } returns clock
+        every { clock.postFrameCallback(any()) } answers { frames.addLast(firstArg()); Unit }
+        every { clock.removeFrameCallback(any()) } answers { frames.remove(firstArg()); Unit }
         val vm=AnnotationDiscussionViewModel(repository,service,settings)
         try {
             vm.open(listOf(8),late); runCurrent()
             assertEquals(listOf("EARLY","EIGHT_UNREAD"),vm.uiState.value.replies.map { it.contentMarkdown })
             vm.respond(7,8,3); runCurrent()
             assertNotNull(vm.uiState.value.streaming)
+            frames.removeFirst().doFrame(1L)
+            runCurrent()
+            assertEquals("LATE_STREAM", vm.uiState.value.streaming?.text)
             vm.open(listOf(8),early); runCurrent()
+            assertTrue("old streaming frame removed",frames.isEmpty())
             assertEquals(listOf("EARLY"),vm.uiState.value.replies.map { it.contentMarkdown })
             assertNull(vm.uiState.value.streaming)
             assertEquals(2,vm.uiState.value.hiddenReplyCount)
             vm.open(listOf(8));runCurrent()
             assertEquals(stored,vm.uiState.value.replies)
             coVerify(exactly=0) { repository.deleteReply(any()) }
-        } finally { vm.viewModelScope.cancel(); Dispatchers.resetMain() }
+        } finally {
+            vm.viewModelScope.cancel()
+            runCurrent()
+            unmockkStatic(Choreographer::class)
+            Dispatchers.resetMain()
+        }
     }
 
 }
