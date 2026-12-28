@@ -45,8 +45,8 @@ class StoryMemoryShelf @Inject constructor(private val library: LibraryRepositor
         withContext(Dispatchers.IO) {
             val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: return@withContext emptyList()
             val scope = requested.intersect(com.mozhi.reader.core.retrieval.LiveReadingCursor.scope(book))
-            val entries = db.chapterKnowledgeDao().getBefore(bookId, scope.maxChapterIndex + 1)
-                .filter { it.chapterIndex >= first }
+            if (first > scope.maxChapterIndex) return@withContext emptyList()
+            val entries = db.chapterKnowledgeDao().range(bookId, first, scope.maxChapterIndex)
             if (entries.isEmpty()) return@withContext emptyList()
             val revision = library.bookTextRevision(bookId)
             val rows = entries.mapNotNull { ChapterKnowledgeCodec.visible(it, scope, revision) }

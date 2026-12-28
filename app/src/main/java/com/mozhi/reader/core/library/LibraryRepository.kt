@@ -66,6 +66,7 @@ class LibraryRepository @Inject constructor(
     private val imageReferenceCleanup: dagger.Lazy<ImageReferenceCleanup>
 ) {
     private val textImportMutex = Mutex()
+    private val revisionCache = BookRevisionCache()
     private var pendingTextCleaned = false
     fun observeBooks(): Flow<List<BookEntity>> = bookDao.observeBooks()
 
@@ -297,7 +298,7 @@ class LibraryRepository @Inject constructor(
         bookId: Long,
         chapters: List<ChapterTextInput>,
         markReady: Boolean = true
-    ) {
+    ): Unit = revisionCache.mutate(bookId) {
         val ranges = withContext(Dispatchers.IO) { textWriter.write(textStore.textFile(bookId), chapters) }
         textStore.invalidate(bookId)
         database.withTransaction {
@@ -431,7 +432,7 @@ class LibraryRepository @Inject constructor(
     }
 
     /** Replaces the chapter table and text blob together after TXT chapter recognition changes. */
-    suspend fun replaceBookChapters(bookId: Long, chapters: List<EditableChapterDraft>) {
+    suspend fun replaceBookChapters(bookId: Long, chapters: List<EditableChapterDraft>): Unit = revisionCache.mutate(bookId) {
         require(chapters.isNotEmpty()) { "没有可写入的章节" }
         val book = requireNotNull(bookDao.getBook(bookId)) { "书籍不存在" }
         val normalized = chapters.sortedBy(EditableChapterDraft::index).mapIndexed { index, chapter ->
@@ -487,7 +488,7 @@ class LibraryRepository @Inject constructor(
         }
     }
 
-    suspend fun markTextReady(bookId: Long) {
+    suspend fun markTextReady(bookId: Long): Unit = revisionCache.mutate(bookId) {
         bookDao.updateTextVersion(bookId, CURRENT_TEXT_VERSION)
     }
 
@@ -530,20 +531,8 @@ class LibraryRepository @Inject constructor(
         return body
     }
 
-    suspend fun bookTextRevision(bookId: Long): String {
-        val book = getBook(bookId) ?: throw BookTextException("SOURCE_MISSING", "书籍已不存在")
-        val chapters = getChapters(bookId).sortedBy { it.chapterIndex }
-        val metadata = buildString {
-            append(book.id).append(':').append(book.importedAt).append(':')
-            append(book.textVersion).append(':').append(book.totalChapters).append(';')
-            chapters.forEach { chapter ->
-                append(chapter.chapterIndex).append(':').append(chapter.charCount).append(':')
-                append(chapter.textByteOffset).append(':').append(chapter.textByteLength).append(';')
-            }
-            append(textStore.contentRevision(bookId))
-        }
-        return java.security.MessageDigest.getInstance("SHA-256")
-            .digest(metadata.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    suspend fun bookTextRevision(bookId: Long): String = withContext(Dispatchers.IO) {
+        revisionCache.revision(bookId, { getBook(bookId) }, { textStore.contentRevision(bookId) }, { getChapters(bookId) })
     }
 
     suspend fun getBookmarks(bookId: Long): List<BookmarkEntity> = bookDao.getBookmarks(bookId)
@@ -634,17 +623,20 @@ class LibraryRepository @Inject constructor(
         BookContentMutation.withBook(book.id) { removeBookDataLocked(book, deleteRecords) }
 
     private suspend fun removeBookDataLocked(book: BookEntity, deleteRecords: Boolean) = withContext(Dispatchers.IO) {
-        val conversationIds = database.withTransaction {
-            val ids = database.chatDao().getConversationIdsForBook(book.id)
-            if (deleteRecords) bookDao.deleteBook(book.id)
-            else bookDao.markRemoved(book.id, System.currentTimeMillis().coerceAtLeast(1L))
-            database.proactiveAnnotationJobDao().deleteForBook(book.id)
-            database.shelfOrganizationDao().deleteEmptyCollections()
+        val conversationIds = revisionCache.mutate(book.id) {
+            val ids = database.withTransaction {
+                val ids = database.chatDao().getConversationIdsForBook(book.id)
+                if (deleteRecords) bookDao.deleteBook(book.id)
+                else bookDao.markRemoved(book.id, System.currentTimeMillis().coerceAtLeast(1L))
+                database.proactiveAnnotationJobDao().deleteForBook(book.id)
+                database.shelfOrganizationDao().deleteEmptyCollections()
+                ids
+            }
+            // 向量清理失败不阻塞删书（孤儿切片按 bookId 隔离，检索不到）。
+            runCatching { VectorQueries.removeChunksForBook(vectorStore.get(), book.id) }
+            textStore.delete(book.id)
             ids
         }
-        // 向量清理失败不阻塞删书（孤儿切片按 bookId 隔离，检索不到）。
-        runCatching { VectorQueries.removeChunksForBook(vectorStore.get(), book.id) }
-        textStore.delete(book.id)
         mediaStore.delete(book.id)
         layoutStore.delete(book.id)
         File(context.filesDir, "speech-cache/${book.id}").deleteRecursively()

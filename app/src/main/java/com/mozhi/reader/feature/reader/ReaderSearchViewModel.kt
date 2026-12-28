@@ -57,7 +57,9 @@ class ReaderSearchViewModel internal constructor(
                 val raw = searchChapterOrNull {
                     libraryRepository.readChapterText(bookId, chapter)
                 } ?: continue
-                val layout = layoutStore.readChapter(bookId, chapter.chapterIndex)
+                val layout = readSearchLayout(mode) {
+                    layoutStore.readChapter(bookId, chapter.chapterIndex)
+                }
                 val hits = withContext(Dispatchers.Default) {
                     val body = chapterPresenter.present(
                         body = raw,
@@ -129,6 +131,10 @@ class ReaderSearchViewModel internal constructor(
         const val MAX_TOTAL_HITS = 300
     }
 }
+
+// Search consumes only the presented body, which is identical to canonical text in OFF mode.
+internal suspend fun <T> readSearchLayout(mode: ChineseConversionMode, load: suspend () -> T?): T? =
+    if (mode == ChineseConversionMode.OFF) null else load()
 
 internal suspend fun <T> searchChapterOrNull(block: suspend () -> T): T? = try {
     block()

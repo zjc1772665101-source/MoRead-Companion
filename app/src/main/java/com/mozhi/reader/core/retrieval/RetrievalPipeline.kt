@@ -395,13 +395,20 @@ object Bm25LexicalRecall {
         data class Stats(val length: Int, val frequencies: Map<String, Int>)
         val terms = queryTerms.toHashSet()
         // Retain only query-term counts, not every n-gram of the entire novel.
+        val documentFrequency = mutableMapOf<String, Int>()
         val docs = candidates.map {
             checkActive()
-            val tokens = tokenize(it.text)
-            Stats(tokens.size, tokens.asSequence().filter(terms::contains).groupingBy { it }.eachCount())
+            var length = 0
+            val frequencies = mutableMapOf<String, Int>()
+            forEachToken(it.text) { token ->
+                length++
+                if (token in terms) frequencies[token] = (frequencies[token] ?: 0) + 1
+            }
+            // Count documents once per matched term, not once per query term over the corpus.
+            frequencies.keys.forEach { term -> documentFrequency[term] = (documentFrequency[term] ?: 0) + 1 }
+            Stats(length, frequencies)
         }
         val averageLength = docs.map(Stats::length).average().coerceAtLeast(1.0)
-        val documentFrequency = queryTerms.associateWith { term -> docs.count { term in it.frequencies } }
         return candidates.indices.mapNotNull { index ->
             checkActive()
             val stats = docs[index]
@@ -425,20 +432,23 @@ object Bm25LexicalRecall {
         ).take(limit.coerceAtLeast(1))
     }
 
-    internal fun tokenize(text: String): List<String> {
+    internal fun tokenize(text: String): List<String> = buildList {
+        forEachToken(text) { add(it) }
+    }
+
+    private val latinTokens = Regex("[a-z0-9]+", RegexOption.IGNORE_CASE)
+    private val hanTokens = Regex("[\\p{IsHan}]+")
+
+    private fun forEachToken(text: String, emit: (String) -> Unit) {
         val normalized = text.lowercase()
-        val terms = mutableListOf<String>()
-        Regex("[a-z0-9]+", RegexOption.IGNORE_CASE).findAll(normalized).forEach { match ->
-            terms += match.value
-        }
-        val hanRuns = Regex("[\\p{IsHan}]+").findAll(normalized).map { it.value }
-        hanRuns.forEach { run ->
-            if (run.length == 1) terms += run
+        latinTokens.findAll(normalized).forEach { match -> emit(match.value) }
+        hanTokens.findAll(normalized).forEach { match ->
+            val run = match.value
+            if (run.length == 1) emit(run)
             for (size in 2..minOf(4, run.length)) {
-                for (start in 0..run.length - size) terms += run.substring(start, start + size)
+                for (start in 0..run.length - size) emit(run.substring(start, start + size))
             }
         }
-        return terms
     }
 
     private const val K1 = 1.2
