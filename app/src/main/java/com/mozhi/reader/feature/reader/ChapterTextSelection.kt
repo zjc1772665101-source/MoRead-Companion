@@ -1,5 +1,6 @@
 package com.mozhi.reader.feature.reader
 
+import com.mozhi.reader.core.epub.EpubTextExtractor
 import com.mozhi.reader.feature.reader.engine.dragSelectionHandle
 
 /** Inclusive offsets in the original chapter body, independent of how its pages are laid out. */
@@ -49,7 +50,9 @@ internal data class ChapterTextSelection private constructor(
         if (body == null) return ""
         val start = startOffset.coerceIn(0, body.length)
         val endExclusive = (endOffset + 1).coerceIn(start, body.length)
-        return body.substring(start, endExclusive).replace("\uFFFC", "［图片］")
+        return body.substring(start, endExclusive).replace(
+            EpubTextExtractor.INLINE_IMAGE_CHAR.toString(), EpubTextExtractor.IMAGE_PLACEHOLDER
+        )
     }
 
     private fun withBounds(start: Int, end: Int, newGrip: Grip = grip): ChapterTextSelection =
