@@ -54,7 +54,8 @@ class CompanionAppUpdateTest {
         assertTrue(repo.state.value.latestRelease!!.isPrerelease)
         assertNull(repo.state.value.available)
         // New version and code are both required; the label preserves GitHub's prerelease bit.
-        payload=releases(fixture("v9.0.0-companion.1",901),fixture("v99.0.0",1,draft=true))
+        payload=releases(fixture("v9.0.0-companion.1",901),
+            fixture("v99.0.0",1),fixture("v100.0.0",999,draft=true))
         repo.check(force=true)
         assertEquals("v9.0.0-companion.1",repo.state.value.available?.tag)
         assertTrue(repo.state.value.available!!.isPrerelease)
@@ -79,5 +80,9 @@ class CompanionAppUpdateTest {
         assertNull(isCompanionAsset(tag,name,good+"?redirect=1"))
         assertTrue(compareVersionNames("v1.7.0-companion.10", "1.7.0-companion.2")>0)
         assertTrue(compareVersionNames("v1.7.0", "1.7.0-companion.2")>0)
+        val release=UpdateRelease(tag,"test","",good,name,99,"",true,91)
+        assertTrue(companionArchiveVersionMatches(release,"1.7.0-companion.2",91))
+        assertFalse(companionArchiveVersionMatches(release,"1.7.0-companion.1",91))
+        assertFalse(companionArchiveVersionMatches(release,"1.7.0-companion.2",90))
     }
 }

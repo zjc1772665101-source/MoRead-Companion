@@ -372,7 +372,9 @@ internal fun AnnotationDiscussionSheet(
     defaultRespondPersonaId: Long? = null,
     onRememberRespondPersona: (Long) -> Unit = {},
     /** 「大家聊聊」：让几位角色轮流各说一句。 */
-    onRoundtable: (target: AnnotationEntity, personaIds: List<Long>) -> Unit = { _, _ -> }
+    onRoundtable: (target: AnnotationEntity, personaIds: List<Long>) -> Unit = { _, _ -> },
+    hiddenByReadingScope: Boolean = false,
+    hiddenReplyCount: Int = 0
 ) {
     var input by remember { mutableStateOf("") }
     // 点名默认落在「上次点过的角色 → 当前伴读角色 → 第一个角色」上，不必每次重选。
@@ -517,7 +519,8 @@ internal fun AnnotationDiscussionSheet(
             if (annotations.isEmpty()) {
                 item {
                     Text(
-                        "这段批注已删除。",
+                        if (hiddenByReadingScope) "当前阅读位置还不能看到这条批注。完整历史可在划线与笔记中查看。"
+                        else "这段批注已删除。",
                         color = palette.muted,
                         modifier = Modifier.padding(start = THREAD_CONTENT_START, top = 8.dp, bottom = 8.dp)
                     )
@@ -580,6 +583,13 @@ internal fun AnnotationDiscussionSheet(
                             onPlayAudio = onPlayAudio
                         )
                     }
+                }
+            }
+            if (hiddenReplyCount > 0 && annotations.isNotEmpty()) {
+                item(key = "hidden-discussion") {
+                    Text("有超出当前阅读范围的旧讨论，已暂时隐藏。", color = palette.muted,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(start = THREAD_CONTENT_START, top = 4.dp))
                 }
             }
             if (talkCount == 0 && annotations.isNotEmpty() && streaming == null) {

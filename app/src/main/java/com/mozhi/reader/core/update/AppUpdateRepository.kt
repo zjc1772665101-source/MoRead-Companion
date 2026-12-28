@@ -63,10 +63,14 @@ class AppUpdateRepository @Inject constructor(
         mutableState.value = mutableState.value.copy(checking = true, error = null, upToDate = false, noReleases = false)
         try {
             val releases = withContext(Dispatchers.IO) { fetchReleases() }
-            val latest = selectCompanionRelease(releases)
-            val available = latest?.takeIf {
-                compareVersionNames(it.tag, BuildConfig.VERSION_NAME) > 0 &&
-                    it.versionCode > BuildConfig.VERSION_CODE.toLong()
+            // Selection order matters: a high SemVer with an unusable versionCode
+            // must not cover a lower-but-newer candidate that Android can actually install.
+            val currentCode = BuildConfig.VERSION_CODE.toLong()
+            val available = selectCompanionRelease(releases) {
+                compareVersionNames(it.tag, BuildConfig.VERSION_NAME) > 0 && it.versionCode > currentCode
+            }
+            val latest = available ?: selectCompanionRelease(releases) {
+                compareVersionNames(it.tag, BuildConfig.VERSION_NAME) <= 0 && it.versionCode <= currentCode
             }
             mutableState.value = mutableState.value.copy(
                 checking = false,
@@ -191,8 +195,8 @@ class AppUpdateRepository @Inject constructor(
         val archive = context.packageManager.getPackageArchiveInfo(file.absolutePath, flags)
             ?: error("下载的文件不是有效 APK")
         check(archive.packageName == context.packageName) { "更新包的应用标识不匹配" }
-        check(PackageInfoCompat.getLongVersionCode(archive) == release.versionCode) {
-            "更新包与发布记录的版本号不匹配"
+        check(companionArchiveVersionMatches(release, archive.versionName, PackageInfoCompat.getLongVersionCode(archive))) {
+            "更新包与发布记录的版本号或版本名称不匹配"
         }
         check(archive.applicationInfo?.flags?.and(android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
             "更新包不是正式构建"
@@ -276,8 +280,14 @@ internal fun isCompanionAsset(tag: String, name: String, url: String): Long? {
     return code.takeIf { url == expected }
 }
 
-internal fun selectCompanionRelease(releases: List<GitHubRelease>): UpdateRelease? =
-    releases.mapNotNull { it.toUpdateRelease() }.maxWithOrNull { a, b ->
+internal fun companionArchiveVersionMatches(release: UpdateRelease, versionName: String?, versionCode: Long): Boolean =
+    versionName == release.tag.removePrefix("v") && versionCode == release.versionCode
+
+internal fun selectCompanionRelease(
+    releases: List<GitHubRelease>,
+    eligible: (UpdateRelease) -> Boolean = { true }
+): UpdateRelease? =
+    releases.mapNotNull { it.toUpdateRelease() }.filter(eligible).maxWithOrNull { a, b ->
         val version = compareVersionNames(a.tag, b.tag)
         if (version == 0) a.versionCode.compareTo(b.versionCode) else version
     }

@@ -9,6 +9,20 @@ data class ReaderVisibleReadSnapshot(
     val source: ReaderChapterSource
 )
 
+/** The last successfully mapped range, independent of paint/layout generation.
+ * A same-source forward repaint may keep the older, narrower scope until mapping finishes.
+ * Backward motion or changed source cannot reuse it. */
+internal data class DrawnSourceBoundary(
+    val chapterIndex: Int,
+    val source: ReaderChapterSource,
+    val displayStart: Int?,
+    val displayEnd: Int
+) {
+    fun canRetain(previous: DrawnSourceBoundary): Boolean =
+        chapterIndex > previous.chapterIndex ||
+            (chapterIndex == previous.chapterIndex && source == previous.source && displayEnd >= previous.displayEnd)
+}
+
 /** Only fully drawn source lines/glyphs may extend the scroll viewport's spoiler boundary. */
 internal fun TextPage.visibleReadEnd(clipTop: Float, clipBottom: Float): Int? {
     var end: Int? = null

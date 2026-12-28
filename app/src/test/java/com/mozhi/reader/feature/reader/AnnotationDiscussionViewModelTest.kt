@@ -2,6 +2,11 @@ package com.mozhi.reader.feature.reader
 
 import androidx.lifecycle.viewModelScope
 import com.mozhi.reader.ai.agent.AnnotationDiscussionService
+import com.mozhi.reader.ai.agent.discussionReplyProvenance
+import com.mozhi.reader.core.database.entity.AnnotationReplyEntity
+import com.mozhi.reader.core.retrieval.ReadingScope
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.flow
 import com.mozhi.reader.core.database.entity.AnnotationEntity
 import com.mozhi.reader.core.datastore.ReaderSettingsRepository
 import com.mozhi.reader.core.library.AnnotationRepository
@@ -53,4 +58,41 @@ class AnnotationDiscussionViewModelTest {
             verify(exactly = 0) { service.respond(any(), any(), any()) }
         } finally { vm.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
+
+    @Test fun readerRetreatHidesOldDiscussionAndCancelsPendingReplyButFullReviewKeepsHistory() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val repository=mockk<AnnotationRepository>()
+        val service=mockk<AnnotationDiscussionService>()
+        val settings=mockk<ReaderSettingsRepository>()
+        val early=ReadingScope.upto(3,10)
+        val late=ReadingScope.upto(7,100)
+        val stored=listOf(
+            AnnotationReplyEntity(id=1,annotationId=8,personaId=3,contentMarkdown="EARLY",
+                mediaJson=discussionReplyProvenance(early),createdAt=1),
+            AnnotationReplyEntity(id=2,annotationId=8,personaId=3,contentMarkdown="EIGHT_UNREAD",
+                mediaJson=discussionReplyProvenance(late),createdAt=2),
+            AnnotationReplyEntity(id=3,annotationId=8,personaId=3,contentMarkdown="UNKNOWN_SCOPE",createdAt=3)
+        )
+        every { settings.discussionPersonaId } returns flowOf(null)
+        every { repository.observeReplies(listOf(8)) } returns flowOf(stored)
+        every { service.respond(7,8,3) } returns flow {
+            emit(AnnotationDiscussionService.Event.Text("LATE_STREAM"))
+            awaitCancellation()
+        }
+        val vm=AnnotationDiscussionViewModel(repository,service,settings)
+        try {
+            vm.open(listOf(8),late); runCurrent()
+            assertEquals(listOf("EARLY","EIGHT_UNREAD"),vm.uiState.value.replies.map { it.contentMarkdown })
+            vm.respond(7,8,3); runCurrent()
+            assertNotNull(vm.uiState.value.streaming)
+            vm.open(listOf(8),early); runCurrent()
+            assertEquals(listOf("EARLY"),vm.uiState.value.replies.map { it.contentMarkdown })
+            assertNull(vm.uiState.value.streaming)
+            assertEquals(2,vm.uiState.value.hiddenReplyCount)
+            vm.open(listOf(8));runCurrent()
+            assertEquals(stored,vm.uiState.value.replies)
+            coVerify(exactly=0) { repository.deleteReply(any()) }
+        } finally { vm.viewModelScope.cancel(); Dispatchers.resetMain() }
+    }
+
 }

@@ -3,6 +3,8 @@ package com.mozhi.reader.feature.reader
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mozhi.reader.ai.agent.AnnotationDiscussionService
+import com.mozhi.reader.ai.agent.discussionRepliesInScope
+import com.mozhi.reader.core.retrieval.ReadingScope
 import com.mozhi.reader.core.database.entity.AnnotationEntity
 import com.mozhi.reader.core.database.entity.AnnotationReplyEntity
 import com.mozhi.reader.core.library.AnnotationRepository
@@ -27,7 +29,9 @@ data class DiscussionUiState(
     val streaming: DiscussionStreaming? = null,
     val error: String? = null,
     /** 上次点名过的角色；弹层用它预选，null = 还没点过名。 */
-    val rememberedPersonaId: Long? = null
+    val rememberedPersonaId: Long? = null,
+    val readingScope: ReadingScope? = null,
+    val hiddenReplyCount: Int = 0
 )
 
 /**
@@ -68,14 +72,16 @@ class AnnotationDiscussionViewModel @Inject constructor(
     }
 
     /** 弹层打开时绑定该讨论串（同锚点的全部批注 id）。 */
-    fun open(annotationIds: List<Long>) {
+    fun open(annotationIds: List<Long>, readingScope: ReadingScope? = null) {
         repliesJob?.cancel()
         respondJob?.cancel()
-        mutableState.update { DiscussionUiState(rememberedPersonaId = it.rememberedPersonaId) }
+        streamBuffer.setLength(0)
+        mutableState.update { DiscussionUiState(rememberedPersonaId = it.rememberedPersonaId, readingScope = readingScope) }
         if (annotationIds.isEmpty()) return
         repliesJob = viewModelScope.launch {
             annotationRepository.observeReplies(annotationIds).collect { replies ->
-                mutableState.update { it.copy(replies = replies) }
+                val visible = readingScope?.let { discussionRepliesInScope(replies, it) } ?: replies
+                mutableState.update { it.copy(replies = visible, hiddenReplyCount = replies.size - visible.size) }
             }
         }
     }

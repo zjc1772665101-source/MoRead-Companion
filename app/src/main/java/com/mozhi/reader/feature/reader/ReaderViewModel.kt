@@ -140,6 +140,7 @@ class ReaderViewModel @Inject constructor(
     private var readerVisibilityEpoch = 0L
     private var enqueuedReadyChapter: Int? = null
     private var visibleReadJob: Job? = null
+    private var lastMappedBoundary: com.mozhi.reader.feature.reader.engine.DrawnSourceBoundary? = null
 
     /** 用户已看到书末；只改完成度，不改变保存的续读锚点。 */
     private var reachedEnd = false
@@ -835,31 +836,41 @@ class ReaderViewModel @Inject constructor(
         val source = snapshot.source
         val body = source.displayedBody
         val mode = conversionMode
+        val point = snapshot.displayEnd.coerceIn(0, body.length)
+        val displayStart = (if (mutableState.value.settings.pageMode == PageMode.SCROLL)
+            scrollPaneHolder.visibleSourceRange(chapterIndex)?.first else snapshot.pages.firstOrNull()?.page?.chapterPosition)
+            ?.coerceIn(0, point)
+        val boundary = com.mozhi.reader.feature.reader.engine.DrawnSourceBoundary(chapterIndex, source, displayStart, point)
+        val last = lastMappedBoundary
+        val sameRange = last == boundary
+        val oldCursor = com.mozhi.reader.core.retrieval.LiveReadingCursor.snapshot(bookId)
         visibleReadJob?.cancel()
-        annotationScheduler.noteViewport(bookId,-1,0,0)
-        // The old sentence is no longer trustworthy while the new viewport is being resolved.
-        // Count/budget notices do not contain a particular sentence and remain unaffected.
-        mutableState.update { state -> state.copy(annotationNotice = state.annotationNotice?.takeIf {
-            it.anchoredAnnotationId == null
-        }) }
-        com.mozhi.reader.core.retrieval.LiveReadingCursor.at(bookId,chapterIndex,0)
+        if (!sameRange) {
+            annotationScheduler.noteViewport(bookId,-1,0,0)
+            // Hide sentence-specific prose while a genuinely changed viewport is resolved.
+            mutableState.update { state -> state.copy(annotationNotice = state.annotationNotice?.takeIf {
+                it.anchoredAnnotationId == null
+            }) }
+        }
+        if (last == null || oldCursor == null || !boundary.canRetain(last)) {
+            lastMappedBoundary = null
+            com.mozhi.reader.core.retrieval.LiveReadingCursor.at(bookId,chapterIndex,0)
+        }
         visibleReadJob = viewModelScope.launch {
-            val point = snapshot.displayEnd.coerceIn(0, body.length)
             val anchor = ReaderTextAnchors.create(body, point, point, mode)
             val sourceEnd = sourceOffsetForCapturedPresentation(point, anchor, source) ?: return@launch
             if (readerVisible && readerVisibilityEpoch == epoch && mode == conversionMode && isCurrent()) {
                 mutableState.update { it.copy(visibleSourceChapter = chapterIndex, visibleSourceEnd = sourceEnd,
                     annotationNotice = it.annotationNotice?.takeIf { n -> n.result.chapterIndex == chapterIndex || n.result.dailyBudgetExhausted }) }
+                lastMappedBoundary = boundary
                 com.mozhi.reader.core.retrieval.LiveReadingCursor.at(bookId,chapterIndex,sourceEnd)
                 libraryRepository.markVisibleReadEnd(bookId, chapterIndex, sourceEnd)
                 // On a page flip merely track the viewport. Prefer an existing, grounded thought;
                 // only an opted-in, sustained dwell with no such thought may ask the shared worker.
                 val preferences = settingsRepository.companionAutonomySettings.first()
                 if (!preferences.annotationDwell || !preferences.noticeActive || !mutableState.value.showAiAnnotations) return@launch
-                val displayStart = (if (mutableState.value.settings.pageMode == PageMode.SCROLL)
-                    scrollPaneHolder.visibleSourceRange(chapterIndex)?.first else snapshot.pages.firstOrNull()?.page?.chapterPosition)
-                    ?.coerceIn(0, point) ?: return@launch
-                val firstAnchor = ReaderTextAnchors.create(body, displayStart, displayStart, mode)
+                val startPoint = displayStart ?: return@launch
+                val firstAnchor = ReaderTextAnchors.create(body, startPoint, startPoint, mode)
                 val sourceStart = sourceOffsetForCapturedPresentation(displayStart, firstAnchor, source) ?: return@launch
                 mutableState.update { it.copy(visibleSourceStart = sourceStart) }
                 annotationScheduler.noteViewport(bookId,chapterIndex,sourceStart,sourceEnd)

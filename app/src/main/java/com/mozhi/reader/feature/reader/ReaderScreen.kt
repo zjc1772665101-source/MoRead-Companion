@@ -520,9 +520,16 @@ fun ReaderScreen(
         }.groupBy({ it.first }, { it.second })
         viewModel.contentController.setEmbeddedArt(art)
     }
+    val threadScope = if (companionState.spoilerProtectionEnabled) annotationScope.intersect(readFrontier)
+        else com.mozhi.reader.core.retrieval.ReadingScope.WholeBook
     val threadAnnotations = screenState.annotationThread?.let { key ->
-        visibleAnnotations.filter { it.id in key.annotationIds }
+        visibleAnnotations.filter { it.id in key.annotationIds &&
+            com.mozhi.reader.ai.agent.discussionAnchorAllowed(it, threadScope) }
     }.orEmpty()
+    val threadHiddenByScope = screenState.annotationThread?.let { key ->
+        state.annotations.any { it.id in key.annotationIds &&
+            !com.mozhi.reader.ai.agent.discussionAnchorAllowed(it, threadScope) }
+    } == true
 
     LaunchedEffect(bookId) { companionViewModel.bind(bookId) }
 
@@ -1498,7 +1505,13 @@ fun ReaderScreen(
         val discussionViewModel: AnnotationDiscussionViewModel = hiltViewModel()
         val discussionState by discussionViewModel.uiState.collectAsStateWithLifecycle()
         val threadIds = threadAnnotations.map { it.id }
-        LaunchedEffect(threadIds) { discussionViewModel.open(threadIds) }
+        LaunchedEffect(threadIds, threadScope) { discussionViewModel.open(threadIds, threadScope) }
+        // Filter again before Compose's effect runs: a changed page must not flash even one
+        // frame of the discussion from the previous scope.
+        val safeReplies = com.mozhi.reader.ai.agent.discussionRepliesInScope(discussionState.replies, threadScope)
+        val safeStreaming = discussionState.streaming?.takeIf {
+            threadAnnotations.isNotEmpty() && discussionState.readingScope?.let(threadScope::contains) == true
+        }
         MoReadBottomSheet(
             onDismissRequest = {
                 screenState.annotationThread = null
@@ -1511,8 +1524,10 @@ fun ReaderScreen(
         ) {
             AnnotationDiscussionSheet(
                 annotations = threadAnnotations,
-                replies = discussionState.replies,
-                streaming = discussionState.streaming,
+                replies = safeReplies,
+                streaming = safeStreaming,
+                hiddenByReadingScope = threadHiddenByScope,
+                hiddenReplyCount = discussionState.hiddenReplyCount + discussionState.replies.size - safeReplies.size,
                 error = discussionState.error,
                 personas = companionState.personas,
                 defaultRespondPersonaId = discussionState.rememberedPersonaId
