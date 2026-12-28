@@ -363,7 +363,7 @@ class LibraryRepository @Inject constructor(
         val chapters = bookDao.getChapters(bookId)
         val current = chapters.firstOrNull { it.chapterIndex == chapterIndex }
             ?: error("章节不存在")
-        val body = readChapterText(bookId, current)
+        val body = readChapterForRewrite(bookId, current)
         val start = range.first.coerceIn(0, body.length)
         val endExclusive = (range.last + 1).coerceIn(start, body.length)
         val updated = body.replaceRange(start, endExclusive, replacement)
@@ -372,7 +372,7 @@ class LibraryRepository @Inject constructor(
             ChapterTextInput(
                 index = chapter.chapterIndex,
                 body = if (chapter.chapterIndex == chapterIndex) updated else {
-                    readChapterText(bookId, chapter)
+                    readChapterForRewrite(bookId, chapter)
                 }
             )
         }
@@ -384,7 +384,7 @@ class LibraryRepository @Inject constructor(
         val active = rules.filter { it.enabled && !it.forListenOnly }
         active.forEach { require(it.validationError() == null) { "规则「${it.name}」无效" } }
         val chapters = bookDao.getChapters(bookId)
-        val sources = chapters.map { it.chapterIndex to readChapterText(bookId, it) }
+        val sources = chapters.map { it.chapterIndex to readChapterForRewrite(bookId, it) }
         var matches = 0
         var changed = 0
         val examples = mutableListOf<TextCleanupChange>()
@@ -418,7 +418,7 @@ class LibraryRepository @Inject constructor(
         if (activeRules.isEmpty()) return@withContext 0
         val chapters = bookDao.getChapters(bookId)
         var matches = 0
-        val sources = chapters.map { it.chapterIndex to readChapterText(bookId, it) }
+        val sources = chapters.map { it.chapterIndex to readChapterForRewrite(bookId, it) }
         require(expectedRevision == null || expectedRevision == cleanupRevision(sources)) { "正文已变化，请重新预览后应用" }
         var changed = false
         val inputs = sources.map { (index, body) ->
@@ -525,6 +525,17 @@ class LibraryRepository @Inject constructor(
     /** Same text.mz coordinates as the reader, with explicit retrieval failure semantics. */
     suspend fun readChapterTextStrict(bookId: Long, chapter: ChapterEntity): String {
         val body = textStore.readChapterStrict(bookId, chapter.textByteOffset, chapter.textByteLength)
+        return checkChapterLength(body, chapter)
+    }
+
+    // A display read may legitimately return "" as a placeholder. Never write placeholders back:
+    // if any chapter cannot be verified, leave the entire original text and its index untouched.
+    private suspend fun readChapterForRewrite(bookId: Long, chapter: ChapterEntity): String {
+        val body = textStore.readValidatedChapter(bookId, chapter.textByteOffset, chapter.textByteLength, forRetrieval = false)
+        return checkChapterLength(body, chapter)
+    }
+
+    private fun checkChapterLength(body: String, chapter: ChapterEntity): String {
         if (body.length != chapter.charCount) {
             throw BookTextException("INVALID_TEXT", "章节正文与 UTF-16 坐标元数据不一致")
         }

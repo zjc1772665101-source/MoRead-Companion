@@ -5,6 +5,7 @@ import com.mozhi.reader.ai.client.AiClientFactory
 import com.mozhi.reader.ai.client.AiJson
 import com.mozhi.reader.ai.client.ResolvedChatClient
 import com.mozhi.reader.core.database.MoReadDatabase
+import com.mozhi.reader.core.database.entity.BookEntity
 import com.mozhi.reader.core.database.entity.BookCharacterDossierEntity
 import com.mozhi.reader.core.database.entity.BookCharacterGuideEntity
 import com.mozhi.reader.core.database.entity.BookCharacterPartEntity
@@ -12,6 +13,7 @@ import com.mozhi.reader.core.database.entity.ChapterEntity
 import com.mozhi.reader.core.database.entity.ModelRole
 import com.mozhi.reader.core.library.BookContentMutation
 import com.mozhi.reader.core.library.LibraryRepository
+import com.mozhi.reader.core.retrieval.LiveReadingCursor
 import com.mozhi.reader.core.retrieval.ReadingScope
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -94,7 +96,7 @@ class BookCharactersRepository @Inject constructor(
     /**
      * Metadata only: opening the page and its confirmation never uploads book text.
      *
-     * [progressBounded] 把扫描范围收到 [ReadingScope.uptoProgress]（边界章只送已读部分）；
+     * [progressBounded] 在阅读页以当前实显位置为界；离开页面不扩张确认过的范围。
      * 全书模式保留自己的明确同意，不继承阅读进度边界。
      */
     suspend fun preview(bookId: Long, progressBounded: Boolean = false, quick: Boolean = false): BookCharactersPlan = withContext(Dispatchers.IO) {
@@ -103,7 +105,7 @@ class BookCharactersRepository @Inject constructor(
         val webModel = if (quick && webSearchSettings.current().enabled) runCatching { clients.forRole(ModelRole.CHAT, com.mozhi.reader.ai.client.AiTask.RESEARCH) }.getOrNull() else null
         BookContentMutation.withBook(bookId) {
             val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: error("书籍正文已移除")
-            val scope = if (progressBounded) ReadingScope.uptoProgress(book) else ReadingScope.WholeBook
+            val scope = if (progressBounded) readScope(book) else ReadingScope.WholeBook
             val all = library.getChapters(bookId).filter { it.charCount > 0 }.sortedBy { it.chapterIndex }
             val chapters = if (!progressBounded) all else all.filter { chapter ->
                 scope.allowsChapter(chapter.chapterIndex) &&
@@ -329,7 +331,15 @@ class BookCharactersRepository @Inject constructor(
     private suspend fun validate(plan: BookCharactersPlan) = withContext(Dispatchers.IO) { BookContentMutation.withBook(plan.bookId) { validateLocked(plan) } }
     private suspend fun validateLocked(plan: BookCharactersPlan) {
         currentCoroutineContext().ensureActive()
-        library.getBook(plan.bookId)?.takeIf { it.removedAt == 0L } ?: error("原书已移除，本次提取已停止")
+        val book = library.getBook(plan.bookId)?.takeIf { it.removedAt == 0L } ?: error("原书已移除，本次提取已停止")
+        check(!plan.progressBounded || readScope(book).contains(plan.scope)) { "阅读位置已往回移动，请重新确认人物整理范围" }
         require(library.bookTextRevision(plan.bookId) == plan.revision) { "正文已变化，请重新提取人物" }
+    }
+
+    private fun readScope(book: BookEntity): ReadingScope {
+        val highWater = ReadingScope.uptoProgress(book)
+        // While the page is visible a reread is a tighter boundary. In the background rely on
+        // the confirmed plan and persistent high-water mark, not a page-start resume bookmark.
+        return LiveReadingCursor.snapshot(book.id)?.intersect(highWater) ?: highWater
     }
 }

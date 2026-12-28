@@ -247,6 +247,55 @@ class BookCharactersRepositoryTest {
         assertTrue(client.received.any { "完全没有读到的最后一章" in it })
     }
 
+
+    @Test fun readHereDuringARereadStopsAtTheVisiblePageButExplicitWholeBookStillWorks() = runBlocking {
+        val live = com.mozhi.reader.core.retrieval.LiveReadingCursor
+        currentBook = book.copy(maxReachedChapterIndex = 1, maxReachedCharOffset = texts[1].length)
+        live.at(1, 0, texts[0].length)
+        try {
+            val plan = repository.preview(1, progressBounded = true)
+            assertEquals(1, plan.chapterCount)
+            assertEquals(texts[0].length.toLong(), plan.sourceCharacters)
+            repository.generate(plan)
+            assertTrue(client.received.none { texts[1] in it })
+            assertTrue(client.received.any { texts[0] in it })
+            repository.generate(repository.preview(1))
+            assertTrue(client.received.any { texts[1] in it })
+        } finally { live.leave(1) }
+    }
+
+    @Test fun steppingBackAfterConfirmationStopsBothPipelinesBeforeAnotherRequest() = runBlocking {
+        val live = com.mozhi.reader.core.retrieval.LiveReadingCursor
+        currentBook = book.copy(maxReachedChapterIndex = 1, maxReachedCharOffset = texts[1].length)
+        try {
+            for (quick in listOf(false, true)) {
+                live.at(1, 1, 8)
+                val plan = repository.preview(1, progressBounded = true, quick = quick)
+                live.at(1, 0, texts[0].length)
+                val error = runCatching {
+                    if (quick) repository.generateQuick(plan) else repository.generate(plan)
+                }.exceptionOrNull()
+                assertTrue("A narrower visible scope needs new confirmation", error is IllegalStateException)
+                assertEquals(0, client.requests)
+                assertNull(database.bookCharacterDao().getGuide(1))
+            }
+        } finally { live.leave(1) }
+    }
+
+    @Test fun aRereadWhileTheFirstRequestIsInFlightCannotPublishOrSendTheNextChapter() = runBlocking {
+        val live = com.mozhi.reader.core.retrieval.LiveReadingCursor
+        currentBook = book.copy(maxReachedChapterIndex = 1, maxReachedCharOffset = texts[1].length)
+        live.at(1, 1, texts[1].length)
+        try {
+            val plan = repository.preview(1, progressBounded = true)
+            client.onStream = { live.at(1, 0, texts[0].length) }
+            assertTrue(runCatching { repository.generate(plan) }.isFailure)
+            assertEquals(1, client.requests)
+            assertTrue(client.received.none { texts[1] in it })
+            assertNull(database.bookCharacterDao().getGuide(1))
+        } finally { live.leave(1) }
+    }
+
     private suspend fun CoroutineScope.pauseAfterFirstPart(): Job {
         val entered = CompletableDeferred<Unit>()
         val before = client.requests

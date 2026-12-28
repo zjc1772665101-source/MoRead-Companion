@@ -75,12 +75,17 @@ class BookTextStore @Inject constructor(
 
     /** Retrieval must distinguish missing/invalid text from a legitimate empty chapter. No stale cache. */
     suspend fun readChapterStrict(bookId: Long, byteOffset: Long, byteLength: Int): String =
+        readValidatedChapter(bookId, byteOffset, byteLength, forRetrieval = true)
+
+    // Editing already supports chapters larger than the retrieval budget. Keep strict decoding
+    // and real range checks for both without imposing an AI-resource limit on a user's book.
+    internal suspend fun readValidatedChapter(bookId: Long, byteOffset: Long, byteLength: Int, forRetrieval: Boolean): String =
         withContext(Dispatchers.IO) {
             val file = textFile(bookId)
             if (!file.isFile || byteOffset < 0 || byteLength < 0) {
                 throw BookTextException("SOURCE_MISSING", "规范正文尚未就绪或已缺失")
             }
-            if (byteLength > MAX_STRICT_CHAPTER_BYTES) {
+            if (forRetrieval && byteLength > MAX_STRICT_CHAPTER_BYTES) {
                 throw BookTextException("RESOURCE_LIMIT", "章节超过本地读取上限（8 MiB）")
             }
             currentCoroutineContext().ensureActive()
