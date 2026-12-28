@@ -9,9 +9,11 @@ class StoryMapResumeTest {
     @Test fun simultaneousChaptersNeverSkipAHoleAndResumeFromStoredResults() = runTest {
         val saved = mutableSetOf<Int>()
         val billed = mutableListOf<Int>()
+        val visited = mutableListOf<Int>()
         var cursor = 0
         var broken = true
         suspend fun pass() = BookMapPass.run(20, cursor, {}, { index ->
+            visited += index
             if (index !in saved) {
                 billed += index
                 kotlinx.coroutines.delay(if (index % 2 == 0) 100L else 20L)
@@ -20,13 +22,31 @@ class StoryMapResumeTest {
             }
         }, { cursor = it }, { false }, { 3 })
         assertTrue(runCatching { pass() }.isFailure)
-        assertEquals(3, cursor)
+        assertEquals(4, cursor)
         assertTrue(5 in saved)
+        assertFalse(4 in saved)
         broken = false
         pass()
         assertEquals(20, cursor)
+        assertEquals(1, visited.count { it == 3 })
+        assertEquals(2, visited.count { it == 5 })
         assertEquals(21, billed.size)
         assertEquals(2, billed.count { it == 4 })
+    }
+
+    @Test fun firstChapterFailureCheckpointsTheAttemptWithoutSkippingTheHole() = runTest {
+        val saved = mutableListOf<Int>()
+        val completed = mutableSetOf<Int>()
+        val failure = IllegalStateException("failed chapter")
+        val result = runCatching {
+            BookMapPass.run(4, 0, {}, { chapter ->
+                if (chapter == 0) throw failure
+                completed += chapter
+            }, { saved += it }, { true }, { 3 })
+        }
+        assertSame(failure, result.exceptionOrNull())
+        assertEquals(listOf(0), saved)
+        assertEquals(setOf(1, 2), completed)
     }
 
     @Test fun twentyChapterSyntheticRunPreservesAllWorkAndReducesElapsedTime() = runTest {

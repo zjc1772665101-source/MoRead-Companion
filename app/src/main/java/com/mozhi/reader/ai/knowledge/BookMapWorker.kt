@@ -70,11 +70,12 @@ internal object BookMapPass {
                     catch (e: Exception) { e }
                 } }.awaitAll()
             }
-            results.forEach { error ->
-                if (error != null) throw error
-                i++
-            }
+            val failedAt = results.indexOfFirst { it != null }
+            i += if (failedAt < 0) results.size else failedAt
+            // Persist the completed prefix and attempt statistics even if this window failed.
+            // Chapters after a hole remain stored individually and are rechecked on resume.
             save(i)
+            if (failedAt >= 0) throw checkNotNull(results[failedAt])
             if(i<total && shouldYield()) return Outcome.Yield
         }
         return Outcome.Done
