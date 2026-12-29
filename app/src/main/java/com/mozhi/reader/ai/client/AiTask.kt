@@ -48,12 +48,19 @@ enum class AiTask(val role: ModelRole, val title: Int) {
             .putString("$name.effort", effort).apply()
     }
     private fun preferences(context: Context) =
-        context.getSharedPreferences("ai_task_settings", Context.MODE_PRIVATE)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     companion object {
+        internal const val PREFS_NAME = "ai_task_settings"
+        internal const val KEY_FOLLOW_READING = "followReading"
+
+        private fun JsonObject.primitiveOrNull(key: String): JsonPrimitive? =
+            this[key]?.takeUnless { it is JsonNull }?.jsonPrimitive
+
         /** Only export task routing fields: never serialize an entire preferences directory. */
         internal fun backupSettings(context: Context): JsonObject = buildJsonObject {
             put("mapLimit", mapLimit(context))
+            put("mapPreset", mapPreset(context))
             put("mapChapters", mapBatch(context).chapters)
             put("mapChars", mapBatch(context).chars)
             entries.forEach { task ->
@@ -66,26 +73,54 @@ enum class AiTask(val role: ModelRole, val title: Int) {
             val edit = MAP.preferences(context).edit()
             entries.forEach { task ->
                 val key = "${task.name}.model"
-                val model = data?.get(key)?.jsonPrimitive?.long
+                val model = data?.primitiveOrNull(key)?.long
                 require(model == null || model > 0L)
                 if (model == null) edit.remove(key) else edit.putLong(key, model)
                 // Old backups have no task routing information. Inherit restored models rather
                 // than reusing a model ID from a different catalog; keep device effort defaults.
                 if (data != null) {
-                    val effort = data["${task.name}.effort"]?.jsonPrimitive?.content
+                    val effort = data.primitiveOrNull("${task.name}.effort")?.content
                     require(effort == null || effort in listOf("default","none") || ReasoningEffort.fromWire(effort) != null)
                     edit.putString("${task.name}.effort", effort)
                 }
             }
-            if (data != null) edit.putInt("mapLimit", (data["mapLimit"]?.jsonPrimitive?.int ?: 3).coerceIn(1, MAP_MAX))
-            val defaults = MapBatchPolicy()
-            edit.putInt("mapChapters", (data?.get("mapChapters")?.jsonPrimitive?.int ?: defaults.chapters).coerceIn(MAP_CHAPTERS))
-            edit.putInt("mapChars", (data?.get("mapChars")?.jsonPrimitive?.int ?: defaults.chars).coerceIn(MAP_CHARS))
+            if (data != null) {
+                val limit = data.primitiveOrNull("mapLimit")?.int
+                val chapters = data.primitiveOrNull("mapChapters")?.int
+                val chars = data.primitiveOrNull("mapChars")?.int
+                val preset = data.primitiveOrNull("mapPreset")?.content
+                val hasExplicitBatch = limit != null || chapters != null || chars != null
+                val defaults = MapBatchPolicy()
+                edit.putInt("mapLimit", (limit ?: MAP_MAX).coerceIn(1, MAP_MAX))
+                edit.putString(
+                    "mapPreset",
+                    preset?.takeIf { it in presets }
+                        ?: if (hasExplicitBatch || preset != null) "custom" else "balanced"
+                )
+                edit.putInt("mapChapters", (chapters ?: defaults.chapters).coerceIn(MAP_CHAPTERS))
+                edit.putInt("mapChars", (chars ?: defaults.chars).coerceIn(MAP_CHARS))
+            }
+            // Background spending requires local consent, even after restoring another library.
+            edit.putBoolean(KEY_FOLLOW_READING, false)
             check(edit.commit()) { "无法还原 AI 任务设置" }
         }
 
         const val MAP_MAX = 8
-        internal val MAP_CHAPTERS = 2..4096
+        private val presets = setOf("fine", "balanced", "fast", "custom")
+        fun mapPreset(context: Context): String {
+            val prefs = MAP.preferences(context)
+            return prefs.getString("mapPreset", null)?.takeIf { it in presets }
+                ?: if (prefs.contains("mapChapters") || prefs.contains("mapLimit") || prefs.contains("mapChars")) "custom" else "balanced"
+        }
+        fun setMapPreset(context: Context, value: String) {
+            require(value in presets)
+            MAP.preferences(context).edit().putString("mapPreset", value).apply()
+        }
+        fun followReading(context: Context) = MAP.preferences(context).getBoolean(KEY_FOLLOW_READING, false)
+        fun setFollowReading(context: Context, enabled: Boolean) {
+            MAP.preferences(context).edit().putBoolean(KEY_FOLLOW_READING, enabled).apply()
+        }
+        internal val MAP_CHAPTERS = 1..4096
         internal val MAP_CHARS = 1000..2_000_000
         internal fun mapBatch(context: Context): MapBatchPolicy {
             val prefs = MAP.preferences(context)
@@ -97,7 +132,7 @@ enum class AiTask(val role: ModelRole, val title: Int) {
             MAP.preferences(context).edit().putInt("mapChapters", chapters.coerceIn(MAP_CHAPTERS))
                 .putInt("mapChars", chars.coerceIn(MAP_CHARS)).apply()
         }
-        fun mapLimit(context: Context) = MAP.preferences(context).getInt("mapLimit", 3).coerceIn(1,MAP_MAX)
+        fun mapLimit(context: Context) = MAP.preferences(context).getInt("mapLimit", MAP_MAX).coerceIn(1,MAP_MAX)
         fun setMapLimit(context: Context, value: Int) {
             MAP.preferences(context).edit().putInt("mapLimit", value.coerceIn(1,MAP_MAX)).apply()
         }

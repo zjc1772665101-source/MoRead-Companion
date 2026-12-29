@@ -9,9 +9,9 @@ import java.time.LocalDate
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 
 data class ProactiveAnnotationQuotaState(
     val epochDay: Long,
@@ -42,7 +42,7 @@ internal fun evaluateProactiveAnnotationQuota(
     requestImages: Boolean
 ): Pair<ProactiveAnnotationQuotaState, ProactiveAnnotationAllowance> {
     val effective = limits.normalized()
-    val current = if (state.epochDay == today) state else ProactiveAnnotationQuotaState(today)
+    val current = if (state.epochDay >= today) state else ProactiveAnnotationQuotaState(today)
     val dailyExhausted = !effective.dailyUnlimited && current.annotationCount >= effective.dailyMax
     if (dailyExhausted) {
         return current to ProactiveAnnotationAllowance(accepted = false)
@@ -100,13 +100,14 @@ class ProactiveAnnotationQuota @Inject constructor(
         today: Long = LocalDate.now().toEpochDay()
     ) {
         dataStore.edit { preferences ->
-            if ((preferences[DAY] ?: today) != today) {
+            val ledgerDay = preferences[DAY] ?: today
+            if (ledgerDay < today) {
                 preferences[ANNOTATIONS] = 0
                 preferences[VOICES] = 0
                 preferences[IMAGES] = 0
                 preferences[IMAGE_FAILURES] = 0
             }
-            preferences[DAY] = today
+            preferences[DAY] = maxOf(ledgerDay, today)
             // 计数只累加、按天归零。旧版本会 coerceAtMost 到硬编码的 10/3/3——
             // 限额一旦可配，那种夹值就是错的。
             preferences[ANNOTATIONS] = (preferences[ANNOTATIONS] ?: 0) + annotations
@@ -118,7 +119,7 @@ class ProactiveAnnotationQuota @Inject constructor(
     /** 一次已扣额度的配图没有画出来；只记数，不退额度（失败的请求多半也已经计费）。 */
     suspend fun recordImageFailure(today: Long = LocalDate.now().toEpochDay()) {
         dataStore.edit { preferences ->
-            if ((preferences[DAY] ?: today) != today) return@edit
+            if ((preferences[DAY] ?: today) < today) return@edit
             preferences[IMAGE_FAILURES] = (preferences[IMAGE_FAILURES] ?: 0) + 1
         }
     }
@@ -127,13 +128,17 @@ class ProactiveAnnotationQuota @Inject constructor(
         dataStore.data.first().toState(today)
 
     /** 设置页用：当天的语音、配图用量随生成实时更新。跨天后的旧计数读成 0。 */
-    fun observe(): Flow<ProactiveAnnotationQuotaState> =
-        dataStore.data.map { it.toState(LocalDate.now().toEpochDay()) }.distinctUntilChanged()
+    fun observe(): Flow<ProactiveAnnotationQuotaState> = observe(readingDays())
+
+    internal fun observe(days: Flow<LocalDate>): Flow<ProactiveAnnotationQuotaState> =
+        combine(dataStore.data, days) { preferences, day -> preferences.toState(day.toEpochDay()) }
+            .distinctUntilChanged()
 
     private fun Preferences.toState(today: Long): ProactiveAnnotationQuotaState {
-        if ((this[DAY] ?: today) != today) return ProactiveAnnotationQuotaState(today)
+        val ledgerDay = this[DAY] ?: today
+        if (ledgerDay < today) return ProactiveAnnotationQuotaState(today)
         return ProactiveAnnotationQuotaState(
-            epochDay = today,
+            epochDay = ledgerDay,
             annotationCount = this[ANNOTATIONS] ?: 0,
             voiceCount = this[VOICES] ?: 0,
             imageCount = this[IMAGES] ?: 0,

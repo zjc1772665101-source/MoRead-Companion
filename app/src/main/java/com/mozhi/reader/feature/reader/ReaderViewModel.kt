@@ -11,6 +11,9 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mozhi.reader.ai.companion.ProactiveAnnotationScheduler
+import com.mozhi.reader.ai.companion.ManualAnnotationApproval
+import com.mozhi.reader.ai.companion.ManualAnnotationRequest
+import com.mozhi.reader.ai.companion.ManualAnnotationResult
 import com.mozhi.reader.ai.companion.ProactiveAnnotationNoticeComposer
 import com.mozhi.reader.ai.companion.annotationNoticeEligible
 import com.mozhi.reader.ai.companion.dailyAnnotationBudgetNotice
@@ -22,6 +25,9 @@ import com.mozhi.reader.core.database.entity.BookmarkEntity
 import com.mozhi.reader.core.database.entity.BookTocEntryEntity
 import com.mozhi.reader.core.database.entity.ChapterEntity
 import com.mozhi.reader.core.database.entity.IllustrationEntity
+import com.mozhi.reader.core.datastore.AnnotationDisplay
+import com.mozhi.reader.core.datastore.AnnotationPreparation
+import com.mozhi.reader.core.datastore.BookProactiveAnnotationLimits
 import com.mozhi.reader.core.datastore.ChineseConversionMode
 import com.mozhi.reader.core.datastore.PageTurnAnimation
 import com.mozhi.reader.core.datastore.PendingReaderFont
@@ -110,7 +116,8 @@ class ReaderViewModel @Inject constructor(
     private val chapterPresenter: ChineseChapterPresenter,
     private val chineseTextConverter: ChineseTextConverter,
     private val paragraphTranslations: ParagraphTranslationRepository,
-    private val translationClients: AiClientFactory
+    private val translationClients: AiClientFactory,
+    private val readingMap: ReadingMapScheduler
 ) : ViewModel(), ReaderContentController.Listener {
     private val bookId: Long = savedStateHandle.requireBookId()
 
@@ -169,7 +176,15 @@ class ReaderViewModel @Inject constructor(
     private var readerVisibilityEpoch = 0L
     private var enqueuedReadyChapter: Int? = null
     private var visibleReadJob: Job? = null
+    private var viewportAnnotationJob: Job? = null
+    private var jumpAnnotationJob: Job? = null
+    private val annotationJumpWait = AnnotationJumpWait()
+    private var annotationTextVisible = false
     private var lastMappedBoundary: com.mozhi.reader.feature.reader.engine.DrawnSourceBoundary? = null
+
+    internal data class AnnotationOverage(val request: ManualAnnotationRequest, val confirmation: ManualAnnotationResult.ConfirmOverage)
+    private val mutableAnnotationOverage = MutableStateFlow<AnnotationOverage?>(null)
+    internal val annotationOverage = mutableAnnotationOverage.asStateFlow()
 
     /** 用户已看到书末；只改完成度，不改变保存的续读锚点。 */
     private var reachedEnd = false
@@ -245,6 +260,8 @@ class ReaderViewModel @Inject constructor(
     private fun observeAnnotationNotices() {
         viewModelScope.launch {
             settingsRepository.companionAutonomySettings.collect { autonomy ->
+                mutableState.update { it.copy(annotationDisplay = autonomy.annotationDisplay,
+                    annotationLimits = autonomy.annotationLimitsFor(bookId), annotationAppendCount = autonomy.annotationAppendCount) }
                 if (!autonomy.noticeActiveFor(bookId) ||
                     !autonomy.annotationDwell && mutableState.value.annotationNotice?.anchoredAnnotationId != null)
                     dismissAnnotationNotice()
@@ -270,6 +287,69 @@ class ReaderViewModel @Inject constructor(
                     result.personaId in latest.annotationPersonasFor(annotationScheduler.currentReadingPersona())) {
                     mutableState.update { it.copy(annotationNotice = ReaderAnnotationNotice(result, text)) }
                 }
+            }
+        }
+    }
+
+    fun setAnnotationDisplay(display: AnnotationDisplay) {
+        if (mutableState.value.annotationDisplay == display) return
+        viewModelScope.launch { settingsRepository.setAnnotationDisplay(display) }
+    }
+
+    fun setAnnotationPreparation(mode: AnnotationPreparation) {
+        viewModelScope.launch {
+            val autonomy = settingsRepository.companionAutonomySettings.first()
+            val currentLimits = autonomy.annotationLimitsFor(bookId)
+            if (AnnotationPreparation.from(currentLimits) == mode) return@launch
+            val existing = autonomy.annotationLimitsByBook[bookId]
+            settingsRepository.setCompanionAnnotationLimitsForBook(
+                bookId,
+                BookProactiveAnnotationLimits(
+                    enabled = true,
+                    limits = mode.applyTo(currentLimits),
+                    activation = existing?.activation
+                )
+            )
+        }
+    }
+
+    internal fun setAnnotationAppendCount(count: Int) {
+        viewModelScope.launch { settingsRepository.setAnnotationAppendCount(count) }
+    }
+
+    internal fun requestManualAnnotations(includeNext: Boolean = false, append: Boolean = false) {
+        val state = mutableState.value
+        if (!state.isContentReady || state.annotationGenerationRunning || mutableAnnotationOverage.value != null) return
+        val sourceOffset = state.visibleSourceStart.takeIf { state.visibleSourceChapter == state.currentChapterIndex } ?: 0
+        val request = ManualAnnotationRequest(state.currentChapterIndex, sourceOffset, includeNext,
+            state.annotationAppendCount.takeIf { append })
+        generateManualAnnotations(request, null)
+    }
+
+    internal fun answerAnnotationOverage(confirmed: Boolean) {
+        val pending = mutableAnnotationOverage.value ?: return
+        mutableAnnotationOverage.value = null
+        if (confirmed && pending.request.chapterIndex == mutableState.value.currentChapterIndex) {
+            generateManualAnnotations(pending.request, pending.confirmation.approval)
+        }
+    }
+
+    private fun generateManualAnnotations(request: ManualAnnotationRequest, approval: ManualAnnotationApproval?) {
+        mutableState.update { it.copy(annotationGenerationRunning = true) }
+        viewModelScope.launch {
+            try {
+                when (val result = annotationScheduler.generateManually(bookId, request, approval)) {
+                    is ManualAnnotationResult.ConfirmOverage -> if (readerVisible && request.chapterIndex == mutableState.value.currentChapterIndex) {
+                        mutableAnnotationOverage.value = AnnotationOverage(request, result)
+                    }
+                    is ManualAnnotationResult.Completed -> eventChannel.send(ReaderEvent.ShowLocalizedMessage(UiText.of(
+                        if (result.failed) R.string.annotation_upgrade_manual_failed else R.string.annotation_upgrade_manual_added, result.created)))
+                    ManualAnnotationResult.Unavailable -> if (readerVisible) {
+                        eventChannel.send(ReaderEvent.ShowLocalizedMessage(UiText.of(R.string.annotation_upgrade_manual_unavailable)))
+                    }
+                }
+            } finally {
+                mutableState.update { it.copy(annotationGenerationRunning = false) }
             }
         }
     }
@@ -728,7 +808,6 @@ class ReaderViewModel @Inject constructor(
             return
         }
         if (contentController.isReady) {
-            enqueueReadyChapter()
             mutableState.update {
                 it.copy(
                     isContentReady = true,
@@ -743,8 +822,10 @@ class ReaderViewModel @Inject constructor(
         previousPosition = null
         enqueuedReadyChapter = null
         visibleReadJob?.cancel()
+        lastMappedBoundary = null
+        pauseAnnotationViewport()
         dismissAnnotationNotice()
-        mutableState.update { it.copy(isContentReady = false, readingProgress = contentController.bookProgress()) }
+        mutableState.update { it.copy(isContentReady = false, annotationViewportReady = false, readingProgress = contentController.bookProgress()) }
     }
 
     override fun onContentError(chapterIndex: Int, error: Throwable) {
@@ -768,6 +849,20 @@ class ReaderViewModel @Inject constructor(
             chapterIndex, pageIndex, pageCount,
             lastPageVisible = contentController.isLastPageReady()
         )
+        if (previous != null && chapterIndex != previous.chapterIndex) {
+            mutableAnnotationOverage.value = null
+            viewportAnnotationJob?.cancel()
+            if (annotationJumpWait.chapter != null || !contentController.positionChangeIsSequential || chapterIndex < previous.chapterIndex) {
+                jumpAnnotationJob?.cancel()
+                annotationJumpWait.navigateTo(chapterIndex)
+                if (readerVisible) {
+                    val lastFullyRead = if (!contentController.positionChangeIsSequential && chapterIndex > previous.chapterIndex) {
+                        if (previous.lastPageVisible) previous.chapterIndex else previous.chapterIndex - 1
+                    } else null
+                    annotationScheduler.deferAutomatic(bookId, chapterIndex, lastFullyRead)
+                }
+            }
+        }
         if (
             previous != null &&
             chapterIndex == previous.chapterIndex + 1 &&
@@ -775,12 +870,15 @@ class ReaderViewModel @Inject constructor(
             previous.lastPageVisible
         ) {
             annotationScheduler.onChapterCompleted(bookId, previous.chapterIndex)
+            readingMap.completed(bookId, previous.chapterIndex)
         }
         enqueueReadyChapter()
         mutableState.update {
             it.copy(
                 currentChapterIndex = chapterIndex,
                 currentCharOffset = charOffset,
+                annotationViewportReady = it.annotationViewportReady &&
+                    previous?.let { position -> position.chapterIndex == chapterIndex && position.pageIndex == pageIndex } == true,
                 pageIndex = pageIndex,
                 pageCount = pageCount,
                 readingProgress = if (reachedEnd) 1f else bookProgress,
@@ -799,6 +897,7 @@ class ReaderViewModel @Inject constructor(
         if (reachedEnd) return
         reachedEnd = true
         annotationScheduler.onChapterCompleted(bookId, contentController.chapterIndex)
+        readingMap.completed(bookId, contentController.chapterIndex)
         mutableState.update { it.copy(readingProgress = 1f) }
         progressSaveJob?.cancel()
         progressSaveJob = viewModelScope.launch {
@@ -814,24 +913,83 @@ class ReaderViewModel @Inject constructor(
         if (readerVisible == visible) return
         readerVisible = visible
         readerVisibilityEpoch++
-        if (visible) annotationScheduler.setReaderBook(bookId) else {
+        if (visible) {
+            annotationScheduler.setReaderBook(bookId)
+            annotationJumpWait.chapter?.let { annotationScheduler.deferAutomatic(bookId, it) }
+        } else {
             com.mozhi.reader.core.retrieval.LiveReadingCursor.leave(bookId)
             annotationScheduler.clearReaderBook(bookId)
         }
         if (!visible) {
             enqueuedReadyChapter = null
             visibleReadJob?.cancel()
+            mutableAnnotationOverage.value = null
+            pauseAnnotationViewport()
             dismissAnnotationNotice()
         } else enqueueReadyChapter()
+    }
+
+    internal fun setAnnotationTextVisible(visible: Boolean) {
+        if (annotationTextVisible == visible) return
+        annotationTextVisible = visible
+        if (visible && lastMappedBoundary != null) updateAnnotationViewport()
+        if (!visible) pauseAnnotationViewport()
+    }
+
+    private fun pauseAnnotationViewport() {
+        annotationJumpWait.pause(System.nanoTime() / 1_000_000L)
+        jumpAnnotationJob?.cancel()
+        jumpAnnotationJob = null
+        viewportAnnotationJob?.cancel()
+        annotationScheduler.noteViewport(bookId, -1, 0, 0)
     }
 
     /** Cold entry first publishes a placeholder; remember the first ready chapter separately. */
     private fun enqueueReadyChapter() {
         if (!readerVisible || !contentController.isReady) return
         val chapter = contentController.chapterIndex
-        if (enqueuedReadyChapter == chapter) return
+        if (annotationJumpWait.chapter != null || enqueuedReadyChapter == chapter) return
         enqueuedReadyChapter = chapter
         annotationScheduler.onChapterEntered(bookId, chapter)
+    }
+
+    private fun updateAnnotationViewport() {
+        val state = mutableState.value
+        val chapter = state.visibleSourceChapter
+        val start = state.visibleSourceStart
+        val end = state.visibleSourceEnd
+        if (!readerVisible || !annotationTextVisible || !state.annotationViewportReady || chapter != contentController.chapterIndex || end <= start) return
+        annotationScheduler.noteViewport(bookId, chapter, start, end)
+        val wait = annotationJumpWait.visible(chapter, System.nanoTime() / 1_000_000L)
+        if (wait != null) {
+            if (jumpAnnotationJob?.isActive != true) jumpAnnotationJob = viewModelScope.launch {
+                delay(wait)
+                if (readerVisible && annotationTextVisible && chapter == contentController.chapterIndex &&
+                    annotationJumpWait.release(chapter, System.nanoTime() / 1_000_000L)) {
+                    jumpAnnotationJob = null
+                    enqueueReadyChapter()
+                    updateAnnotationViewport()
+                }
+            }
+            return
+        }
+        viewportAnnotationJob?.cancel()
+        val epoch = readerVisibilityEpoch
+        viewportAnnotationJob = viewModelScope.launch {
+            delay(2_500L)
+            val preferences = settingsRepository.companionAutonomySettings.first()
+            if (!preferences.annotationEnabledFor(bookId)) return@launch
+            if (preferences.annotationLiveDecision) {
+                delay(settingsRepository.liveDecisionWaitMillis(preferences.decisionPause, System.currentTimeMillis()))
+            }
+            val current = mutableState.value
+            if (!readerVisible || !annotationTextVisible || readerVisibilityEpoch != epoch || annotationJumpWait.chapter != null ||
+                current.visibleSourceChapter != chapter || current.visibleSourceStart != start || current.visibleSourceEnd != end) return@launch
+            if (preferences.annotationLiveDecision) annotationScheduler.requestLiveDecision(bookId, chapter, start, end)
+            else if (preferences.annotationLimitsFor(bookId).timing == com.mozhi.reader.core.datastore.ProactiveAnnotationTiming.FOLLOW_READING) {
+                annotationScheduler.requestFollowReading(bookId, chapter, start, end)
+            }
+        }
     }
 
     fun dismissAnnotationNotice() {
@@ -877,9 +1035,10 @@ class ReaderViewModel @Inject constructor(
         val oldCursor = com.mozhi.reader.core.retrieval.LiveReadingCursor.snapshot(bookId)
         visibleReadJob?.cancel()
         if (!sameRange) {
+            viewportAnnotationJob?.cancel()
             annotationScheduler.noteViewport(bookId,-1,0,0)
             // Hide sentence-specific prose while a genuinely changed viewport is resolved.
-            mutableState.update { state -> state.copy(annotationNotice = state.annotationNotice?.takeIf {
+            mutableState.update { state -> state.copy(annotationViewportReady = false, annotationNotice = state.annotationNotice?.takeIf {
                 it.anchoredAnnotationId == null
             }) }
         }
@@ -890,45 +1049,17 @@ class ReaderViewModel @Inject constructor(
         visibleReadJob = viewModelScope.launch {
             val anchor = ReaderTextAnchors.create(body, point, point, mode)
             val sourceEnd = sourceOffsetForCapturedPresentation(point, anchor, source) ?: return@launch
+            val sourceStart = displayStart?.let {
+                sourceOffsetForCapturedPresentation(it, ReaderTextAnchors.create(body, it, it, mode), source)
+            } ?: sourceEnd
             if (readerVisible && readerVisibilityEpoch == epoch && mode == conversionMode && isCurrent()) {
-                mutableState.update { it.copy(visibleSourceChapter = chapterIndex, visibleSourceEnd = sourceEnd,
+                mutableState.update { it.copy(visibleSourceChapter = chapterIndex, visibleSourceEnd = sourceEnd, visibleSourceStart = sourceStart,
+                    annotationViewportReady = true,
                     annotationNotice = it.annotationNotice?.takeIf { n -> n.result.chapterIndex == chapterIndex || n.result.dailyBudgetExhausted }) }
                 lastMappedBoundary = boundary
                 com.mozhi.reader.core.retrieval.LiveReadingCursor.at(bookId,chapterIndex,sourceEnd)
+                if (!sameRange || oldCursor == null) updateAnnotationViewport()
                 libraryRepository.markVisibleReadEnd(bookId, chapterIndex, sourceEnd)
-                // On a page flip merely track the viewport. Prefer an existing, grounded thought;
-                // only an opted-in, sustained dwell with no such thought may ask the shared worker.
-                val preferences = settingsRepository.companionAutonomySettings.first()
-                if (!preferences.annotationDwell || !preferences.noticeActiveFor(bookId) ||
-                    !mutableState.value.showAiAnnotations) return@launch
-                val startPoint = displayStart ?: return@launch
-                val firstAnchor = ReaderTextAnchors.create(body, startPoint, startPoint, mode)
-                val sourceStart = sourceOffsetForCapturedPresentation(displayStart, firstAnchor, source) ?: return@launch
-                mutableState.update { it.copy(visibleSourceStart = sourceStart) }
-                annotationScheduler.noteViewport(bookId,chapterIndex,sourceStart,sourceEnd)
-                delay(2_500)
-                fun stillHere() = readerVisible && readerVisibilityEpoch == epoch && mode == conversionMode && isCurrent()
-                    && mutableState.value.showAiAnnotations
-                if (!stillHere()) return@launch
-                val ids = preferences.annotationPersonasFor(annotationScheduler.currentReadingPersona()).toSet()
-                val shown=settingsRepository.seenDwellNotes(bookId)
-                val existing = StoryDwellGate.choose(uiState.value.annotations,ids,chapterIndex,sourceStart,sourceEnd,shown)
-                if (existing == null && preferences.annotationLiveDecision && preferences.noticeActiveFor(bookId) && stillHere())
-                    annotationScheduler.requestLiveDecision(bookId,chapterIndex,sourceStart,sourceEnd)
-                val note = existing ?: kotlinx.coroutines.withTimeoutOrNull(if (preferences.annotationLiveDecision) 65_000L else 18_000L) {
-                    uiState.first { state -> StoryDwellGate.choose(state.annotations, ids, chapterIndex, sourceStart, sourceEnd, shown) != null }
-                        .let { StoryDwellGate.choose(it.annotations, ids, chapterIndex, sourceStart, sourceEnd, shown) }
-                } ?: return@launch
-                if (note.endCharOffset > sourceStart + (sourceEnd - sourceStart) / 2) delay(3_000)
-                val latest = settingsRepository.companionAutonomySettings.first()
-                if (!stillHere() || !latest.annotationDwell || !latest.noticeActiveFor(bookId) ||
-                    note.personaId !in latest.annotationPersonasFor(annotationScheduler.currentReadingPersona())) return@launch
-                val persona = annotationScheduler.dwellPersona(note.personaId ?: return@launch) ?: return@launch
-                if (!stillHere() || !settingsRepository.claimDwell(bookId, note.id, System.currentTimeMillis()) || !stillHere()) return@launch
-                val event = com.mozhi.reader.ai.companion.ProactiveAnnotationBatchResult(bookId, chapterIndex,
-                    persona.name, persona.avatarPath, 1, listOf(note.id), persona.id)
-                mutableState.update { it.copy(annotationNotice = ReaderAnnotationNotice(event,
-                    com.mozhi.reader.ai.knowledge.StoryMap.clip(note.note.trim(), 78), anchoredAnnotationId = note.id)) }
             }
         }
     }

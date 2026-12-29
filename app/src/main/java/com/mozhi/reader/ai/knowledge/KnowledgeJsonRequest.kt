@@ -94,8 +94,8 @@ class KnowledgeJsonRequest @Inject constructor(private val limiter: KnowledgeReq
         const val MAX_OUTPUT_CHARS = 64_000
         private const val MAX_ECHO_CHARS = 6_000
 
-        fun options(model: ResolvedChatClient): ChatOptions = model.options.copy(
-            maxTokens = model.options.maxTokens ?: DEFAULT_MAX_TOKENS)
+        fun options(model: ResolvedChatClient, map: Boolean = false): ChatOptions =
+            if (map) model.options else model.options.copy(maxTokens = model.options.maxTokens ?: DEFAULT_MAX_TOKENS)
 
         /**
          * 按「有没有在出字」限时地收完一次流：首个增量 [FIRST_DELTA_MS]、相邻增量 [IDLE_MS]、总共 [ROUND_MS]。

@@ -28,7 +28,7 @@ class ProactiveAnnotationInterplaySchedulerTest {
         val quota = mockk<ProactiveAnnotationQuota>()
         val autonomy = MutableStateFlow(CompanionAutonomySettings(proactiveAnnotationsEnabled = true,
             annotationPersonaIds = setOf(3, 8), annotationLimits = ProactiveAnnotationLimits(
-                maxPerChapter = 2, dailyMax = ProactiveAnnotationLimits.UNLIMITED)))
+                maxPerChapter = 3, dailyMax = ProactiveAnnotationLimits.UNLIMITED)))
         val scheduler: ProactiveAnnotationScheduler
 
         init {

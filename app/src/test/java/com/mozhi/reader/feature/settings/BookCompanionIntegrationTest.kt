@@ -1,10 +1,20 @@
 package com.mozhi.reader.feature.settings
 
 import android.app.Application
+import android.content.Context
+import androidx.compose.material3.Text
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.performScrollToNode
+import androidx.test.core.app.ApplicationProvider
+import com.mozhi.reader.R
+import com.mozhi.reader.ai.client.AiTask
 import com.mozhi.reader.ai.embedding.BookEmbeddingProgress
 import com.mozhi.reader.ai.embedding.EmbeddingIndexStage
 import com.mozhi.reader.ai.knowledge.BookStoryCoverage
@@ -157,5 +167,107 @@ class BookCompanionIntegrationTest {
         verify(exactly = 1) { vm.retryAnnotations() }
         compose.onNodeWithText("开启阅读批注显示").performClick()
         assertEquals(1, enabledShow)
+    }
+
+    @Test fun storyMapSettingsDialogTogglesFollowReadingAndFourPresets() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences(AiTask.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        val provider = AiProviderEntity(
+            id = 1,
+            name = "示例服务",
+            baseUrl = "https://example.invalid",
+            apiKeyAlias = "test-alias",
+            type = AiProviderType.CHAT,
+            createdAt = 1L
+        )
+        val model = AiModelEntity(
+            id = 10,
+            providerId = 1,
+            modelName = "test-map-model",
+            type = AiModelType.CHAT,
+            createdAt = 1L
+        )
+        val settings = SettingsUiState(
+            isLoaded = true,
+            providers = listOf(provider),
+            models = listOf(model),
+            assignments = mapOf(ModelRole.CHAT to 10L, ModelRole.CHEAP to 10L)
+        )
+        compose.setContent {
+            MoReadTheme {
+                Text(rememberStoryMapSettingsSummary())
+                StoryMapSettingsDialog(state = settings, onDismiss = {})
+            }
+        }
+
+        compose.onNodeWithText("仅手动 · 均衡").assertExists()
+        compose.onNodeWithText("读完自动整理前情").performClick()
+        compose.runOnIdle { assertEquals(true, AiTask.followReading(context)) }
+        compose.onNodeWithText("随读开启 · 均衡").assertExists()
+
+        compose.onNodeWithText("精细").performClick()
+        compose.runOnIdle { assertEquals("fine", AiTask.mapPreset(context)) }
+        compose.onNodeWithText("随读开启 · 精细").assertExists()
+
+        compose.onNodeWithText("高速").performClick()
+        compose.runOnIdle { assertEquals("fast", AiTask.mapPreset(context)) }
+        compose.onNodeWithText("随读开启 · 高速").assertExists()
+
+        compose.onNodeWithText("自定义").performClick()
+        compose.runOnIdle { assertEquals("custom", AiTask.mapPreset(context)) }
+
+        compose.onNodeWithText("高速").performClick()
+        compose.onNodeWithText("展开高级参数").performClick()
+        val parallelTitle = context.getString(R.string.map_parallel)
+        compose.onNodeWithContentDescription(context.getString(R.string.number_stepper_decrease, parallelTitle))
+            .performScrollTo()
+            .performClick()
+        compose.runOnIdle {
+            assertEquals("custom", AiTask.mapPreset(context))
+            assertEquals(7, AiTask.mapLimit(context))
+            assertEquals(64_000, AiTask.mapBatch(context).chars)
+        }
+    }
+
+    @Test fun resolvedStoryMapModelNameRequiresExistingSupportedProvider() {
+        val provider = AiProviderEntity(
+            id = 1,
+            name = "示例服务",
+            baseUrl = "https://example.invalid",
+            apiKeyAlias = "test-alias",
+            type = AiProviderType.CHAT,
+            createdAt = 1L
+        )
+        val validModel = AiModelEntity(
+            id = 10,
+            providerId = 1,
+            modelName = "valid-map-model",
+            type = AiModelType.CHAT,
+            createdAt = 1L
+        )
+        val orphanedModel = AiModelEntity(
+            id = 11,
+            providerId = 999,
+            modelName = "orphaned-model",
+            type = AiModelType.CHAT,
+            createdAt = 1L
+        )
+        val embeddingModel = AiModelEntity(
+            id = 12,
+            providerId = 1,
+            modelName = "embedding-model",
+            type = AiModelType.EMBEDDING,
+            createdAt = 1L
+        )
+        val settings = SettingsUiState(
+            isLoaded = true,
+            providers = listOf(provider),
+            models = listOf(validModel, orphanedModel, embeddingModel),
+            assignments = mapOf(ModelRole.CHEAP to 10L)
+        )
+        assertEquals("valid-map-model", settings.resolvedStoryMapModelName(null))
+        assertEquals("valid-map-model", settings.resolvedStoryMapModelName(10L))
+        assertEquals(null, settings.resolvedStoryMapModelName(11L))
+        assertEquals(null, settings.resolvedStoryMapModelName(12L))
     }
 }

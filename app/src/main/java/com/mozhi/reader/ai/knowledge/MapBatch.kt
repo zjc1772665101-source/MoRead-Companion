@@ -7,16 +7,23 @@ import com.mozhi.reader.ai.client.ChatMessage
 import com.mozhi.reader.ai.client.ChatRole
 import com.mozhi.reader.ai.client.ResolvedChatClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.*
 
 /** The character budget is a packing hint, not a guessed provider context window. */
+@kotlinx.serialization.Serializable
 internal data class MapBatchPolicy(
     val chapters: Int = 128,
     val chars: Int = 32_000,
-    val outputTokens: Int = KnowledgeJsonRequest.DEFAULT_MAX_TOKENS,
-    val thinking: Boolean = false
+    val outputTokens: Int? = null,
+    val thinking: Boolean = false,
+    val parallel: Int = 2,
+    val maxParallel: Int = 8
 ) {
-    val capacity = minOf(chapters, (outputTokens / (if (thinking) 1400 else 1000)).coerceAtLeast(1))
+    val capacity = outputTokens?.let { minOf(chapters, (it / (if (thinking) 1400 else 1000)).coerceAtLeast(1)) } ?: chapters
+
+    fun fits(count: Int, used: Int, length: Int, cap: Int): Boolean =
+        count < minOf(capacity, cap) && length in 4..ChapterKnowledgeCodec.PART_CHARS && length <= chars - used
 
     /** Same greedy boundaries for the cost preview and actual, freshly verified sources. */
     fun end(start: Int, size: Int, cap: Int = capacity, length: (Int) -> Int): Int {
@@ -29,6 +36,21 @@ internal data class MapBatchPolicy(
             i++
         }
         return maxOf(start + 1, i)
+    }
+}
+
+internal enum class MapPreset(val value: String) {
+    FINE("fine"), BALANCED("balanced"), FAST("fast"), CUSTOM("custom");
+
+    fun policy(custom: MapBatchPolicy, limit: Int): MapBatchPolicy = when (this) {
+        FINE -> MapBatchPolicy(chapters = 1, parallel = 1)
+        BALANCED -> MapBatchPolicy(chapters = 128, chars = 32_000, parallel = 2)
+        FAST -> MapBatchPolicy(chapters = 128, chars = 64_000, parallel = 4)
+        CUSTOM -> custom.copy(parallel = minOf(2, limit), maxParallel = limit)
+    }
+
+    companion object {
+        fun from(value: String) = entries.firstOrNull { it.value == value } ?: BALANCED
     }
 }
 
@@ -104,7 +126,7 @@ internal suspend fun streamMapBatch(
             limiter.request {
                 validate()
                 KnowledgeJsonRequest.collectWatched(model.client.chatStream(messages, emptyList(),
-                    KnowledgeJsonRequest.options(model))) { delta ->
+                    KnowledgeJsonRequest.options(model, map = true))) { delta ->
                     if (delta is ChatDelta.Text) {
                         textStarted = true
                         scanner.feed(delta.text) { obj ->
@@ -125,7 +147,12 @@ internal suspend fun streamMapBatch(
             // Never replay the original prompt after a commit, including a stream timeout.
             val overflow = e is MapObjectStream.Oversized || e is AiClientException.Http &&
                 (e.batchTooLarge() || e.code == 200 && textStarted)
-            if (!overflow && (pending.size == plans.size || KnowledgeJsonRequest.retryDelay(e, 0) == null)) throw e
+            val cooldown = KnowledgeJsonRequest.retryDelay(e, 0)
+            if (!overflow && (pending.size == plans.size || cooldown == null)) throw e
+            if (cooldown != null) {
+                kotlinx.coroutines.currentCoroutineContext()[MapRun]?.retry(backoff = true)
+                if (pending.isNotEmpty()) delay(cooldown)
+            }
         }
     }
     return pending.values.toList()

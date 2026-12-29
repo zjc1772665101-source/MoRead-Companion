@@ -1,49 +1,75 @@
 package com.mozhi.reader.feature.reader
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.mozhi.reader.R
 import com.mozhi.reader.ai.knowledge.BookMapConsent
+import com.mozhi.reader.ai.knowledge.BookMapEntryPoint
+import com.mozhi.reader.ai.knowledge.BookMapSelection
 import com.mozhi.reader.ai.knowledge.BookMapWorker
+import com.mozhi.reader.ai.knowledge.MapBookChoices
 import com.mozhi.reader.ai.knowledge.MapBatchPolicy
 import com.mozhi.reader.ai.knowledge.BookStoryCoverage
 import com.mozhi.reader.ai.knowledge.KnowledgeGenerationPlan
 import com.mozhi.reader.core.database.entity.BookEntity
 import com.mozhi.reader.core.database.entity.ChapterEntity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun BookMapControls(
@@ -53,41 +79,63 @@ internal fun BookMapControls(
     coverage: BookStoryCoverage? = null,
     modelConfigured: Boolean = true,
     modelName: String? = null,
-    loadRecap: (suspend () -> com.mozhi.reader.ai.knowledge.KnowledgeSnapshot)? = null
+    loadRecap: (suspend () -> com.mozhi.reader.ai.knowledge.KnowledgeSnapshot)? = null,
+    onOrganizeToc: (() -> Unit)? = null,
+    showExport: Boolean = true,
+    onLocateChapter: ((Int) -> Unit)? = null,
+    mapSettingsSummary: String? = null,
+    onOpenMapSettings: (() -> Unit)? = null
 ) {
     if (book == null || chapters.isEmpty()) return
     val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    val localFailure = stringResource(R.string.map_action_failed)
+    var submissionError by remember(book.id) { mutableStateOf<String?>(null) }
+    var submitting by remember(book.id) { mutableStateOf(false) }
     // The sheet can be previewed without a WorkManager (e.g. visual tests).
     val manager = remember(context) { runCatching { WorkManager.getInstance(context) }.getOrNull() }
     val flow = remember(manager, book.id) { manager?.getWorkInfosForUniqueWorkFlow(BookMapWorker.name(book.id)) }
     val work = flow?.collectAsStateWithLifecycle(emptyList())?.value.orEmpty()
+    val localCoverage = remember(context,book.id,coverage == null) {
+        if (coverage != null) null else runCatching {
+            dagger.hilt.android.EntryPointAccessors.fromApplication(context,BookMapEntryPoint::class.java)
+                .chapterKnowledge().observeCoverage(book.id)
+        }.getOrNull()
+    }?.collectAsStateWithLifecycle(BookStoryCoverage())?.value
     val active = work.firstOrNull { !it.state.isFinished }
     val recent = active ?: work.filter { BookMapWorker.runTagTime(it.tags) != null }
         .maxByOrNull { BookMapWorker.runTagTime(it.tags) ?: Long.MIN_VALUE } ?: work.lastOrNull()
     val data = recent?.let { if (it.state.isFinished) it.outputData else it.progress }
     val count = data?.getInt("n", 0) ?: 0
     val total = data?.getInt("total", 0) ?: 0
-    val durable = coverage?.let { c ->
+    val currentCoverage = coverage ?: localCoverage
+    val durable = currentCoverage?.let { c ->
+        stringResource(R.string.story_map_coverage_complete, c.complete, c.total)
+    } ?: stringResource(R.string.story_map_checking)
+    val coverageDetails = currentCoverage?.let { c ->
         buildString {
-            append(stringResource(R.string.story_map_coverage_complete, c.complete, c.total))
+            append(stringResource(R.string.story_map_coverage_unlocked, c.availableAtCursor))
             if (c.partial > 0) append(stringResource(R.string.story_map_coverage_partial, c.partial))
             if (c.stale > 0) append(stringResource(R.string.story_map_coverage_stale, c.stale))
-            append('\n')
-            append(stringResource(R.string.story_map_coverage_unlocked, c.availableAtCursor))
         }
-    } ?: stringResource(R.string.story_map_checking)
-    val failure = if (recent?.state == WorkInfo.State.FAILED) data?.getString("reason").orEmpty() else ""
+    }
+    val progress = when {
+        active != null && total > 0 -> count.toFloat() / total
+        currentCoverage != null && currentCoverage.total > 0 -> currentCoverage.complete.toFloat() / currentCoverage.total
+        else -> null
+    }
+    val failure = submissionError ?: if (recent?.state == WorkInfo.State.FAILED) {
+        data?.getString("reason")?.takeIf { it.isNotBlank() } ?: stringResource(R.string.story_map_failed_generic)
+    } else ""
     val runtime = when (recent?.state) {
         WorkInfo.State.RUNNING -> stringResource(R.string.story_map_running, count, total.takeIf { it > 0 }?.toString() ?: "…")
         WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> stringResource(R.string.story_map_queued)
-        WorkInfo.State.FAILED -> if (failure.isBlank()) stringResource(R.string.story_map_failed_generic) else null
         WorkInfo.State.CANCELLED -> stringResource(R.string.story_map_paused)
         WorkInfo.State.SUCCEEDED -> stringResource(R.string.story_map_finished_scope)
         else -> null
     }
-    val status = listOfNotNull(
-        durable,
-        runtime,
+    val usage = listOfNotNull(
+        coverageDetails,
         if (data != null && data.getInt("calls", 0) > 0) {
             fun value(key: String) = data.getLong(key, -1).takeIf { it >= 0 }?.toString() ?: "—"
             val reused = data.getInt("reused", 0)
@@ -101,27 +149,57 @@ internal fun BookMapControls(
                     stringResource(R.string.map_speed, speed, kotlin.math.ceil((total-count)/speed).toInt()) else null
             ).joinToString("\n")
         } else null,
-        if (data?.getBoolean("edit", false) == true) stringResource(R.string.map_partial_edit) else null,
+        if (data?.getBoolean("edit", false) == true) stringResource(R.string.map_partial_edit) else null
+    ).joinToString("\n")
+    val notice = listOfNotNull(
         failure.takeIf { it.isNotBlank() },
         if (!modelConfigured) stringResource(R.string.story_map_no_model) else null
     ).joinToString("\n")
-    var routes by remember(book.id) { mutableStateOf(emptyList<String>()) }
+    val canResume = recent?.state in listOf(WorkInfo.State.CANCELLED, WorkInfo.State.FAILED) &&
+        BookMapWorker.savedJob(context, book.id) != null
+    val choices = remember(context,book.id) { MapBookChoices(context,book.id) }
+    fun submit(action: suspend () -> Unit) {
+        if (submitting) return
+        submitting = true
+        submissionError = null
+        scope.launch {
+            try { action() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { submissionError = localFailure }
+            finally { submitting = false }
+        }
+    }
     BookMapPanel(
         book = book,
         chapters = chapters,
         palette = palette,
-        status = status,
+        status = if (active != null || currentCoverage == null) runtime ?: durable else durable,
         active = active != null,
-        available = manager != null && modelConfigured,
-        failure = failure,
+        available = manager != null && modelConfigured && !submitting,
+        failure = notice,
         modelName = modelName,
-        pause = { manager?.cancelUniqueWork(BookMapWorker.name(book.id)); Unit },
-        prepare = { BookMapWorker.preview(context, book.id).also { consent -> routes = consent.routes.map { it.second } } },
-        start = { whole, last, end, revision, policy, bands ->
-            BookMapWorker.start(context, book.id, whole, last, end, revision, routes, policy, bands)
-        }
+        pause = { manager?.cancelUniqueWork(BookMapWorker.name(book.id)) },
+        prepare = { BookMapWorker.preview(context, book.id) },
+        start = { selection, routes, policy -> submit { BookMapWorker.start(context, book.id, selection, routes, policy) } },
+        resume = if (canResume) ({ submit {
+            val job = requireNotNull(BookMapWorker.savedJob(context, book.id))
+            val state = BookMapWorker.preview(context,book.id)
+            require(state.revision == job.selection.revision && state.routes.firstOrNull()?.second == job.routes.firstOrNull())
+            BookMapWorker.resume(context,book.id,job)
+        } }) else null,
+        acceptFallback = { choices.allowFallback(it) },
+        saveIgnored = { revision, ignored -> choices.ignore(revision, ignored) },
+        onOrganizeToc = onOrganizeToc,
+        progress = progress,
+        usage = usage,
+        reviewTools = {
+            BookMapReviewControls(book, chapters, recent?.id, recent?.state, active == null && modelConfigured,
+                loadRecap, onLocateChapter, palette)
+        },
+        mapSettingsSummary = mapSettingsSummary,
+        onOpenMapSettings = onOpenMapSettings
     )
-    if (loadRecap != null) {
+    if (loadRecap != null && showExport) {
         val horizontalPadding = if (palette == null) 16.dp else 20.dp
         RecapExportButton(
             book = book,
@@ -133,7 +211,6 @@ internal fun BookMapControls(
         )
     }
 }
-
 internal data class BookMapEstimate(
     val totalItems: Int,
     val cachedItems: Int,
@@ -159,10 +236,9 @@ internal fun estimateBookMapWork(
     var i = 0
     var calls = 0L
     val limit = com.mozhi.reader.ai.knowledge.ChapterKnowledgeCodec.PART_CHARS
-    while (i < target.size) {
-        val until = policy.end(i, target.size) { allowedChars(target[it]) }
-        val length = (i until until).firstOrNull { target[it].chapterIndex !in cachedCompleteChapters }
-            ?.let { allowedChars(target[it]) } ?: 0
+    while (i < pending.size) {
+        val until = policy.end(i, pending.size) { allowedChars(pending[it]) }
+        val length = allowedChars(pending[i])
         if (length >= 4) {
             val parts = 1 + (length - 1) / limit
             calls += parts + KnowledgeGenerationPlan.mergeCalls(parts)
@@ -178,6 +254,7 @@ internal fun estimateBookMapWork(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BookMapPanel(
     book: BookEntity,
@@ -189,13 +266,24 @@ internal fun BookMapPanel(
     failure: String,
     pause: () -> Unit,
     prepare: suspend () -> BookMapConsent,
-    start: (Boolean, Int, Int, String, MapBatchPolicy, Boolean) -> Unit,
-    modelName: String? = null
+    start: (BookMapSelection, List<String>, MapBatchPolicy) -> Unit,
+    modelName: String? = null,
+    resume: (() -> Unit)? = null,
+    acceptFallback: (String) -> Unit = {},
+    saveIgnored: (String, Set<Int>) -> Unit = { _, _ -> },
+    onOrganizeToc: (() -> Unit)? = null,
+    progress: Float? = null,
+    usage: String = "",
+    reviewTools: @Composable () -> Unit = {},
+    mapSettingsSummary: String? = null,
+    onOpenMapSettings: (() -> Unit)? = null
 ) {
     var open by rememberSaveable(book.id) { mutableStateOf(false) }
     var whole by rememberSaveable(book.id) { mutableStateOf(false) }
-    var strict by rememberSaveable(book.id) { mutableStateOf(false) }
-    var bands by rememberSaveable(book.id) { mutableStateOf(false) }
+    var details by rememberSaveable(book.id) { mutableStateOf(false) }
+    var selected by remember(book.id) { mutableStateOf(emptySet<Int>()) }
+    var ignored by remember(book.id) { mutableStateOf(emptySet<Int>()) }
+    var fallbackAccepted by remember(book.id) { mutableStateOf(false) }
     var consent by remember(book.id) { mutableStateOf<BookMapConsent?>(null) }
     var sourceFailed by remember(book.id) { mutableStateOf(false) }
     var prepareAttempt by remember(book.id) { mutableStateOf(0) }
@@ -203,48 +291,93 @@ internal fun BookMapPanel(
         consent = null
         sourceFailed = false
         if (open) try {
-            consent = prepare()
+            consent = prepare().also { value ->
+                ignored = value.ignored
+                fallbackAccepted = value.fallbackAccepted
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             sourceFailed = true
         }
     }
-    val horizontalPadding = if (palette == null) 16.dp else 20.dp
-    val verticalPadding = if (palette == null) 13.dp else 4.dp
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = verticalPadding)
+    val colors = MaterialTheme.colorScheme
+    val accent = palette?.accent ?: colors.primary
+    val muted = palette?.muted ?: colors.onSurfaceVariant
+    val border = palette?.glassBorder ?: colors.outlineVariant
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = if (palette == null) 16.dp else 0.dp, vertical = 4.dp),
+        shape = MaterialTheme.shapes.large,
+        color = palette?.glass ?: colors.surfaceContainerLow,
+        contentColor = palette?.onBackground ?: colors.onSurface,
+        border = BorderStroke(1.dp, border)
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                stringResource(R.string.story_map_title),
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmall,
-                color = palette?.onBackground ?: MaterialTheme.colorScheme.onSurface
-            )
-            TextButton(
-                onClick = {
-                    if (active) pause() else { whole = false; bands = false; consent = null; sourceFailed = false; open = true }
-                },
-                enabled = active || available,
-                colors = ButtonDefaults.textButtonColors(contentColor = palette?.accent ?: MaterialTheme.colorScheme.primary),
-                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-            ) { Text(stringResource(if (active) R.string.story_map_action_pause else R.string.story_map_action_prepare)) }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                itemVerticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(stringResource(R.string.map_chapter_work), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (resume != null && !active) TextButton(onClick = resume, enabled = available,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp)) {
+                    Text(stringResource(R.string.map_resume_selection))
+                }
+                FilledTonalButton(
+                    onClick = {
+                        if (active) pause() else { whole = false; selected = emptySet(); consent = null; sourceFailed = false; open = true }
+                    },
+                    enabled = active || available,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = palette?.accentContainer ?: colors.secondaryContainer,
+                        contentColor = palette?.accent ?: colors.onSecondaryContainer
+                    ),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) { Text(stringResource(if (active) R.string.story_map_action_pause else R.string.map_fill_backstory)) }
+            }
+            if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, color = muted)
+            if (progress != null) {
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).testTag("book-map-progress"),
+                    color = accent,
+                    trackColor = border
+                )
+            }
+            if (failure.isNotBlank()) Text(failure, style = MaterialTheme.typography.bodySmall, color = colors.error)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (onOpenMapSettings != null) {
+                    val label = mapSettingsSummary?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.map_settings_summary, it) }
+                        ?: stringResource(R.string.map_settings)
+                    AssistChip(onClick = onOpenMapSettings, label = { Text(label) })
+                }
+                if (onOrganizeToc != null && com.mozhi.reader.ai.knowledge.hasFallbackMapToc(book, chapters)) {
+                    AssistChip(onClick = onOrganizeToc, label = { Text(stringResource(R.string.map_organize_toc)) })
+                }
+                reviewTools()
+                if (usage.isNotBlank()) AssistChip(onClick = { details = !details }, label = {
+                    Text(stringResource(if (details) R.string.map_hide_usage else R.string.map_show_usage))
+                })
+            }
+            if (details && usage.isNotBlank()) Text(usage, style = MaterialTheme.typography.bodySmall, color = muted)
         }
-        Text(
-            stringResource(R.string.story_map_shared_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = palette?.muted ?: MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            status,
-            style = MaterialTheme.typography.bodySmall,
-            color = palette?.muted ?: MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
     if (open) {
         val confirmed = consent
+        if (confirmed?.fallbackToc == true && !fallbackAccepted) {
+            AlertDialog(onDismissRequest = { open = false }, title = { Text(stringResource(R.string.map_fallback_title)) },
+                text = { Text(stringResource(if (onOrganizeToc != null) R.string.map_fallback_body else R.string.map_fallback_settings_body)) },
+                confirmButton = { TextButton(onClick = {
+                    if (onOrganizeToc != null) { open = false; onOrganizeToc() }
+                    else open = false
+                }) { Text(stringResource(if (onOrganizeToc != null) R.string.map_organize_toc else android.R.string.cancel)) } },
+                dismissButton = { TextButton(onClick = { acceptFallback(confirmed.revision); fallbackAccepted = true }) {
+                    Text(stringResource(R.string.map_keep_length_sections))
+                } })
+            return
+        }
         val limit = confirmed?.readScope
         val selectedLast = confirmed?.chapters?.filter { whole || (limit != null && limit.allowsChapter(it.chapterIndex)) }
             ?.maxByOrNull { it.chapterIndex }
@@ -253,108 +386,136 @@ internal fun BookMapPanel(
             minOf(selectedLast.charCount,if (last < limit.maxChapterIndex) Int.MAX_VALUE else limit.maxCharOffset)
         else 0
         val target = remember(confirmed, whole, last, end) {
-            confirmed?.chapters.orEmpty().filter {
-                it.chapterIndex <= last && (whole || it.chapterIndex != last || it.charCount == 0 || end > 0)
+            BookMapSelection.targets(confirmed?.chapters.orEmpty(), whole, last, end).filter {
+                it.chapterIndex !in confirmed?.cachedCompleteChapters.orEmpty()
             }
         }
-        val policy = confirmed?.policy?.let { if (strict) it.copy(chapters = 1) else it } ?: MapBatchPolicy()
-        val estimate = remember(confirmed, target, whole, last, end, policy) { confirmed?.let {
-            estimateBookMapWork(target, whole, last, end, it.cachedCompleteChapters, policy)
+        val chosen = remember(target, selected, ignored) { target.filter { it.chapterIndex in selected && it.chapterIndex !in ignored } }
+        val policy = confirmed?.policy ?: MapBatchPolicy()
+        val estimate = remember(confirmed, chosen, whole, last, end, policy) { confirmed?.let {
+            estimateBookMapWork(chosen, whole, last, end, it.cachedCompleteChapters, policy)
         } }
-        val bandRoute = confirmed?.routes?.getOrNull(1)
         val modelLabel = confirmed?.routes?.firstOrNull()?.first ?: modelName?.takeIf { it.isNotBlank() }
             ?: stringResource(R.string.book_companion_model_unassigned)
-        AlertDialog(
+        // A bounded window keeps IME and text-field remeasurement from looping inside AlertDialog.
+        Dialog(
             onDismissRequest = { open = false },
-            title = { Text(stringResource(R.string.story_map_dialog_title)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(stringResource(R.string.story_map_dialog_intro), style = MaterialTheme.typography.bodyMedium)
-                    Spacer(Modifier.height(8.dp))
-                    listOf(
-                        false to stringResource(R.string.story_map_scope_read),
-                        true to stringResource(R.string.story_map_scope_whole)
-                    ).forEach { (option, label) ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 44.dp)
-                                .selectable(selected = whole == option, role = Role.RadioButton, onClick = { whole = option })
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(selected = whole == option, onClick = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(label)
-                        }
-                    }
-                    if (!whole && confirmed != null && target.isNotEmpty()) {
-                        Text(stringResource(R.string.map_read_scope_position,last+1,end), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    MapOption(stringResource(R.string.map_isolate), strict) { strict = it }
-                    Text(stringResource(if (strict || policy.capacity == 1) R.string.map_isolate_hint
-                        else R.string.map_group_hint, policy.capacity, policy.chars), style = MaterialTheme.typography.bodySmall)
-                    if (target.size >= 8) {
-                        if (bandRoute != null) {
-                            MapOption(stringResource(R.string.map_add_bands), bands) { bands = it }
-                            if (bands) Text(stringResource(R.string.map_bands_hint, bandRoute.first),
-                                style = MaterialTheme.typography.bodySmall)
-                        } else Text(stringResource(R.string.map_band_unavailable), style = MaterialTheme.typography.bodySmall)
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    val detailText = when {
-                        confirmed == null && sourceFailed -> stringResource(R.string.story_map_dialog_source_error)
-                        confirmed == null -> stringResource(R.string.story_map_dialog_checking)
-                        target.isEmpty() && !whole -> stringResource(R.string.story_map_dialog_no_read_text)
-                        estimate != null && estimate.pendingItems == 0 ->
-                            stringResource(R.string.story_map_dialog_all_cached, estimate.totalItems, modelLabel)
-                        estimate != null -> stringResource(
-                            R.string.story_map_dialog_estimate,
-                            estimate.totalItems,
-                            estimate.cachedItems,
-                            estimate.pendingItems,
-                            estimate.pendingChars,
-                            estimate.estimatedRequests,
-                            modelLabel
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClickLabel = stringResource(android.R.string.cancel),
+                            onClick = { open = false }
                         )
-                        else -> stringResource(R.string.story_map_dialog_checking)
-                    }
-                    Text(detailText, style = MaterialTheme.typography.bodySmall)
-                    if (confirmed == null && sourceFailed) {
-                        TextButton(onClick = { sourceFailed = false; prepareAttempt++ }) {
-                            Text(stringResource(R.string.map_retry_check))
+                )
+                Box(
+                    Modifier
+                        .safeDrawingPadding()
+                        .imePadding()
+                        .padding(20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                    modifier = Modifier
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                        .pointerInput(Unit) { detectTapGestures { } },
+                    shape = AlertDialogDefaults.shape,
+                    color = AlertDialogDefaults.containerColor,
+                    tonalElevation = AlertDialogDefaults.TonalElevation
+                ) {
+                    Column(Modifier.padding(24.dp)) {
+                        Text(
+                            stringResource(R.string.map_fill_backstory),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = AlertDialogDefaults.titleContentColor
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                            listOf(
+                                false to stringResource(R.string.story_map_scope_read),
+                                true to stringResource(R.string.story_map_scope_whole)
+                            ).forEach { (option, label) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .selectable(selected = whole == option, role = Role.RadioButton, onClick = {
+                                            if (whole != option) selected = emptySet()
+                                            whole = option
+                                        })
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(selected = whole == option, onClick = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(label)
+                                }
+                            }
+                            if (!whole && confirmed != null && target.isNotEmpty()) {
+                                Text(stringResource(R.string.map_read_scope_position,last+1,end), style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (confirmed != null && (target.isNotEmpty() || ignored.isNotEmpty())) {
+                                key(whole, confirmed.revision) {
+                                    BookMapChapterPicker(target, confirmed.toc, selected, ignored, { selected = it }) { next ->
+                                        ignored = next
+                                        saveIgnored(confirmed.revision, next)
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            val detailText = when {
+                                confirmed == null && sourceFailed -> stringResource(R.string.story_map_dialog_source_error)
+                                confirmed == null -> stringResource(R.string.story_map_dialog_checking)
+                                target.isEmpty() -> stringResource(R.string.map_no_missing_chapters)
+                                chosen.isEmpty() -> stringResource(R.string.map_choose_missing)
+                                estimate != null -> stringResource(
+                                    R.string.story_map_dialog_estimate,
+                                    estimate.totalItems,
+                                    estimate.cachedItems,
+                                    estimate.pendingItems,
+                                    estimate.pendingChars,
+                                    estimate.estimatedRequests,
+                                    modelLabel
+                                )
+                                else -> stringResource(R.string.story_map_dialog_checking)
+                            }
+                            Text(detailText, style = MaterialTheme.typography.bodySmall)
+                            if (confirmed == null && sourceFailed) {
+                                TextButton(onClick = { sourceFailed = false; prepareAttempt++ }) {
+                                    Text(stringResource(R.string.map_retry_check))
+                                }
+                            }
+                            if (whole) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(stringResource(R.string.story_map_dialog_whole_warning), style = MaterialTheme.typography.bodySmall)
+                            }
                         }
-                    }
-                    if (whole) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(stringResource(R.string.story_map_dialog_whole_warning), style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (failure.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(failure, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(16.dp))
+                        FlowRow(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                        ) {
+                            TextButton(onClick = { open = false }) { Text(stringResource(R.string.book_companion_cancel)) }
+                            TextButton(
+                                onClick = { confirmed?.let {
+                                    start(BookMapSelection(it.revision,whole,last,end,chosen.map { chapter -> chapter.chapterIndex }),
+                                        it.routes.map { route -> route.second }, policy)
+                                    open = false
+                                } },
+                                enabled = confirmed != null && chosen.isNotEmpty() && available && !active
+                            ) { Text(stringResource(R.string.map_fill_selected,chosen.size)) }
+                        }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { confirmed?.let { start(whole, last, end, it.revision, policy, bands && bandRoute != null && target.size >= 8); open = false } },
-                    enabled = confirmed != null && target.isNotEmpty() && available && !active
-                ) { Text(stringResource(R.string.story_map_dialog_start)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { open = false }) { Text(stringResource(R.string.book_companion_cancel)) }
+                }
             }
-        )
-    }
-}
-
-@Composable
-private fun MapOption(label: String, checked: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
-        .toggleable(checked, role = Role.Checkbox, onValueChange = change), verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked, onCheckedChange = null)
-        Spacer(Modifier.width(8.dp))
-        Text(label)
+        }
     }
 }

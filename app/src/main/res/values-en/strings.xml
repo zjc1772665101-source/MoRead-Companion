@@ -505,7 +505,7 @@
     <string name="reader_menu_syntax">Syntax highlighting</string>
     <string name="reader_menu_tap_zones">Tap zones</string>
     <string name="reader_menu_text_rules">TXT cleanup / replacement rules</string>
-    <string name="reader_menu_reidentify">Re-detect chapters</string>
+    <string name="reader_menu_reidentify">Organize chapters</string>
     <string name="reader_menu_add_bookmark">Add bookmark</string>
     <string name="reader_menu_remove_bookmark">Remove bookmark</string>
     <string name="reader_menu_search">Search in book</string>
@@ -952,7 +952,7 @@
     <string name="book_companion_default_limits_hint">Using default schedule. Editing timing, quota or context below only affects this book.</string>
     <string name="book_companion_used_today_title">Generated today</string>
     <string name="book_companion_used_today_shared">Shared across all books</string>
-    <string name="book_companion_global_scope_note">Pause interactions, personas, prompts and notification styles apply to all books.</string>
+    <string name="book_companion_global_scope_note">Display mode, live decisions, pause interactions, personas, prompts and notification styles apply to all books.</string>
     <string name="book_companion_help_overview">Chat, comments and inline discussions share chapter briefs, full outlines and source quotes in the story map. The companion retrieves details on demand and can broaden the source search when clues are missing. Building recaps and generating comments use their configured models and consume quota. View, edit or export existing recaps in Outlines. Vector search is optional; book settings can return to defaults.</string>
     <string name="story_map_title">Story map</string>
     <string name="story_map_checking">Verifying saved story map…</string>
@@ -991,7 +991,7 @@
     <string name="annotation_purpose">Generates reading comments. Defaults to the lightweight / batch model.</string>
     <string name="embedding_purpose">Optional vector search and cross-conversation memory. Everyday companion features work without it.</string>
     <string name="vector_optional">Optional vector search</string>
-    <string name="vector_assign">No Embedding model assigned</string>
+    <string name="vector_assign">No compatible embedding model is configured</string>
     <string name="vector_wait">Vector search queued</string>
     <string name="vector_indexing">Preparing vector search</string>
     <string name="vector_ready">Vector search ready</string>
@@ -1178,7 +1178,7 @@
     <string name="import_notifications_optional">Enable background import notifications (optional)</string>
     <string name="import_notifications_skipped">Notifications are off. You can still import books.</string>
     <string name="resplit_open_layout">Open typography settings</string>
-    <string name="resplit_menu_entry">Rebuild chapters (local / AI)</string>
+    <string name="resplit_menu_entry">@string/reader_menu_reidentify</string>
     <string name="chat_saving_message">Saving your message…</string>
     <string name="chat_resume_saved">Answer my last message</string>
     <string name="story_map_finished_scope">This preparation run has finished.</string>

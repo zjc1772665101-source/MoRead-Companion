@@ -13,7 +13,7 @@ import com.mozhi.reader.feature.reader.engine.TransientHighlightSpan
 import com.mozhi.reader.feature.reader.engine.ReaderParagraphTranslation
 
 internal enum class ReaderSheet {
-    AUTO_READ, CONTENTS, BOOKMARKS, SETTINGS, SEARCH, REIDENTIFY_CHAPTERS, TEXT_REPLACEMENT_RULES, TAP_ZONES, ENGLISH_LEARNING, DICTIONARY, BILINGUAL, SYNTAX, TITLE_STYLE
+    AUTO_READ, CONTENTS, BOOKMARKS, SETTINGS, SEARCH, REIDENTIFY_CHAPTERS, TEXT_REPLACEMENT_RULES, TAP_ZONES, ENGLISH_LEARNING, DICTIONARY, BILINGUAL, SYNTAX, TITLE_STYLE, ANNOTATIONS
 }
 
 internal data class AnnotationInkFloater(val annotationId: Long, val topPx: Int)

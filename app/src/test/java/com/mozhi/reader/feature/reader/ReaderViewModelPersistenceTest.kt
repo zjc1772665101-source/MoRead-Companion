@@ -478,7 +478,7 @@ class ReaderViewModelPersistenceTest {
                         translationCalls++
                         ResolvedChatClient(translationClient, ChatOptions(), mockk(), "translation")
                     }
-                }
+                }, mockk(relaxed = true)
             )
             viewModel.contentController.updateEnvironment(
                 TypesetSpec(100f, 200f, 25f, 34f, 9f, 9f, 10f, 25f),

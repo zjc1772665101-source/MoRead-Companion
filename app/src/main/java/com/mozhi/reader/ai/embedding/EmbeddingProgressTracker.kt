@@ -1,6 +1,10 @@
 package com.mozhi.reader.ai.embedding
 
+import com.mozhi.reader.R
+import com.mozhi.reader.ai.provider.ModelProtocolRoute
+import com.mozhi.reader.ai.provider.ProviderProtocolPolicy
 import com.mozhi.reader.core.database.dao.AiProviderDao
+import com.mozhi.reader.core.database.entity.AiModelEntity
 import com.mozhi.reader.core.database.entity.ModelRole
 import com.mozhi.reader.core.datastore.BookEmbeddingSettingsStore
 import com.mozhi.reader.core.library.LibraryRepository
@@ -83,16 +87,23 @@ class EmbeddingProgressTracker @Inject constructor(
 
     private val runtime = MutableStateFlow<Map<Long, RuntimeProgress>>(emptyMap())
 
+    // An assignment can survive a provider edit or a capability change; an ID alone cannot run an embedding request.
+    private fun usableModel(): Flow<AiModelEntity?> = combine(
+        providerDao.observeAssignments(), providerDao.observeModels(), providerDao.observeProviders()
+    ) { assignments, models, providers ->
+        val id = assignments.firstOrNull { it.role == ModelRole.EMBEDDING }?.modelId
+        val model = models.firstOrNull { it.id == id } ?: return@combine null
+        val provider = providers.firstOrNull { it.id == model.providerId } ?: return@combine null
+        model.takeIf { ProviderProtocolPolicy.route(provider, it) is ModelProtocolRoute.Embedding }
+    }.distinctUntilChanged()
+
     fun observeBook(bookId: Long): Flow<BookEmbeddingProgress> = combine(
         libraryRepository.observeBook(bookId),
         libraryRepository.observeChapters(bookId),
-        providerDao.observeAssignments(),
-        providerDao.observeModels(),
+        usableModel(),
         combine(runtime, settingsStore.enabledBookIds) { running, enabled -> running to enabled }
-    ) { book, chapters, assignments, models, runtimeAndEnabled ->
+    ) { book, chapters, model, runtimeAndEnabled ->
         val (running, enabledBookIds) = runtimeAndEnabled
-        val modelId = assignments.firstOrNull { it.role == ModelRole.EMBEDDING }?.modelId
-        val model = models.firstOrNull { it.id == modelId }
         val total = chapters.count { it.charCount > 0 }
         val indexed = runCatching {
             VectorQueries.chaptersWithChunks(vectorStore.get(), bookId).size
@@ -115,7 +126,7 @@ class EmbeddingProgressTracker @Inject constructor(
                 stage = EmbeddingIndexStage.NOT_CONFIGURED,
                 indexedChapters = indexed,
                 totalChapters = total,
-                message = "尚未分配 Embedding 模型"
+                message = context.getString(R.string.vector_assign)
             )
 
             current != null -> BookEmbeddingProgress(
@@ -162,13 +173,10 @@ class EmbeddingProgressTracker @Inject constructor(
 
     fun observeLibrary(): Flow<LibraryEmbeddingProgress> = combine(
         libraryRepository.observeBooks(),
-        providerDao.observeAssignments(),
-        providerDao.observeModels(),
+        usableModel(),
         combine(runtime, settingsStore.enabledBookIds) { running, enabled -> running to enabled }
-    ) { books, assignments, models, runtimeAndEnabled ->
+    ) { books, model, runtimeAndEnabled ->
         val (running, enabledBookIds) = runtimeAndEnabled
-        val modelId = assignments.firstOrNull { it.role == ModelRole.EMBEDDING }?.modelId
-        val model = models.firstOrNull { it.id == modelId }
         val indexedByBook = books.associate { book ->
             book.id to runCatching {
                 VectorQueries.chaptersWithChunks(vectorStore.get(), book.id).size
@@ -209,7 +217,7 @@ class EmbeddingProgressTracker @Inject constructor(
             activeBookTitle = active?.bookTitle,
             message = when {
                 selectedBooks.isEmpty() -> context.getString(com.mozhi.reader.R.string.vector_manage)
-                model == null -> "尚未分配 Embedding 模型"
+                model == null -> context.getString(R.string.vector_assign)
                 active != null -> active.message
                 problem != null -> problem.message
                 total > 0 && indexed >= total -> context.getString(com.mozhi.reader.R.string.vector_ready)
@@ -265,15 +273,20 @@ class EmbeddingProgressTracker @Inject constructor(
      * 用户点「重试」时立即进入排队态，而不是等 Worker 真正启动后才有反馈。
      * 用 REPLACE 顶掉可能正在指数退避里睡着的旧任务；重跑是纯增量续跑，已建章节不受影响。
      */
-    fun retry(bookId: Long) {
+    suspend fun retry(bookId: Long) {
+        if (usableModel().first() != null) enqueueRetry(bookId)
+    }
+
+    private fun enqueueRetry(bookId: Long) {
         markQueued(bookId, message = "已加入索引队列")
         scheduler.enqueueForBook(bookId, replaceExisting = true)
     }
 
     suspend fun enable(bookId: Long) {
         require(libraryRepository.getBook(bookId)?.removedAt == 0L) { "正文已移除，不能为保留的记录建立索引" }
+        check(usableModel().first() != null) { context.getString(R.string.vector_assign) }
         settingsStore.setEnabled(bookId, true)
-        retry(bookId)
+        enqueueRetry(bookId)
     }
 
     suspend fun disable(bookId: Long) {
@@ -285,6 +298,7 @@ class EmbeddingProgressTracker @Inject constructor(
 
     suspend fun rebuild(bookId: Long) {
         require(libraryRepository.getBook(bookId)?.removedAt == 0L) { "正文已移除，不能重建索引" }
+        check(usableModel().first() != null) { context.getString(R.string.vector_assign) }
         settingsStore.setEnabled(bookId, true)
         // 清空只在这里做一次，不能交给 Worker：Worker 失败会重试，写在里面的清理会被
         // 重放成「建到一半就清零」的死循环。
@@ -294,6 +308,7 @@ class EmbeddingProgressTracker @Inject constructor(
     }
 
     suspend fun retryAll() {
+        if (usableModel().first() == null) return
         val enabledBookIds = selectedBookIds()
         runtime.update { current ->
             current.mapValues { (_, value) ->
@@ -310,6 +325,7 @@ class EmbeddingProgressTracker @Inject constructor(
     }
 
     suspend fun rebuildAll() {
+        if (usableModel().first() == null) return
         val enabledBookIds = selectedBookIds()
         enabledBookIds.forEach { bookId ->
             runCatching { VectorQueries.removeChunksForBook(vectorStore.get(), bookId) }

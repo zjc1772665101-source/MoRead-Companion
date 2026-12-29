@@ -15,6 +15,7 @@ import com.mozhi.reader.core.library.LibraryRepository
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -78,14 +79,15 @@ internal data class ProactiveBookPolicy(
     val live: Boolean = false,
     val cadence: com.mozhi.reader.core.datastore.LiveCadence = com.mozhi.reader.core.datastore.LiveCadence.BALANCED,
     val decisionCap: Int = cadence.maxDecisions,
-    val decisionPause: Long = cadence.pauseMs
+    val decisionPause: Long = cadence.pauseMs,
+    val priorChapterLimit: Int? = null
 )
 
 internal fun CompanionAutonomySettings.policyFor(bookId: Long, personaId: Long?) = ProactiveBookPolicy(
     annotationEnabledFor(bookId), annotationPersonasFor(personaId), annotationLimitsFor(bookId).copy(dailyMax = todayCap(bookId, false)).normalized(),
     annotationVoiceFor(bookId), annotationImageFor(bookId), annotationPrompts.filter { it.enabled },
     annotationInterplay && annotationPersonasFor(personaId).size > 1,
-    annotationDwell && annotationLiveDecision && noticeActiveFor(bookId), liveCadence, todayCap(bookId, true), decisionPause
+    annotationLiveDecision, liveCadence, todayCap(bookId, true), decisionPause, annotationContextBoundaries[bookId]
 )
 
 /** One worker for the entire process. Queue is bounded to six chapters of the visible book. */
@@ -99,15 +101,33 @@ class ProactiveAnnotationScheduler @Inject constructor(
     private val service: ProactiveAnnotationService,
     @ApplicationScope private val applicationScope: CoroutineScope
 ) {
-    internal suspend fun dwellPersona(id: Long) = personas.getPersona(id)
     // The chat UI already chooses the first card for fresh installs. "Follow current companion"
     // must mean the same thing for comments, even before the person opens the role picker.
     private suspend fun firstReaderPersona(): Long? = personas.getPersonas().firstOrNull()?.id
     internal suspend fun currentReadingPersona(): Long? = settings.activePersonaId.first() ?: firstReaderPersona()
 
     private data class Window(val chapter: Int, val start: Int, val end: Int)
-    private data class Trigger(val bookId: Long, val chapterIndex: Int, val timing: ProactiveAnnotationTiming, val window: Window? = null)
+    private data class Trigger(
+        val bookId: Long,
+        val chapterIndex: Int,
+        val timing: ProactiveAnnotationTiming,
+        val window: Window? = null,
+        val live: Boolean = false,
+        val manual: ManualChapter? = null
+    )
+    private class ManualChapter(val offset: Int, val limit: Int, val revision: String) {
+        var created = 0
+        var failed = false
+        var approvedDay: Long? = null
+    }
+    private class ManualWork(val bookId: Long, val request: ManualAnnotationRequest, val approval: ManualAnnotationApproval?) {
+        val result = CompletableDeferred<ManualAnnotationResult>()
+        var running = false
+    }
     private var viewport: Window? = null
+    private var deferredChapter: Int? = null
+    private val pendingContextLimits = mutableMapOf<Long, Int>()
+    private var manualWork: ManualWork? = null
     fun noteViewport(bookId: Long, chapter: Int, start: Int, end: Int) = synchronized(lock) {
         if (readerBook != bookId) return@synchronized
         viewport = if (chapter >= 0 && end > start && start >= 0) Window(chapter,start,end) else null
@@ -115,22 +135,35 @@ class ProactiveAnnotationScheduler @Inject constructor(
     }
 
     /** Share the regular single writer/ledger, never enqueue a charge merely on a page flip. */
-    fun requestLiveDecision(bookId: Long, chapter: Int, start: Int, end: Int) {
-        val view = Window(chapter,start,end)
+    fun requestLiveDecision(bookId: Long, chapter: Int, start: Int, end: Int) =
+        requestViewportGeneration(bookId, Window(chapter, start, end), live = true)
+
+    internal fun requestFollowReading(bookId: Long, chapter: Int, start: Int, end: Int) =
+        requestViewportGeneration(bookId, Window(chapter, start, end), live = false)
+
+    private fun requestViewportGeneration(bookId: Long, view: Window, live: Boolean) {
         applicationScope.launch {
             val a = settings.companionAutonomySettings.first()
             val p = currentReadingPersona()
             applyPolicy(a,p).forEach(::enqueue)
             val policy = a.policyFor(bookId,p)
             synchronized(lock) {
-                if (!policy.enabled || !policy.live || readerBook != bookId || viewport != view || observedPolicy != policy) return@synchronized
-                val trigger = Trigger(bookId, chapter, policy.limits.timing, view)
-                if (trigger == active || trigger in pending) return@synchronized
+                val trigger = Trigger(bookId, view.chapter, policy.limits.timing, view, live = live)
+                if (!policy.enabled || !wanted(trigger) || observedPolicy != policy || trigger == active || trigger in pending) return@synchronized
                 val following = pending.toList()
                 pending.clear(); pending.add(trigger); pending.addAll(following)
             }
             wake.trySend(Unit)
         }
+    }
+
+    internal suspend fun generateManually(bookId: Long, request: ManualAnnotationRequest, approval: ManualAnnotationApproval?): ManualAnnotationResult {
+        val work = synchronized(lock) {
+            if (readerBook != bookId || manualWork != null) return ManualAnnotationResult.Unavailable
+            ManualWork(bookId, request, approval).also { manualWork = it }
+        }
+        wake.trySend(Unit)
+        return work.result.await()
     }
     private val lock = Any()
     private val pending = linkedSetOf<Trigger>()
@@ -170,6 +203,18 @@ class ProactiveAnnotationScheduler @Inject constructor(
         applicationScope.launch {
             for (ignored in wake) {
                 while (true) {
+                    val manual = synchronized(lock) { manualWork?.takeUnless { it.running }?.also { it.running = true } }
+                    if (manual != null) {
+                        val result = try { runManual(manual) }
+                        catch (_: CancellationException) {
+                            currentCoroutineContext().ensureActive()
+                            ManualAnnotationResult.Completed(0, failed = true)
+                        }
+                        catch (_: Exception) { ManualAnnotationResult.Completed(0, failed = true) }
+                        synchronized(lock) { if (manualWork === manual) manualWork = null }
+                        manual.result.complete(result)
+                        continue
+                    }
                     val trigger = synchronized(lock) {
                         pending.firstOrNull()?.also {
                             pending.remove(it)
@@ -205,7 +250,7 @@ class ProactiveAnnotationScheduler @Inject constructor(
         rounds.clear()
         priorityEntry = lastEntered
         retries.values.forEach { it.cancel() }; retries.clear()
-        if (resolved.enabled) listOfNotNull(lastEntered, lastCompleted).filter { it.timing == resolved.limits.timing }
+        if (resolved.enabled && deferredChapter == null) listOfNotNull(lastEntered, lastCompleted).filter { it.timing == resolved.limits.timing }
         else emptyList()
     }
 
@@ -216,9 +261,40 @@ class ProactiveAnnotationScheduler @Inject constructor(
                 retries.values.forEach { it.cancel() }; retries.clear()
                 lastEntered = null; lastCompleted = null; observedPolicy = null; viewport = null
                 priorityEntry = null; rounds.clear()
+                deferredChapter = null
+                manualWork?.result?.complete(ManualAnnotationResult.Unavailable)
+                manualWork = null
             }
             readerBook = bookId
         }
+    }
+
+    internal fun deferAutomatic(bookId: Long, chapter: Int, lastFullyRead: Int? = null) = synchronized(lock) {
+        if (readerBook != bookId) return@synchronized
+        if (lastFullyRead != null) {
+            val boundary = minOf(lastFullyRead, pendingContextLimits[bookId] ?: lastFullyRead)
+            pendingContextLimits[bookId] = boundary
+            applicationScope.launch {
+                try {
+                    settings.restrictAnnotationContext(bookId, boundary)
+                    synchronized(lock) { if (pendingContextLimits[bookId] == boundary) pendingContextLimits.remove(bookId) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Keep the narrower, in-process boundary while preferences are unavailable.
+                }
+            }
+        }
+        readerVersion++
+        deferredChapter = chapter
+        pending.clear()
+        rounds.clear()
+        retries.values.forEach { it.cancel() }
+        retries.clear()
+        lastEntered = null
+        lastCompleted = null
+        priorityEntry = null
+        viewport = null
     }
 
     fun clearReaderBook(bookId: Long) {
@@ -229,8 +305,11 @@ class ProactiveAnnotationScheduler @Inject constructor(
 
     fun onChapterEntered(bookId: Long, chapterIndex: Int) {
         val trigger = Trigger(bookId, chapterIndex, ProactiveAnnotationTiming.ON_CHAPTER_ENTRY)
-        synchronized(lock) {
+        val completedWhileDeferred = synchronized(lock) {
             if (readerBook != bookId) return
+            if (deferredChapter != null && deferredChapter != chapterIndex) return
+            val completed = lastCompleted?.takeIf { it.chapterIndex == deferredChapter }
+            deferredChapter = null
             if (viewport?.chapter != chapterIndex) viewport = null
             lastEntered = trigger // Remember even with master off or AFTER timing.
             priorityEntry = trigger
@@ -239,15 +318,25 @@ class ProactiveAnnotationScheduler @Inject constructor(
                 retries.keys.filter { !wanted(it) }.forEach { retries.remove(it)?.cancel() }
                 rounds.entries.removeAll { !wanted(it.value.trigger) }
             }
+            completed
         }
         enqueue(trigger)
+        completedWhileDeferred?.let(::enqueue)
     }
 
     fun onChapterCompleted(bookId: Long, chapterIndex: Int) {
         val trigger = Trigger(bookId, chapterIndex, ProactiveAnnotationTiming.AFTER_CHAPTER_COMPLETE)
         synchronized(lock) {
-            if (readerBook != bookId) return
+            if (readerBook != bookId || deferredChapter?.let { it != chapterIndex } == true) return
             lastCompleted = trigger
+            if (observedPolicy?.priorChapterLimit?.let { chapterIndex == it + 1 } == true) {
+                applicationScope.launch {
+                    try { settings.extendAnnotationContext(bookId, chapterIndex) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { /* Stored boundary remains conservative. */ }
+                }
+            }
+            if (deferredChapter != null) return
         }
         enqueue(trigger)
     }
@@ -274,7 +363,7 @@ class ProactiveAnnotationScheduler @Inject constructor(
             val last = maxOf(reportedLast, trigger.chapterIndex)
             val ahead = if (trigger.timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY) policy.limits.aheadChapters else 0
             synchronized(lock) {
-                if (readerBook != trigger.bookId || readerEpoch != readerVersion ||
+                if (readerBook != trigger.bookId || deferredChapter != null || readerEpoch != readerVersion ||
                     version != (policyVersion to readerVersion) || observedPolicy != policy) return@synchronized
                 if (trigger.timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY) {
                     // Async repository reads may finish out of order. Only the latest entry owns
@@ -295,7 +384,10 @@ class ProactiveAnnotationScheduler @Inject constructor(
     /** Called under lock. Entry-mode work follows the current chapter and its lookahead. */
     private fun wanted(trigger: Trigger): Boolean {
         if (readerBook != trigger.bookId) return false
-        if (trigger.window != null) return observedPolicy?.live == true && viewport == trigger.window
+        if (trigger.manual != null) return manualWork?.bookId == trigger.bookId
+        if (deferredChapter != null) return false
+        if (trigger.window != null) return viewport == trigger.window && (if (trigger.live) observedPolicy?.live == true
+            else observedPolicy?.limits?.timing == ProactiveAnnotationTiming.FOLLOW_READING)
         if (trigger.timing != ProactiveAnnotationTiming.ON_CHAPTER_ENTRY) return true
         val entered = lastEntered ?: return false
         val ahead = observedPolicy?.limits?.aheadChapters ?: 0
@@ -328,8 +420,9 @@ class ProactiveAnnotationScheduler @Inject constructor(
     }
 
     private fun shouldYield(trigger: Trigger): Boolean = synchronized(lock) {
-        trigger.window == null && trigger.timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY &&
-            priorityEntry?.let { it != trigger && it in pending } == true
+        trigger.manual == null && trigger.window == null && (manualWork?.running == false ||
+            trigger.timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY &&
+                priorityEntry?.let { it != trigger && it in pending } == true)
     }
 
     /**
@@ -371,41 +464,101 @@ class ProactiveAnnotationScheduler @Inject constructor(
     private suspend fun run(trigger: Trigger) {
         val policy = settings.companionAutonomySettings.first().policyFor(trigger.bookId, currentReadingPersona())
         val companions = annotationPersonaOrder(policy.personaIds, trigger.chapterIndex, policy.interplay)
-            .let { if (trigger.window != null) it.take(1) else it }
-        for ((index, personaId) in companions.withIndex()) {
+            .mapNotNull { personas.getPersona(it) }.let { if (trigger.window != null) it.take(1) else it }
+        for ((index, persona) in companions.withIndex()) {
             if (synchronized(lock) { observedPolicy != policy || !wanted(trigger) }) break
-            runForPersona(trigger, personaId, companions.size - index)
+            runForPersona(trigger, persona, companions.size - index)
         }
     }
 
-    private suspend fun runForPersona(trigger: Trigger, personaId: Long, remainingPersonas: Int) {
+    private suspend fun runManual(work: ManualWork): ManualAnnotationResult {
+        val request = work.request
+        val book = library.getBook(work.bookId) ?: return ManualAnnotationResult.Unavailable
+        if (request.chapterIndex !in 0 until book.totalChapters) return ManualAnnotationResult.Unavailable
+        val autonomy = settings.companionAutonomySettings.first()
+        val personaId = currentReadingPersona()
+        applyPolicy(autonomy, personaId).forEach(::enqueue)
+        val policy = autonomy.policyFor(work.bookId, personaId)
+        if (policy.personaIds.none { personas.getPersona(it) != null }) return ManualAnnotationResult.Unavailable
+        val plans = buildList {
+            val last = if (request.appendCount == null && request.includeNext) minOf(request.chapterIndex + 1, book.totalChapters - 1)
+                else request.chapterIndex
+            for (index in request.chapterIndex..last) {
+                val chapter = library.getChapter(work.bookId, index) ?: continue
+                val body = library.readChapterText(work.bookId, chapter)
+                val notes = database.annotationDao().getForChapter(work.bookId, index).filter { it.isGroundedCompanionNote(body) }
+                val target = policy.limits.chapterTargets(body.length).second
+                val requested = request.appendCount ?: (target - notes.size).coerceAtLeast(0)
+                val offset = if (index == request.chapterIndex) request.sourceOffset else 0
+                val positions = notes.map { it.startCharOffset until it.endCharOffset }
+                val limit = minOf(requested, nearbyAnnotationCandidates(body, offset, positions).size)
+                if (limit > 0) add(index to ManualChapter(offset, limit, ProactiveAnnotationParagraphs.revision(body)))
+            }
+        }
+        val total = plans.sumOf { it.second.limit }
+        if (total == 0) return ManualAnnotationResult.Completed(0, failed = false)
+        val day = java.time.LocalDate.now()
+        val since = day.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val limits = policy.limits
+        val budget = quota.reserve(limits.copy(maxPerChapter = ProactiveAnnotationLimits.UNLIMITED), false, false)
+        val remaining = if (limits.dailyUnlimited) Int.MAX_VALUE else minOf(budget.maxAnnotations,
+            (limits.dailyMax - database.proactiveAnnotationJobDao().createdSince(since)).coerceAtLeast(0))
+        val revisions = plans.associate { (index, plan) -> index to plan.revision }
+        val confirmed = work.approval?.let { approval ->
+            approval.day == day.toEpochDay() && total <= approval.maxNewNotes && revisions.all { (index, revision) ->
+                approval.revisions[index] == revision
+            }
+        } == true
+        if (total > remaining && !confirmed) {
+            return ManualAnnotationResult.ConfirmOverage(remaining, ManualAnnotationApproval(day.toEpochDay(), total, revisions))
+        }
+        for ((index, plan) in plans) {
+            if (synchronized(lock) { manualWork !== work }) break
+            plan.approvedDay = day.toEpochDay().takeIf { confirmed }
+            try {
+                run(Trigger(work.bookId, index, limits.timing, manual = plan))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                plan.failed = true
+            }
+        }
+        return ManualAnnotationResult.Completed(plans.sumOf { it.second.created }, plans.any { it.second.failed })
+    }
+
+    private suspend fun runForPersona(trigger: Trigger, persona: com.mozhi.reader.core.database.entity.PersonaEntity, remainingPersonas: Int) {
+        val personaId = persona.id
+        val manual = trigger.manual
+        val currentManual = synchronized(lock) { manualWork }
         val version = synchronized(lock) {
             if (!wanted(trigger)) return
             policyVersion to readerVersion
         }
         val noticeEpoch = synchronized(lock) { noticeVersion }
         fun readerContextValid(): Boolean = synchronized(lock) {
-            version == (policyVersion to readerVersion) && wanted(trigger)
+            wanted(trigger) && (if (manual == null) version == (policyVersion to readerVersion) else manualWork === currentManual)
         }
         val initial = settings.companionAutonomySettings.first().policyFor(trigger.bookId, currentReadingPersona())
-        if (!initial.enabled || initial.limits.timing != trigger.timing) return
+        val pendingContextLimit = synchronized(lock) { pendingContextLimits[trigger.bookId] }
+        val priorChapterLimit = listOfNotNull(initial.priorChapterLimit, pendingContextLimit).minOrNull()
+        if (manual == null && (!initial.enabled || initial.limits.timing != trigger.timing)) return
         val dao = database.proactiveAnnotationJobDao()
         fun startOfDay(): Long = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val approved = manual?.approvedDay == java.time.LocalDate.now().toEpochDay()
+        val limitsForQuota = if (approved) initial.limits.copy(dailyMax = ProactiveAnnotationLimits.UNLIMITED) else initial.limits
         // Exhausted global budgets must not repeatedly load/hash a chapter or touch its PAUSED ledger.
-        val budget = quota.reserve(initial.limits.copy(maxPerChapter = ProactiveAnnotationLimits.UNLIMITED), requestVoice = false, requestImages = false)
+        val budget = quota.reserve(limitsForQuota.copy(maxPerChapter = ProactiveAnnotationLimits.UNLIMITED), requestVoice = false, requestImages = false)
         if (!budget.accepted || budget.maxAnnotations <= 0) {
-            announceDailyBudgetExhausted(trigger, personaId, noticeEpoch, version)
+            if (manual == null && !trigger.live) announceDailyBudgetExhausted(trigger, personaId, noticeEpoch, version)
             return
         }
-        val dailyRemaining = if (initial.limits.dailyUnlimited) Int.MAX_VALUE else (initial.limits.dailyMax - dao.createdSince(startOfDay())).coerceAtLeast(0)
+        val dailyRemaining = if (limitsForQuota.dailyUnlimited) Int.MAX_VALUE else (limitsForQuota.dailyMax - dao.createdSince(startOfDay())).coerceAtLeast(0)
         if (dailyRemaining <= 0) {
-            announceDailyBudgetExhausted(trigger, personaId, noticeEpoch, version)
+            if (manual == null && !trigger.live) announceDailyBudgetExhausted(trigger, personaId, noticeEpoch, version)
             return
         }
-        val share = annotationBudgetShare(minOf(dailyRemaining, budget.maxAnnotations), remainingPersonas)
         if (!readerContextValid()) return
         if (personaId !in initial.personaIds) return
-        val persona = personas.getPersona(personaId) ?: return
         val chapter = library.getChapter(trigger.bookId, trigger.chapterIndex) ?: return
         val body = library.readChapterText(trigger.bookId, chapter)
         val book = library.getBook(trigger.bookId)
@@ -415,47 +568,55 @@ class ProactiveAnnotationScheduler @Inject constructor(
         val window = trigger.window
         if (window != null && (window.end > body.length || window.start !in 0 until window.end)) return
         val modelBody = window?.let { body.substring(0, it.end) } ?: body
-        val startAt = window?.start ?: if (trigger.timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY &&
+        val startAt = manual?.offset ?: window?.start ?: if (trigger.timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY &&
             book.lastReadChapterIndex == trigger.chapterIndex) book.lastReadCharOffset.coerceIn(0, body.length) else 0
         val revision = ProactiveAnnotationParagraphs.revision(body)
+        if (manual != null && revision != manual.revision) {
+            manual.failed = true
+            return
+        }
         if (!readerContextValid()) return
         val now = System.currentTimeMillis()
         val old = dao.find(trigger.bookId, trigger.chapterIndex, personaId, revision)
-        if (old != null && old.status != "DONE" && !old.canAttempt()) return
+        if (manual == null && old != null && old.status != "DONE" && !old.canAttempt()) return
         val done = runCatching {
             Json.decodeFromString<List<Int>>(old?.doneParagraphEnds ?: "[]").toMutableSet()
                 .also { ends -> require(ends.all { it >= 0 }) }
         }.getOrElse {
             old?.let { dao.update(it.copy(status = "FAILED", attempts = 2, failureReason = "invalid_paragraph_ledger")) }
+            if (manual != null) manual.failed = true
             return
         }
-        val candidateLimit = if (initial.limits.chapterUnlimited) Int.MAX_VALUE else initial.limits.maxPerChapter
+        val (densityMinimum, chapterTarget) = initial.limits.chapterTargets(body.length)
+        val candidateLimit = if (manual == null) chapterTarget else manual.limit
         val annotationDao = database.annotationDao()
-        val existing = if (window != null || old != null) annotationDao.getForChapter(trigger.bookId, trigger.chapterIndex) else emptyList()
-        val knownSpans = existing.filter { n -> n.proactiveJobId != null && n.personaId == personaId &&
-            n.startCharOffset >= 0 && n.endCharOffset<=body.length && n.endCharOffset>n.startCharOffset &&
-            body.substring(n.startCharOffset,n.endCharOffset)==n.selectedText }.map { it.startCharOffset until it.endCharOffset }
+        val existing = annotationDao.getForChapter(trigger.bookId, trigger.chapterIndex).filter { it.isGroundedCompanionNote(body) }
+        val knownSpans = existing.map { it.startCharOffset until it.endCharOffset }
+        val replyCounts = if (manual == null) initial.personaIds.associateWith {
+            annotationDao.countPersonaRepliesForChapter(trigger.bookId, trigger.chapterIndex, it)
+        } else emptyMap()
+        val left = if (manual == null) (chapterTarget - existing.size - replyCounts.values.sum()).coerceAtLeast(0)
+            else manual.limit - manual.created
+        val share = annotationBudgetShare(minOf(left, dailyRemaining, budget.maxAnnotations), remainingPersonas)
+        if (share <= 0) return
+        val ordered = manual?.let { nearbyAnnotationCandidates(body, it.offset, knownSpans) }
+        val recent = window?.let { recentAnnotationDensity(existing, it.start, it.end) } ?: 0
         val target = if (window != null) {
             val scope = com.mozhi.reader.core.retrieval.ReadingScope.upto(trigger.chapterIndex, window.end)
-            val shown = settings.seenDwellNotes(trigger.bookId)
-            if (existing.any { n ->
-                n.id !in shown && n.proactiveJobId != null && n.personaId in initial.personaIds && n.note.isNotBlank() &&
-                    n.startCharOffset >= window.start && n.endCharOffset <= window.end &&
-                    n.sourceScopeChapterIndex != null && n.sourceScopeCharOffset != null &&
-                    com.mozhi.reader.core.retrieval.AnnotationVisibility.isVisible(n,scope)
-            }) return
-            ProactiveAnnotationParagraphs.liveTarget(modelBody,window.start,done,knownSpans) ?: return
+            if (existing.any { it.startCharOffset >= window.start && it.endCharOffset <= window.end &&
+                    com.mozhi.reader.core.retrieval.AnnotationVisibility.isVisible(it, scope) }) return
+            if (!trigger.live && recent >= (densityMinimum * 1500L / body.length.coerceAtLeast(1)).coerceIn(1, 4)) return
+            ProactiveAnnotationParagraphs.liveTarget(modelBody, window.start, done, knownSpans) ?: return
         } else null
-        val repliesSoFar = annotationDao.countPersonaRepliesForChapter(trigger.bookId, trigger.chapterIndex, personaId)
-        // done 只管候选去重，含不接话与整格跳过；每章额度只按真实段评和角色回复计算。
-        // 即使后来关掉互见也不能回到 done.size，否则旧的跳过记录会凭空吃掉额度。
-        var produced = (old?.let { annotationDao.countProactiveForJob(it.id) } ?: 0) + repliesSoFar
+        val identity = target?.let { "$revision:${trigger.chapterIndex}:${it.start}:${it.end}" }
+        if (trigger.live && !liveDecisionFitsDensity(recent, checkNotNull(identity))) return
+        val repliesSoFar = replyCounts[personaId] ?: 0
         // DONE 只说明旧一轮结束；旧上限或当时跳过的位置不能永久挡住后来新增的候选。
         // 用已落库的段落账本核对当前范围，补缺时仍跳过全部已有段评，且不重置失败预算。
-        if (old?.status == "DONE") {
-            val remaining = produced < candidateLimit && (target != null ||
+        if (manual == null && old?.status == "DONE") {
+            val remaining = target != null ||
                 ProactiveAnnotationParagraphs.generationBuckets(body, candidateLimit, startAt)
-                    .any { bucket -> bucket.none { it.end in done } })
+                    .any { bucket -> bucket.none { it.end in done } }
             if (!old.canAttempt(remaining)) return
         }
         // attempts counts completed FAILED generation rounds, not lifecycle/policy/quota interruptions.
@@ -468,7 +629,7 @@ class ProactiveAnnotationScheduler @Inject constructor(
             if (id == -1L) return
             job = job.copy(id = id)
         } else dao.update(job)
-        val round = if (window != null) GenerationRound(trigger,personaId,startAt) else synchronized(lock) {
+        val round = if (window != null || manual != null) GenerationRound(trigger,personaId,startAt) else synchronized(lock) {
             if (!readerContextValid()) return
             rounds.entries.removeAll { it.key != job.id && it.value.trigger == trigger && it.value.personaId == personaId }
             rounds.getOrPut(job.id) { GenerationRound(trigger, personaId, startAt) }
@@ -476,6 +637,7 @@ class ProactiveAnnotationScheduler @Inject constructor(
         val ids = mutableListOf<Long>()
         suspend fun valid(): Boolean {
             if (!readerContextValid()) return false
+            if (synchronized(lock) { pendingContextLimits[trigger.bookId] }?.let { priorChapterLimit == null || it < priorChapterLimit } == true) return false
             val currentPolicy = settings.companionAutonomySettings.first().policyFor(trigger.bookId, currentReadingPersona())
             if (currentPolicy != initial) return false
             if (library.getBook(trigger.bookId) == null || personas.getPersona(personaId) == null) return false
@@ -489,20 +651,20 @@ class ProactiveAnnotationScheduler @Inject constructor(
                 yielded = true
                 return null
             }
-            val limits = initial.limits
-            val chapterCap = if (limits.chapterUnlimited) Int.MAX_VALUE else limits.maxPerChapter
-            if (produced >= chapterCap) return null
             if (ids.size >= share) return null
-            if (!limits.dailyUnlimited && dao.createdSince(startOfDay()) >= limits.dailyMax) return null
-            return quota.reserve(limits, window == null && initial.voice && persona.voiceId.isNotBlank(), window == null && initial.images)
+            if (approved && manual.approvedDay != java.time.LocalDate.now().toEpochDay()) return null
+            if (!limitsForQuota.dailyUnlimited && dao.createdSince(startOfDay()) >= limitsForQuota.dailyMax) return null
+            val allowMedia = window == null && manual == null
+            return quota.reserve(limitsForQuota, allowMedia && initial.voice && persona.voiceId.isNotBlank(), allowMedia && initial.images)
                 .takeIf { it.accepted && it.maxAnnotations > 0 && readerContextValid() }
+                ?.copy(minAnnotations = densityMinimum)
         }
         var outcome = ProactiveAnnotationGenerationResult(failed = false, stopped = true)
         try {
             val limits = initial.limits
             val entryMode = trigger.timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY
             val visible = synchronized(lock) { lastEntered == trigger }
-            val peers = if (window == null && initial.interplay) loadProactivePeerNotes(
+            val peers = if (window == null && manual == null && initial.interplay) loadProactivePeerNotes(
                 annotationDao, personas, trigger.bookId, trigger.chapterIndex, personaId
             ) else emptyList()
             outcome = service.generateForChapter(
@@ -511,29 +673,33 @@ class ProactiveAnnotationScheduler @Inject constructor(
                     contextBudgetChars = limits.context.budgetChars, startAt = round.startAt,
                     maxSlotsPerPass = when {
                         window != null -> 1
+                        manual != null -> minOf(ordered.orEmpty().size, maxOf(share * 3L, 3L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                         !entryMode || limits.aheadChapters <= 0 -> Int.MAX_VALUE
                         visible -> PROACTIVE_VISIBLE_CHAPTER_SLOTS_PER_PASS
                         else -> 1
                     },
                     visitedParagraphEnds = round.visitedParagraphEnds.toSet(),
-                    readerOffset = if (entryMode && window == null) suspend {
+                    readerOffset = if (entryMode && window == null && manual == null) suspend {
                         val book = try { library.getBook(trigger.bookId) }
                             catch (cancelled: CancellationException) { throw cancelled }
                             catch (_: Exception) { null }
                         book?.takeIf { it.lastReadChapterIndex == trigger.chapterIndex }?.lastReadCharOffset
                     } else null,
-                    imagesPerChapter = if (initial.images && window == null) limits.maxImagesPerChapter else 0,
+                    imagesPerChapter = if (initial.images && window == null && manual == null) limits.maxImagesPerChapter else 0,
                     chapterImageCount = {
                         // 所有角色合计：两个角色轮流写同一章，也只占一份每章配图上限。
                         database.annotationDao().getForChapter(trigger.bookId, trigger.chapterIndex).count {
                             com.mozhi.reader.core.library.AnnotationMedia.decode(it.mediaJson).illustrationId != null
                         }
                     },
-                    peers = peers, repliesSoFar = repliesSoFar, interplay = window == null && initial.interplay,
+                    peers = peers, repliesSoFar = repliesSoFar, interplay = window == null && manual == null && initial.interplay,
                     liveTarget = target, knownSpans = knownSpans,
-                    claimLive = target?.let { candidate -> suspend {
+                    followReading = window != null && !trigger.live, orderedCandidates = ordered,
+                    priorChapterLimit = priorChapterLimit,
+                    rankByInterest = initial.personaIds.size > 1,
+                    claimLive = identity?.takeIf { trigger.live }?.let { candidateIdentity -> suspend {
                         valid() && settings.claimLiveDecision(trigger.bookId,
-                            "$revision:${trigger.chapterIndex}:${candidate.start}:${candidate.end}",
+                            candidateIdentity,
                             initial.decisionCap,
                             System.currentTimeMillis(), initial.decisionPause) && readerContextValid()
                     } }),
@@ -549,14 +715,14 @@ class ProactiveAnnotationScheduler @Inject constructor(
                     else {
                         // Source validation, SHA, DataStore and JSON encoding are outside SQLite's write lock.
                         val updated = job.copy(doneParagraphEnds = Json.encodeToString((done + end).sorted()), updatedAt = System.currentTimeMillis())
-                        val committed = commits.commit(row, updated, illustration,
-                            if (limits.dailyUnlimited) Int.MAX_VALUE else limits.dailyMax, startOfDay(), ::readerContextValid)
+                        val committed = commits.commit(row, body, updated, illustration,
+                            if (limitsForQuota.dailyUnlimited) Int.MAX_VALUE else limitsForQuota.dailyMax, startOfDay(), ::readerContextValid)
                         if (committed == null) false else {
                             ids += committed.annotationId
                             round.annotationIds += committed.annotationId
                             job = committed.job
                             done += end
-                            produced++
+                            if (manual != null) manual.created++
                             // DB origin counts cover failed DataStore bookkeeping; never undo committed successes.
                             runCatching { quota.recordCreated(1, 0, 0) }
                             true
@@ -573,7 +739,6 @@ class ProactiveAnnotationScheduler @Inject constructor(
                             if (committed.annotationId !in round.annotationIds) round.annotationIds += committed.annotationId
                             job = committed.job
                             done += end
-                            produced++
                             runCatching { quota.recordCreated(1, 0, 0) }
                             true
                         }
@@ -596,8 +761,9 @@ class ProactiveAnnotationScheduler @Inject constructor(
         } catch (_: Exception) {
             outcome = ProactiveAnnotationGenerationResult(failed = true, stopped = false)
         }
-        if (window != null) {
+        if (window != null || manual != null) {
             // A one-sentence decision is not a completed or failed entire-chapter prefetch.
+            if (manual != null) manual.failed = manual.failed || outcome.failed
             dao.update(job.copy(status = old?.status ?: "PAUSED", failureReason = old?.failureReason,
                 updatedAt = System.currentTimeMillis()))
             return

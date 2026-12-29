@@ -25,7 +25,7 @@ internal data class ReaderAnnotationBudget(
 internal fun CompanionAutonomySettings.todayCap(bookId: Long, decisions: Boolean,
     day: Long = LocalDate.now().toEpochDay()): Int {
     val daily = annotationLimitsFor(bookId).dailyMax
-    val base = if (decisions) minOf(decisionCap, daily.takeIf { it >= 0 } ?: Int.MAX_VALUE) else daily
+    val base = if (decisions) decisionCap else daily
     if (base == ProactiveAnnotationLimits.UNLIMITED) return base
     val prefix = "$day:$bookId:$decisions:$base:"
     val bonus = dayBoosts.firstOrNull { it.startsWith(prefix) }?.substringAfterLast(':')?.toIntOrNull()
@@ -36,7 +36,7 @@ internal fun CompanionAutonomySettings.readerBudget(bookId: Long, day: Long, cre
     if (!annotationEnabledFor(bookId)) return null
     val rows = listOfNotNull(
         ReaderAnnotationBudget(bookId, day, created, todayCap(bookId, false, day), false),
-        if (annotationLiveDecision && annotationDwell && noticeActiveFor(bookId))
+        if (annotationLiveDecision)
             ReaderAnnotationBudget(bookId, day, decisionsUsed, todayCap(bookId, true, day), true) else null
     )
     return rows.filter { it.cap > 0 && it.remaining <= it.threshold && it.suggested > 0 }

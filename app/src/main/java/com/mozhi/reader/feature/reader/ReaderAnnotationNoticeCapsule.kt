@@ -22,13 +22,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mozhi.reader.ai.companion.ProactiveAnnotationBatchResult
 import com.mozhi.reader.core.database.entity.AnnotationEntity
+import com.mozhi.reader.core.datastore.AnnotationDisplay
 import com.mozhi.reader.core.retrieval.AnnotationVisibility
 import com.mozhi.reader.core.retrieval.ReadingScope
 import com.mozhi.reader.ui.components.PersonaAvatarImage
@@ -113,24 +119,44 @@ fun ReaderAnnotationNoticeCapsule(
 
 @Composable
 internal fun ReaderNotePeek(notes: List<AnnotationEntity>, personas: List<PersonaEntity>, palette: ReaderPalette,
-    modifier: Modifier, onDiscuss: () -> Unit, onDismiss: () -> Unit) {
-    androidx.activity.compose.BackHandler(onBack = onDismiss)
+    modifier: Modifier, display: AnnotationDisplay, explicit: Boolean = false, onDiscuss: () -> Unit, onDismiss: () -> Unit) {
+    var mode by remember(display, explicit) { mutableStateOf(if (explicit) AnnotationDisplay.EXPANDED else display) }
+    androidx.activity.compose.BackHandler(enabled = explicit, onBack = onDismiss)
+    if (mode == AnnotationDisplay.COLLAPSED) {
+        Surface(onClick = { mode = AnnotationDisplay.EXPANDED }, modifier = modifier.widthIn(max = 420.dp),
+            color = palette.glassStrong, contentColor = palette.onBackground,
+            border = BorderStroke(1.dp, palette.glassBorder), shape = MaterialTheme.shapes.large) {
+            Text(stringResource(R.string.annotation_upgrade_visible_notes, notes.size),
+                Modifier.padding(horizontal = 14.dp, vertical = 12.dp), style = MaterialTheme.typography.labelLarge)
+        }
+        return
+    }
+    val smart = mode == AnnotationDisplay.SMART
+    val firstNote = notes.first().note
+    val truncate = smart && (firstNote.length > 90 || firstNote.count { it == '\n' } >= 3)
+    val needsExpand = smart && (notes.size > 1 || truncate)
     Surface(modifier.widthIn(max = 420.dp), color = palette.glassStrong, contentColor = palette.onBackground,
         border = BorderStroke(1.dp, palette.glassBorder), shape = MaterialTheme.shapes.large) {
         Column(Modifier.heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * .38f).dp)
             .padding(horizontal = 14.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(top = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                notes.forEach { note ->
+                val displayed = if (smart) notes.take(1) else notes
+                displayed.forEach { note ->
                     personas.firstOrNull { it.id == note.personaId }?.let { persona ->
                         Text(persona.name, style = MaterialTheme.typography.labelMedium, color = palette.accent)
                     }
-                    Text(note.note, style = MaterialTheme.typography.bodyMedium)
+                    Text(note.note, style = MaterialTheme.typography.bodyMedium,
+                        maxLines = if (truncate) 3 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.reader_note_close), color = palette.muted) }
-                TextButton(onClick = onDiscuss) { Text(stringResource(R.string.reader_note_discuss), color = palette.accent) }
+                TextButton(onClick = { if (explicit) onDismiss() else mode = AnnotationDisplay.COLLAPSED }) {
+                    Text(stringResource(if (explicit) R.string.reader_note_close else R.string.annotation_upgrade_display_collapsed), color = palette.muted)
+                }
+                if (needsExpand) TextButton(onClick = { mode = AnnotationDisplay.EXPANDED }) {
+                    Text(stringResource(R.string.annotation_upgrade_expand), color = palette.accent)
+                } else TextButton(onClick = onDiscuss) { Text(stringResource(R.string.reader_note_discuss), color = palette.accent) }
             }
         }
     }

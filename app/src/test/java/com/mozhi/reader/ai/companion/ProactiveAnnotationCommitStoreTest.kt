@@ -28,23 +28,34 @@ class ProactiveAnnotationCommitStoreTest {
             block(db, job.copy(id = id))
         } finally { db.close() }
     }
+    private val sourceBody = "x".repeat(40)
     private fun row() = AnnotationEntity(bookId = 1, personaId = 2, chapterIndex = 0,
-        startCharOffset = 0, endCharOffset = 40, selectedText = "正文", createdAt = 100,
+        startCharOffset = 0, endCharOffset = 40, selectedText = sourceBody, createdAt = 100,
         sourceScopeChapterIndex = 0, sourceScopeCharOffset = 80)
     private fun image() = IllustrationEntity(bookId = 1, prompt = "图", imagePath = "/annotations/image.png", createdAt = 100)
+
+    @Test fun staleJobIdentityCannotPublishAnAnnotationOrAnIllustration() = runBlocking {
+        withDatabase { db, active ->
+            val stale = active.copy(id = active.id + 1, doneParagraphEnds = "[40]")
+            assertNull(ProactiveAnnotationCommitStore(db).commit(row(), sourceBody, stale, image(), 10, 0) { true })
+            assertEquals(0, db.annotationDao().getCountForBook(1))
+            assertTrue(db.illustrationDao().getForBook(1).isEmpty())
+            assertEquals(active, db.proactiveAnnotationJobDao().find(1, 0, 2, "sha"))
+        }
+    }
 
     @Test fun commitsAnnotationImageOriginAndLedgerTogetherAndManualChatDoesNotConsumeCap() = runBlocking {
         withDatabase { db, job ->
             repeat(5) { db.annotationDao().insert(row()) } // user-requested AI: persona+source, but not proactive
             assertEquals(0, db.proactiveAnnotationJobDao().createdSince(0))
-            val result = ProactiveAnnotationCommitStore(db).commit(row(), job.copy(doneParagraphEnds = "[80]"), image(), 1, 0) { true }
+            val result = ProactiveAnnotationCommitStore(db).commit(row(), sourceBody, job.copy(doneParagraphEnds = "[80]"), image(), 1, 0) { true }
             assertNotNull(result)
             val saved = db.annotationDao().getAnnotation(result!!.annotationId)!!
             assertEquals(job.id, saved.proactiveJobId)
             assertNotNull(db.illustrationDao().get(AnnotationMedia.decode(saved.mediaJson).illustrationId!!))
             assertEquals("[80]", db.proactiveAnnotationJobDao().find(1, 0, 2, "sha")!!.doneParagraphEnds)
             assertEquals(1, db.proactiveAnnotationJobDao().createdSince(0))
-            assertNull(ProactiveAnnotationCommitStore(db).commit(row(), job.copy(doneParagraphEnds = "[80,160]"), image(), 1, 0) { true })
+            assertNull(ProactiveAnnotationCommitStore(db).commit(row(), sourceBody, job.copy(doneParagraphEnds = "[80,160]"), image(), 1, 0) { true })
             assertEquals(6, db.annotationDao().getCountForBook(1))
             assertEquals(1, db.illustrationDao().getForBook(1).size)
             assertEquals("[80]", db.proactiveAnnotationJobDao().find(1, 0, 2, "sha")!!.doneParagraphEnds)
@@ -54,7 +65,7 @@ class ProactiveAnnotationCommitStoreTest {
     @Test fun lifecycleChangeInsideTransactionRollsBackImageAnnotationAndLedger() = runBlocking {
         withDatabase { db, job ->
             var checks = 0
-            val result = ProactiveAnnotationCommitStore(db).commit(row(), job.copy(doneParagraphEnds = "[80]"), image(), 5, 0) {
+            val result = ProactiveAnnotationCommitStore(db).commit(row(), sourceBody, job.copy(doneParagraphEnds = "[80]"), image(), 5, 0) {
                 ++checks == 1 // enters valid; invalidates after real INSERTs and ledger UPDATE
             }
             assertNull(result)
@@ -63,6 +74,38 @@ class ProactiveAnnotationCommitStoreTest {
             assertTrue(db.illustrationDao().getForBook(1).isEmpty())
             assertEquals("[]", db.proactiveAnnotationJobDao().find(1, 0, 2, "sha")!!.doneParagraphEnds)
             assertEquals(0, db.proactiveAnnotationJobDao().createdSince(0))
+        }
+    }
+
+    @Test fun aNoteFromOldTextCannotBlockAFreshlyGroundedNoteAtTheSameOffsets() = runBlocking {
+        withDatabase { db, job ->
+            val body = "sun at dawn"
+            val current = row().copy(startCharOffset = 0, endCharOffset = 3, selectedText = "sun", note = "new note")
+            val stale = current.copy(personaId = 9, selectedText = "ice", note = "old note")
+            val annotations = db.annotationDao()
+            val oldId = annotations.insert(stale)
+            assertFalse(stale.isGroundedCompanionNote(body))
+            assertTrue(current.isGroundedCompanionNote(body))
+            val outcome = ProactiveAnnotationCommitStore(db).commit(current, body, job.copy(doneParagraphEnds = "[3]"), null, 10, 0) { true }
+            assertNotNull(outcome)
+            assertEquals("ice", annotations.getAnnotation(oldId)?.selectedText)
+            assertEquals("sun", annotations.getAnnotation(requireNotNull(outcome).annotationId)?.selectedText)
+            assertEquals(1, db.proactiveAnnotationJobDao().createdSince(0))
+        }
+    }
+
+    @Test fun anotherCompanionCannotCommitAnOverlappingNoteEvenWithDailyCapacity() = runBlocking {
+        withDatabase { db, job ->
+            val store = ProactiveAnnotationCommitStore(db)
+            val first = row().copy(note = "First note")
+            assertNotNull(store.commit(first, sourceBody, job.copy(doneParagraphEnds = "[80]"), null, 10, 0) { true })
+            val other = job.copy(id = 0, personaId = 3)
+            val id = db.proactiveAnnotationJobDao().insert(other)
+            assertNull(store.commit(first.copy(personaId = 3, note = "Repeated note"), sourceBody,
+                other.copy(id = id, doneParagraphEnds = "[80]"), image(), 10, 0) { true })
+            assertEquals(1, db.annotationDao().getCountForBook(1))
+            assertTrue(db.illustrationDao().getForBook(1).isEmpty())
+            assertEquals("[]", db.proactiveAnnotationJobDao().find(1, 0, 3, "sha")!!.doneParagraphEnds)
         }
     }
 
@@ -86,7 +129,7 @@ class ProactiveAnnotationCommitStoreTest {
     @Test fun sqliteFailureCannotPublishImageOrParagraphSuccess() = runBlocking {
         withDatabase { db, job ->
             val error = runCatching {
-                ProactiveAnnotationCommitStore(db).commit(row().copy(bookId = 999), job.copy(doneParagraphEnds = "[80]"), image(), 5, 0) { true }
+                ProactiveAnnotationCommitStore(db).commit(row().copy(bookId = 999), sourceBody, job.copy(doneParagraphEnds = "[80]"), image(), 5, 0) { true }
             }.exceptionOrNull()
             assertNotNull(error) // real FK failure after the illustration insert
             assertEquals(0, db.annotationDao().getCountForBook(1))
@@ -179,7 +222,7 @@ class ProactiveAnnotationCommitStoreTest {
             var checks = 0
             assertNull(store.skip(job.copy(doneParagraphEnds = "[40,80,120]")) { ++checks == 1 })
             assertEquals("[40,80]", db.proactiveAnnotationJobDao().find(1, 0, 2, "sha")!!.doneParagraphEnds)
-            val result = store.commit(row(), job.copy(doneParagraphEnds = "[40,80,120]"), null, 2, 0) { true }
+            val result = store.commit(row(), sourceBody, job.copy(doneParagraphEnds = "[40,80,120]"), null, 2, 0) { true }
             assertNotNull(result)
             assertEquals(1, db.annotationDao().countProactiveForJob(job.id))
         }

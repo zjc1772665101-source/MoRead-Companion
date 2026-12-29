@@ -30,13 +30,26 @@ data class KnowledgeCharacterRelationship(val target: String, val relation: Stri
 data class StoryBand(val first: Int, val last: Int, val fingerprint: String, val overview: String)
 
 @Serializable
+enum class StoryMentionKind { MENTION, IDENTITY, FORESHADOW, CALLBACK }
+
+@Serializable
+data class StoryMention(val term: String, val kind: StoryMentionKind, val evidence: KnowledgeFact)
+
+@Serializable
 data class ChapterKnowledge(val summary: List<KnowledgeFact>, val characters: List<KnowledgeCharacter> = emptyList(), val outline: String = "", val indexTerms: List<String> = emptyList(), val bands: List<StoryBand> = emptyList(), val localSourceOnly: Boolean = false, val userEdited: Boolean = false,
-    val batchEnd: Int? = null, val batchOffset: Int = 0, val brief: String = "") {
+    val batchEnd: Int? = null, val batchOffset: Int = 0, val brief: String = "",
+    val mentions: List<StoryMention> = emptyList(), val evidenceWarnings: Boolean = false,
+    val isolated: ChapterKnowledge? = null, val bandRevision: Long = 0) {
     val readableOutline: String get() = outline.ifBlank { summary.joinToString("\n\n") { it.text } }
+
+    internal fun evidence(): List<KnowledgeFact> = summary + mentions.map { it.evidence } + characters.flatMap {
+        it.facts + it.attributes.map { attribute -> attribute.fact } + it.relationships.map { relationship -> relationship.fact }
+    }
 }
 
 data class VisibleChapterKnowledge(val entry: ChapterKnowledgeEntity, val content: ChapterKnowledge,
-    val excerptsOnly: Boolean = false, internal val originalLeafSignature: String? = null) {
+    val excerptsOnly: Boolean = false, internal val originalLeafSignature: String? = null,
+    internal val isolatedRecap: Boolean = false) {
     /** A chapter's quotes are local. Its generated prose and labels saw the entire request. */
     fun within(scope: ReadingScope): VisibleChapterKnowledge? {
         if (!ChapterKnowledgeCodec.allowsSource(scope, entry.chapterIndex, entry.sourceEnd)) return null
@@ -47,8 +60,17 @@ data class VisibleChapterKnowledge(val entry: ChapterKnowledgeEntity, val conten
         // Interval digests have their own verified inputs and end exactly at this chapter.
         // Preserve their opaque cache identity, never the later batch's interpretation.
         val eligibleBands = content.bands.filter { it.first in 0..entry.chapterIndex && it.last == entry.chapterIndex }
+        val independent = content.isolated?.takeIf { isolated ->
+            isolated.batchEnd == null && isolated.isolated == null && !isolated.userEdited &&
+                isolated.outline.isNotBlank() && isolated.summary.isNotEmpty() && isolated.evidence().all {
+                    it.start >= 0 && it.end in (it.start + 1)..entry.sourceEnd && it.end - it.start == it.quote.length
+                }
+        }
+        val signature = StoryMap.leafSignature(entry.sourceHash, content)
+        if (independent != null) return copy(content = independent.copy(bands = eligibleBands),
+            isolatedRecap = true, originalLeafSignature = signature)
         return copy(content = ChapterKnowledge(quotes, outline = quotes.joinToString("\n") { "「${it.quote}」" }, bands = eligibleBands),
-            excerptsOnly = true, originalLeafSignature = StoryMap.leafSignature(entry.sourceHash, content))
+            excerptsOnly = true, originalLeafSignature = signature)
     }
 }
 
@@ -93,23 +115,41 @@ internal object ChapterKnowledgeCodec {
         val draft = try { AiJson.decodeFromString<Draft>(clean) }
             catch (_: Exception) { throw IllegalArgumentException("整理结果格式不完整，请重试") }
         require(draft.summary.size in 1..8 && draft.characters.size <= 16) { "整理结果条目过多或缺少摘要" }
-        return ChapterKnowledge(draft.summary.map { verify(it, part) }, verifyCharacters(draft.characters, part), validateOutline(draft.outline, maxOutlineChars), draft.indexTerms.asSequence().map { it.trim() }.filter { it.length in 1..40 && part.text.contains(it) }.distinct().take(18).toList(), brief = normalizedBrief(draft.brief.orEmpty()))
+        val obj = AiJson.parseToJsonElement(clean) as? JsonObject
+        return ChapterKnowledge(draft.summary.map { verify(it, part) }, verifyCharacters(draft.characters, part), validateOutline(draft.outline, maxOutlineChars), draft.indexTerms.asSequence().map { it.trim() }.filter { it.length in 1..40 && part.text.contains(it) }.distinct().take(18).toList(),
+            brief = normalizedBrief(draft.brief.orEmpty()), mentions = parseMentions(obj, part))
     }
 
     /** Keep good, uniquely located evidence even if another item in the same row is malformed. */
     fun parseBatch(row: JsonObject, part: KnowledgePart): ChapterKnowledge {
         fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
         val outline = validateOutline(requireNotNull(row.string("outline")))
-        val facts = requireNotNull(row["summary"] as? JsonArray).take(8).mapNotNull { element ->
+        val samples = requireNotNull(row["summary"] as? JsonArray).take(8)
+        val verified = samples.mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
             val fact = DraftFact(obj.string("text") ?: return@mapNotNull null, obj.string("quote") ?: return@mapNotNull null)
             try { verify(fact, part) } catch (_: IllegalArgumentException) { null }
-        }.distinctBy { it.start to it.end }
+        }
+        val facts = verified.distinctBy { it.start to it.end }
         require(facts.isNotEmpty())
         val terms = (row["indexTerms"] as? JsonArray).orEmpty().mapNotNull {
             (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim()
         }.filter { it.length in 1..40 && part.text.contains(it) }.distinct().take(18)
-        return ChapterKnowledge(facts, outline = outline, indexTerms = terms, brief = normalizedBrief(row.string("brief").orEmpty()))
+        return ChapterKnowledge(facts, outline = outline, indexTerms = terms, brief = normalizedBrief(row.string("brief").orEmpty()),
+            mentions = parseMentions(row, part), evidenceWarnings = verified.size != samples.size)
+    }
+
+    /** A name match is a literal mention only. Identity and callbacks retain their own quoted evidence. */
+    private fun parseMentions(row: JsonObject?, part: KnowledgePart): List<StoryMention> {
+        return (row?.get("mentions") as? JsonArray).orEmpty().take(12).mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            fun field(key: String) = (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty().trim()
+            val term = field("term").takeIf { it.length in 1..40 } ?: return@mapNotNull null
+            val kind = StoryMentionKind.entries.firstOrNull { it.name == field("kind") } ?: return@mapNotNull null
+            val quote = field("quote").takeIf { it.contains(term) } ?: return@mapNotNull null
+            val evidence = try { verify(DraftFact(term, quote), part) } catch (_: IllegalArgumentException) { return@mapNotNull null }
+            StoryMention(term, kind, evidence)
+        }.distinctBy { Triple(it.term, it.kind, it.evidence.start) }
     }
 
     fun parseCharacters(raw: String, part: KnowledgePart): List<KnowledgeCharacter> {
@@ -275,7 +315,8 @@ internal object ChapterKnowledgeCodec {
         parts.flatMap { it.characters }.groupBy { it.name }.map { (name, rows) ->
             KnowledgeCharacter(name, rows.flatMap { it.facts }.distinct(), rows.flatMap { it.attributes }.distinct(), rows.flatMap { it.relationships }.distinct())
         }, parts.joinToString("\n\n") { it.readableOutline }, parts.flatMap { it.indexTerms }.distinct(),
-        brief = if (parts.size == 1) parts.single().brief else ""
+        brief = if (parts.size == 1) parts.single().brief else "",
+        mentions = parts.flatMap { it.mentions }.distinct(), evidenceWarnings = parts.any { it.evidenceWarnings }
     )
 
     fun encode(value: ChapterKnowledge): String = AiJson.encodeToString(value)
@@ -302,7 +343,7 @@ internal object ChapterKnowledgeCodec {
         }
         if (content.userEdited && content.outline.isBlank()) return null
         if (!content.userEdited && entry.sourceEnd == 0) return null
-        val facts = content.summary + content.characters.flatMap { it.facts }
+        val facts = content.evidence()
         if ((!content.userEdited && facts.isEmpty()) || facts.any { it.start < 0 || it.end <= it.start || it.end > entry.sourceEnd || it.end - it.start != it.quote.length }) return null
         return VisibleChapterKnowledge(entry, content).within(scope)
     }

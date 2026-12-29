@@ -88,6 +88,14 @@ class ReaderKnowledgeViewModel @Inject constructor(
         }
     }
 
+    fun previewIsolated(chapterIndex: Int) {
+        if (mutable.value.tasks[chapterIndex]?.active == true) return
+        prepare(chapterIndex) { book, generation ->
+            val plan = repository.previewIsolated(book,chapterIndex)
+            if (binding == generation) update(book) { it.copy(pending = plan) }
+        }
+    }
+
     fun previewCharacters(progressBounded: Boolean, quick: Boolean = false) {
         if (mutable.value.characterTask?.active == true) return
         prepare(null) { book, generation ->

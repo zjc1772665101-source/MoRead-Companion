@@ -11,7 +11,7 @@ import kotlinx.serialization.json.Json
  * 下限只是写进提示词的请求——找不到值得回应的原文时模型仍然可以少给，强求只会逼出凑数的批注。
  */
 @Serializable
-enum class ProactiveAnnotationTiming { AFTER_CHAPTER_COMPLETE, ON_CHAPTER_ENTRY }
+enum class ProactiveAnnotationTiming { AFTER_CHAPTER_COMPLETE, ON_CHAPTER_ENTRY, FOLLOW_READING }
 
 @Serializable
 data class ProactiveAnnotationLimits(
@@ -24,7 +24,8 @@ data class ProactiveAnnotationLimits(
     val maxImagesPerChapter: Int = 1,
     val timing: ProactiveAnnotationTiming = ProactiveAnnotationTiming.AFTER_CHAPTER_COMPLETE,
     val aheadChapters: Int = 0,
-    val context: ProactiveAnnotationContextSettings = ProactiveAnnotationContextSettings()
+    val context: ProactiveAnnotationContextSettings = ProactiveAnnotationContextSettings(),
+    val adaptiveDensity: Boolean = false
 ) {
     val chapterUnlimited: Boolean get() = maxPerChapter == UNLIMITED
     val dailyUnlimited: Boolean get() = dailyMax == UNLIMITED
@@ -42,7 +43,8 @@ data class ProactiveAnnotationLimits(
             maxImagesPerChapter = maxImagesPerChapter.coerceIn(1, MAX_IMAGES_PER_CHAPTER),
             timing = timing,
             aheadChapters = aheadChapters.coerceIn(0, MAX_AHEAD_CHAPTERS),
-            context = context.normalized()
+            context = context.normalized(),
+            adaptiveDensity = adaptiveDensity
         )
     }
 
@@ -53,12 +55,7 @@ data class ProactiveAnnotationLimits(
     fun withMinPerChapter(value: Int): ProactiveAnnotationLimits {
         val min = value.coerceIn(0, MAX_PER_CHAPTER)
         val max = if (chapterUnlimited || maxPerChapter >= min) maxPerChapter else min
-        return copy(minPerChapter = min, maxPerChapter = max).normalized()
-    }
-
-    fun timingSummary(): String = when (timing) {
-        ProactiveAnnotationTiming.AFTER_CHAPTER_COMPLETE -> "读完一章后生成"
-        ProactiveAnnotationTiming.ON_CHAPTER_ENTRY -> "进入章节时预生成（本章+$aheadChapters 章）"
+        return copy(minPerChapter = min, maxPerChapter = max, adaptiveDensity = false).normalized()
     }
 
     /** 设置页与开关副标题共用的一行摘要。 */
@@ -81,6 +78,8 @@ data class ProactiveAnnotationLimits(
         /** 一章里图太多就不是「配图」而是画册了，也是最容易失控的一项花费。 */
         const val MAX_IMAGES_PER_CHAPTER = 6
         const val MAX_AHEAD_CHAPTERS = 5
+        val READING_DEFAULT = ProactiveAnnotationLimits(minPerChapter = 7, maxPerChapter = 10,
+            dailyMax = 300, timing = ProactiveAnnotationTiming.FOLLOW_READING, adaptiveDensity = true)
     }
 }
 
@@ -108,7 +107,7 @@ object ProactiveAnnotationLimitsCodec {
         json.encodeToString(limits.normalized())
 
     fun decodeGlobal(raw: String?): ProactiveAnnotationLimits {
-        if (raw.isNullOrBlank()) return ProactiveAnnotationLimits()
+        if (raw.isNullOrBlank()) return ProactiveAnnotationLimits.READING_DEFAULT
         return runCatching { json.decodeFromString<ProactiveAnnotationLimits>(raw) }
             .getOrDefault(ProactiveAnnotationLimits())
             .normalized()

@@ -1,10 +1,12 @@
 package com.mozhi.reader.ai.companion
 
 import com.mozhi.reader.ai.client.AiClientFactory
+import com.mozhi.reader.ai.client.AiTask
 import com.mozhi.reader.ai.client.ChatApiClient
 import com.mozhi.reader.ai.client.ChatMessage
 import com.mozhi.reader.ai.client.ChatOptions
 import com.mozhi.reader.ai.client.ResolvedChatClient
+import com.mozhi.reader.ai.client.ReasoningEffort
 import com.mozhi.reader.ai.media.AiMediaGenerationService
 import com.mozhi.reader.core.database.entity.AnnotationEntity
 import com.mozhi.reader.core.database.entity.ModelRole
@@ -82,6 +84,26 @@ class ProactiveAnnotationServiceTest {
         assertEquals(listOf(first.length, body.length), ends)
         assertEquals(ends, rows.map { it.sourceScopeCharOffset })
         assertTrue(rows.all { it.sourceScopeChapterIndex == 3 })
+    }
+
+    @Test fun liveDecisionUsesItsOwnModelAndRetrievesBackgroundOnlyBeforeTheSkippedChapters() = runTest {
+        val independentClient = mockk<ChatApiClient>()
+        val options = ChatOptions(maxTokens = 123, reasoning = ReasoningEffort.HIGH)
+        coEvery { factory.forRole(ModelRole.PROACTIVE_ANNOTATION, AiTask.LIVE) } returns
+            ResolvedChatClient(independentClient, options, mockk(), "live-model")
+        coEvery { independentClient.chat(any(), options) } returns """{"speak":false}"""
+        var claimed = 0
+        var created = 0
+        val live = request.copy(chapterIndex = 99, priorChapterLimit = 2,
+            liveTarget = ProactiveAnnotationParagraph(0, first.length), claimLive = { claimed++; true })
+        val result = service.generateForChapter(live, { permit }, { _, _ -> }, { _, _, _ -> created++; true })
+        assertFalse(result.failed)
+        assertEquals(1, claimed)
+        assertEquals(0, created)
+        coVerify(exactly = 1) { contextRepository.prepare(1, 3) }
+        coVerify(exactly = 0) { contextRepository.prepare(1, 99) }
+        coVerify(exactly = 1) { independentClient.chat(any(), options) }
+        coVerify(exactly = 0) { client.chat(any(), any()) }
     }
 
     @Test fun lookaheadPassYieldsAfterOneSlotAndResumesWithoutReducingUnlimitedCandidates() = runTest {

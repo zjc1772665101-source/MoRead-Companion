@@ -83,8 +83,11 @@ import com.mozhi.reader.MainActivity
 import com.mozhi.reader.ui.components.blockSheetDrag
 import com.mozhi.reader.core.database.entity.AnnotationEntity
 import com.mozhi.reader.core.database.entity.AnnotationStyle
+import com.mozhi.reader.ai.companion.chapterTargets
+import com.mozhi.reader.ai.companion.isGroundedCompanionNote
 import com.mozhi.reader.core.database.entity.BookmarkEntity
 import com.mozhi.reader.core.database.entity.ChapterEntity
+import com.mozhi.reader.core.datastore.AnnotationPreparation
 import com.mozhi.reader.core.datastore.ChineseConversionMode
 import com.mozhi.reader.core.datastore.ReaderFont
 import com.mozhi.reader.core.datastore.PendingReaderFont
@@ -163,6 +166,7 @@ fun ReaderScreen(
     listenViewModel: ReaderListenViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val annotationOverage by viewModel.annotationOverage.collectAsStateWithLifecycle()
     val readerBudget by viewModel.readerBudget.collectAsStateWithLifecycle(initialValue = null)
     var dismissedBudget by androidx.compose.runtime.saveable.rememberSaveable(bookId) { mutableStateOf("") }
     var peek by remember(bookId, state.currentChapterIndex, state.pageIndex, state.visibleSourceEnd) {
@@ -418,6 +422,9 @@ fun ReaderScreen(
     val speechActive = listenState?.isPlaying == true || selectionMediaState.isPlaying || selectionMediaState.isWorking
     val generatedImageVisible = selectionMediaState.imagePath != null
     val autoReadBlockedByUi = screenState.blocksAutoRead(companionPaneVisible, generatedImageVisible)
+    val annotationTextVisible = readerResumed && contentVisible && !screenState.detailsVisible &&
+        screenState.activeSheet == null && screenState.annotationThread == null && !generatedImageVisible && annotationOverage == null
+    LaunchedEffect(annotationTextVisible) { viewModel.setAnnotationTextVisible(annotationTextVisible) }
     val pageInputAllowed = screenState.allowsPageInput(contentVisible, generatedImageVisible)
     LaunchedEffect(autoRead.phase, autoReadBlockedByUi, speechActive, readerStarted, contentVisible, state.settings.pageMode, state.errorMessage) {
         when {
@@ -1032,7 +1039,8 @@ fun ReaderScreen(
                 onEnglishLearning = { screenState.dictionaryHit = null; screenState.activeSheet = ReaderSheet.ENGLISH_LEARNING },
                 onReidentifyChapters = if (state.book?.sourceType == com.mozhi.reader.core.database.entity.BookSourceType.TXT)
                     ({ screenState.activeSheet = ReaderSheet.REIDENTIFY_CHAPTERS }) else null,
-                onTextReplacementRules = { screenState.activeSheet = ReaderSheet.TEXT_REPLACEMENT_RULES }
+                onTextReplacementRules = { screenState.activeSheet = ReaderSheet.TEXT_REPLACEMENT_RULES },
+                onAnnotations = { screenState.activeSheet = ReaderSheet.ANNOTATIONS }
             )
         }
 
@@ -1078,13 +1086,22 @@ fun ReaderScreen(
             autoRead.phase == AutoReadPhase.OFF && screenState.dictionaryHit == null
         val peekRows = visibleAnnotations.filter { it.id in peek && it.note.isNotBlank() &&
             com.mozhi.reader.ai.agent.discussionAnchorAllowed(it, threadScope) }
+        val viewportNotes = remember(visibleAnnotations, state.visibleSourceChapter, state.visibleSourceStart, state.visibleSourceEnd, readFrontier) {
+            visibleAnnotations.filter { it.personaId != null && it.note.isNotBlank() &&
+                it.chapterIndex == state.visibleSourceChapter && it.startCharOffset >= state.visibleSourceStart &&
+                it.endCharOffset <= state.visibleSourceEnd &&
+                com.mozhi.reader.core.retrieval.AnnotationVisibility.isVisible(it, readFrontier) }
+        }
+        val notes = peekRows.ifEmpty { viewportNotes.takeIf { state.annotationViewportReady }.orEmpty() }
         val budget = readerBudget?.takeIf { it.key != dismissedBudget }
         val topHint = Modifier.align(Alignment.TopCenter).padding(top = 44.dp, start = 16.dp, end = 16.dp)
         LaunchedEffect(quiet) { if (!quiet) peek = emptyList() }
-        if (quiet && peekRows.isNotEmpty()) {
-            ReaderNotePeek(peekRows, companionState.personas, palette, topHint,
-                onDiscuss = { screenState.annotationThread = AnnotationThreadKey(peek.toSet()); peek = emptyList() },
-                onDismiss = { peek = emptyList() })
+        if (quiet && notes.isNotEmpty()) {
+            androidx.compose.runtime.key(bookId, state.currentChapterIndex, state.pageIndex, state.visibleSourceStart, state.visibleSourceEnd) {
+                ReaderNotePeek(notes, companionState.personas, palette, topHint, state.annotationDisplay, explicit = peekRows.isNotEmpty(),
+                    onDiscuss = { screenState.annotationThread = AnnotationThreadKey(notes.map { it.id }.toSet()); peek = emptyList() },
+                    onDismiss = { peek = emptyList() })
+            }
         } else if (quiet && budget != null) {
             ReaderAnnotationBudgetHint(budget, palette, topHint, viewModel::raiseToday) { dismissedBudget = budget.key }
         } else state.annotationNotice?.takeIf { quiet && (!it.result.dailyBudgetExhausted || readerBudget == null) }?.let { notice ->
@@ -1107,7 +1124,7 @@ fun ReaderScreen(
                     }
                 },
                 onDismiss = viewModel::dismissAnnotationNotice,
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 44.dp, start = 16.dp, end = 16.dp)
+                modifier = topHint
             )
         }
         val companionOrbVisible by companionViewModel.orbVisible.collectAsStateWithLifecycle()
@@ -1304,6 +1321,11 @@ fun ReaderScreen(
         )
     }
 
+    annotationOverage?.let { pending ->
+        ReaderAnnotationOverageDialog(pending.confirmation.remaining, pending.confirmation.approval.maxNewNotes,
+            viewModel::answerAnnotationOverage)
+    }
+
     when (screenState.activeSheet) {
         ReaderSheet.AUTO_READ -> ReaderAutoReadSheet(
             initial = if (autoRead.phase == AutoReadPhase.OFF) state.settings.autoRead else autoRead.settings,
@@ -1346,6 +1368,38 @@ fun ReaderScreen(
             onDismiss = { screenState.activeSheet = null },
             onSave = { viewModel.setTapZones(it); screenState.activeSheet = null }
         )
+        ReaderSheet.ANNOTATIONS -> {
+            val chapter = state.currentChapterIndex
+            val body = viewModel.contentController.chapterSource(chapter)?.body
+            val canAppend = remember(body, state.annotationLimits, state.annotations, chapter) {
+                body != null && state.annotations.count { it.chapterIndex == chapter && it.isGroundedCompanionNote(body) } >=
+                    state.annotationLimits.chapterTargets(body.length).second
+            }
+            ReaderAnnotationActions(
+                currentReady = state.isContentReady && !state.annotationGenerationRunning,
+                canAppend = canAppend,
+                hasNextChapter = chapter < state.chapters.lastIndex,
+                appendCount = state.annotationAppendCount,
+                onGenerate = { includeNext, append ->
+                    screenState.activeSheet = null
+                    screenState.chromeVisible = false
+                    viewModel.requestManualAnnotations(includeNext, append)
+                },
+                onSetCount = viewModel::setAnnotationAppendCount,
+                onDismiss = { screenState.activeSheet = null },
+                display = state.annotationDisplay,
+                preparation = AnnotationPreparation.from(state.annotationLimits),
+                customAheadChapters = state.annotationLimits.aheadChapters,
+                bookId = bookId,
+                onSetDisplay = viewModel::setAnnotationDisplay,
+                onSetPreparation = viewModel::setAnnotationPreparation,
+                onOpenSettings = {
+                    screenState.activeSheet = null
+                    onOpenBookCompanion(bookId)
+                },
+                palette = palette
+            )
+        }
         ReaderSheet.CONTENTS -> com.mozhi.reader.ui.components.NavigationSheet(
             onDismissRequest = { screenState.activeSheet = null },
             containerColor = palette.glassStrong,
@@ -1355,6 +1409,8 @@ fun ReaderScreen(
         ) {
             ReaderKnowledgeContentsSheet(
                 bookId = bookId,
+                onOrganizeToc = if (state.book?.sourceType == com.mozhi.reader.core.database.entity.BookSourceType.TXT)
+                    ({ screenState.activeSheet = ReaderSheet.REIDENTIFY_CHAPTERS }) else null,
                 contentRevision = state.contentRevision,
                 onOpenBookCompanion = { screenState.activeSheet = null; onOpenBookCompanion(bookId) },
                 chapters = state.chapters,

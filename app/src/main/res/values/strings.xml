@@ -500,7 +500,7 @@
     <string name="reader_menu_syntax">语法高亮</string>
     <string name="reader_menu_tap_zones">操作区域</string>
     <string name="reader_menu_text_rules">TXT 净化 / 替换规则</string>
-    <string name="reader_menu_reidentify">重新识别章节</string>
+    <string name="reader_menu_reidentify">章节整理</string>
     <string name="reader_menu_add_bookmark">添加书签</string>
     <string name="reader_menu_remove_bookmark">取消书签</string>
     <string name="reader_menu_search">书内搜索</string>
@@ -947,7 +947,7 @@
     <string name="book_companion_default_limits_hint">当前使用默认参数。修改下方生成方式、额度或上下文，只影响本书。</string>
     <string name="book_companion_used_today_title">今日已生成</string>
     <string name="book_companion_used_today_shared">所有书籍共享额度</string>
-    <string name="book_companion_global_scope_note">停读句级互动、伴读角色、提示词与弹幕样式对所有书生效。</string>
+    <string name="book_companion_global_scope_note">展示方式、即兴判断、停读句级互动、伴读角色、提示词与弹幕样式对所有书生效。</string>
     <string name="book_companion_help_overview">故事地图把每章摘要、详细大纲和原文依据存为同一份前情，聊天、主动段评和点句续聊都按阅读位置复用。需要细节时再回查对应章节；找不到线索时可扩大原文检索。批量整理与主动段评会使用各自配置的模型并消耗额度。已有大纲可在目录的章节大纲页查看、编辑或导出。向量搜索可选，单书设置可恢复跟随默认值。</string>
     <string name="story_map_title">故事地图</string>
     <string name="story_map_checking">正在核对已保存的前情…</string>
@@ -986,7 +986,7 @@
     <string name="annotation_purpose">自动随读段评，未分配时跟随轻量 / 批量模型</string>
     <string name="embedding_purpose">可选：向量模糊搜索与跨对话记忆（不配也不影响日常共读）</string>
     <string name="vector_optional">可选向量模糊搜索</string>
-    <string name="vector_assign">未配置 Embedding 模型</string>
+    <string name="vector_assign">未配置可用的 Embedding 模型</string>
     <string name="vector_wait">向量模糊搜索等待处理</string>
     <string name="vector_indexing">正在准备向量模糊搜索</string>
     <string name="vector_ready">向量模糊搜索可用</string>
@@ -1173,7 +1173,7 @@
     <string name="import_notifications_optional">开启后台导入进度通知（可选）</string>
     <string name="import_notifications_skipped">未开启通知，仍可正常导入。</string>
     <string name="resplit_open_layout">打开排版设置</string>
-    <string name="resplit_menu_entry">重新分章（本地 / AI）</string>
+    <string name="resplit_menu_entry">@string/reader_menu_reidentify</string>
     <string name="chat_saving_message">正在保存消息…</string>
     <string name="chat_resume_saved">继续回答上一条消息</string>
     <string name="story_map_finished_scope">本次整理已结束。</string>

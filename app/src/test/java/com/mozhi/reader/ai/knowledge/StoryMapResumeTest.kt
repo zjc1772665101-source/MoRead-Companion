@@ -7,10 +7,19 @@ import org.junit.Test
 
 class StoryMapResumeTest {
     private suspend fun BookMapPass.run(total: Int, start: Int, progress: suspend (Int) -> Unit,
-        step: suspend (Int) -> Unit, save: (Int) -> Unit, shouldYield: () -> Boolean, window: () -> Int = { 1 }) =
-        dispatch(total, start, progress, save, shouldYield, window) { i ->
-            BookMapPass.Work(i + 1) { done -> step(i); done(i) }
+        step: suspend (Int) -> Unit, save: (Int) -> Unit, shouldYield: () -> Boolean, window: () -> Int = { 1 }): MapSelectionPass.Outcome {
+        var cursor = start
+        return MapSelectionPass.run(total,start,MapBatchPolicy(chapters = 1),{ 1000 },{ 1 },window,shouldYield,
+            progress = { count,prefix ->
+                if (cursor != prefix) { cursor = prefix; save(prefix) }
+                progress(count)
+            }) { rows, done ->
+            val row = rows.single()
+            step(row)
+            done(row)
+            emptyList()
         }
+    }
 
     @Test fun availableSlotStartsNextChapterBeforeTheSlowestFinishes() = runTest {
         val starts = mutableMapOf<Int, Long>()
@@ -66,7 +75,7 @@ class StoryMapResumeTest {
         val thrown = requireNotNull(result.exceptionOrNull())
         assertEquals(failure.javaClass, thrown.javaClass)
         assertSame(failure, thrown.cause ?: thrown)
-        assertEquals(listOf(0), saved)
+        assertTrue(saved.isEmpty())
         assertEquals(setOf(1, 2), completed)
     }
 
@@ -109,10 +118,10 @@ class StoryMapResumeTest {
         try { BookMapPass.run(5,0,{},step,save,{false}); fail("cancel must propagate") } catch (_:CancellationException) {}
         assertEquals(listOf(0,1),visited);assertEquals(listOf(1,2),saved)
         loss=false
-        assertEquals(BookMapPass.Outcome.Yield,BookMapPass.run(5,BookMapPass.cursor(record,"hash",5),{},step,save,{true}))
+        assertTrue(BookMapPass.run(5,BookMapPass.cursor(record,"hash",5),{},step,save,{true}).yielded)
         assertEquals(3,BookMapPass.cursor(record,"hash",5))
         assertEquals(0,BookMapPass.cursor(record,"changed",5))
-        assertEquals(BookMapPass.Outcome.Done,BookMapPass.run(5,BookMapPass.cursor(record,"hash",5),{},step,save,{false}))
+        assertFalse(BookMapPass.run(5,BookMapPass.cursor(record,"hash",5),{},step,save,{false}).yielded)
         assertEquals(listOf(0,1,2,3,4),visited)
     }
 }

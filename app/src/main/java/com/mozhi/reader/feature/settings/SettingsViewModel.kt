@@ -102,6 +102,11 @@ class SettingsViewModel @Inject constructor(
     val todayAnnotationMedia: StateFlow<com.mozhi.reader.core.datastore.ProactiveAnnotationQuotaState?> =
         annotationQuota.observe().stateIn(viewModelScope, SharingStarted.Lazily, null)
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val todayLiveDecisionCount: StateFlow<Int> = com.mozhi.reader.core.datastore.readingDays().flatMapLatest { day ->
+        readerSettingsRepository.dailyCounts(day.toEpochDay()).map { it.second }
+    }.stateIn(viewModelScope, SharingStarted.Lazily, 0)
+
     /** 生图服务此刻是否可用；null＝还没查。开着「段评附插图」却没配生图服务时，页面要直接说出来。 */
     private val mutableImageBackendReady = MutableStateFlow<Boolean?>(null)
     val imageBackendReady: StateFlow<Boolean?> = mutableImageBackendReady
@@ -353,19 +358,16 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun setDecisionLimits(cap: Int?, minutes: Int?) {
-        viewModelScope.launch { readerSettingsRepository.setDecisionLimits(cap, minutes) }
+    fun setLiveDecisionLimits(cap: Int?, seconds: Int?) {
+        viewModelScope.launch { readerSettingsRepository.setLiveDecisionLimits(cap, seconds) }
     }
 
-    fun setAnnotationLiveCadence(value: com.mozhi.reader.core.datastore.LiveCadence) {
-        viewModelScope.launch { readerSettingsRepository.setCompanionLiveCadence(value) }
+    fun setAnnotationDisplay(display: com.mozhi.reader.core.datastore.AnnotationDisplay) {
+        viewModelScope.launch { readerSettingsRepository.setAnnotationDisplay(display) }
     }
+
     fun setAnnotationLiveDecision(enabled: Boolean) {
         viewModelScope.launch { readerSettingsRepository.setCompanionLiveDecision(enabled) }
-    }
-
-    fun setAnnotationDwell(enabled: Boolean) {
-        viewModelScope.launch { readerSettingsRepository.setCompanionAnnotationDwell(enabled) }
     }
 
     fun setAnnotationNotice(value: com.mozhi.reader.core.datastore.ProactiveAnnotationNotice) {

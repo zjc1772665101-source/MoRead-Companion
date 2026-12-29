@@ -162,6 +162,15 @@ class AiProviderRepository @Inject constructor(
         }
     }
 
+    /** Bind the first text model atomically. Never replace an existing role selection. */
+    suspend fun assignFirstReadingModel(modelId: Long) = database.withTransaction {
+        for (role in listOf(ModelRole.CHAT, ModelRole.CHEAP)) {
+            val current = providerDao.getAssignment(role)?.modelId
+            check(current == null || current == modelId)
+            if (current == null) assign(role, modelId)
+        }
+    }
+
     suspend fun assign(role: ModelRole, modelId: Long?) {
         val previousModelId = providerDao.getAssignment(role)?.modelId
         if (modelId != null) {

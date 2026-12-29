@@ -14,6 +14,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import com.mozhi.reader.R
+import com.mozhi.reader.ai.client.AiTask
 import com.mozhi.reader.ui.theme.MoReadSpacing
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
@@ -47,6 +48,10 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mozhi.reader.core.datastore.AnnotationContextMode
+import com.mozhi.reader.core.datastore.AnnotationDisplay
+import com.mozhi.reader.core.datastore.AnnotationPreparation
+import com.mozhi.reader.core.datastore.MAX_LIVE_DECISION_SECONDS
+import com.mozhi.reader.core.datastore.MIN_LIVE_DECISION_SECONDS
 import com.mozhi.reader.core.datastore.ProactiveAnnotationContextSettings
 import com.mozhi.reader.core.datastore.BookProactiveAnnotationLimits
 import com.mozhi.reader.core.datastore.ProactiveAnnotationLimits
@@ -78,14 +83,17 @@ fun ProactiveAnnotationSettingsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val usedToday by viewModel.todayAnnotationCount.collectAsStateWithLifecycle()
     val mediaToday by viewModel.todayAnnotationMedia.collectAsStateWithLifecycle()
+    val decisionsToday by viewModel.todayLiveDecisionCount.collectAsStateWithLifecycle()
     val bookViewModel = if (bookId != null) hiltViewModel<BookCompanionViewModel>() else null
     ProactiveAnnotationSettingsContent(
         bookId, state, onBack, viewModel::setAnnotationLimits,
         viewModel::setBookAnnotationLimits, viewModel::setProactiveAnnotations,
         viewModel::setAnnotationNotice, viewModel::setAnnotationPersonas, onOpenPrompts, viewModel::toggleAnnotationPersona,
-        usedToday, mediaToday, viewModel::setAnnotationInterplay, viewModel::setAnnotationDwell, viewModel::setAnnotationLiveDecision, viewModel::setAnnotationLiveCadence,
+        usedToday, mediaToday, viewModel::setAnnotationInterplay, viewModel::setAnnotationLiveDecision,
         onSetBookActivation = viewModel::setBookAnnotationActivation,
-        onDecisionLimits = viewModel::setDecisionLimits,
+        onDecisionLimits = viewModel::setLiveDecisionLimits,
+        onSetDisplay = viewModel::setAnnotationDisplay,
+        decisionsToday = decisionsToday,
         bookStatus = {
             bookViewModel?.let {
                 BookCompanionStatus(
@@ -114,10 +122,10 @@ internal fun ProactiveAnnotationSettingsContent(
     usedToday: Int = 0,
     mediaToday: com.mozhi.reader.core.datastore.ProactiveAnnotationQuotaState? = null,
     onSetInterplay: (Boolean) -> Unit = {},
-    onSetDwell: (Boolean) -> Unit = {},
     onSetLiveDecision: (Boolean) -> Unit = {},
-    onSetCadence: (com.mozhi.reader.core.datastore.LiveCadence) -> Unit = {},
     onDecisionLimits: (Int?, Int?) -> Unit = { _, _ -> },
+    onSetDisplay: (AnnotationDisplay) -> Unit = {},
+    decisionsToday: Int = 0,
     onSetBookActivation: (Long, Boolean?) -> Unit = { _, _ -> },
     bookStatus: @Composable () -> Unit = {},
     bookSearch: @Composable () -> Unit = {}
@@ -126,29 +134,34 @@ internal fun ProactiveAnnotationSettingsContent(
     val override = bookId?.let { state.autonomy.annotationLimitsByBook[it] }
     val perBookActive = override?.enabled == true
     val editing = if (bookId == null || !perBookActive) global else override.limits
+    val preparation = AnnotationPreparation.from(editing)
     // Keep the persisted editor separate from the temporary, book-specific allowance.
     val effectiveToday = if (bookId == null) editing else
         editing.copy(dailyMax = state.autonomy.todayCap(bookId, false))
 
+    val enabled = bookId?.let(state.autonomy::annotationEnabledFor) ?: state.autonomy.proactiveAnnotationsEnabled
+    val guard = rememberUnreadPreparationGuard(listOf(bookId, editing, global, enabled))
+    val currentAhead = preparation.unreadAhead(editing.aheadChapters)
     fun commit(next: ProactiveAnnotationLimits) {
-        if (bookId == null) {
-            onSetLimits(next)
-        } else {
-            onSetBookLimits(bookId, BookProactiveAnnotationLimits(true, next, override?.activation))
+        val nextAhead = AnnotationPreparation.from(next).unreadAhead(next.aheadChapters)
+        guard(currentAhead, nextAhead) {
+            if (bookId == null) onSetLimits(next)
+            else onSetBookLimits(bookId, BookProactiveAnnotationLimits(true, next, override?.activation))
         }
     }
 
     var page by rememberSaveable(bookId) { mutableStateOf("overview") }
     var help by rememberSaveable { mutableStateOf(false) }
+    var mapSettingsOpen by rememberSaveable { mutableStateOf(false) }
     val pages = rememberSaveableStateHolder()
     val editable = true // Editing a per-book value creates its override; no extra activation switch.
     val title = when (page) {
-        "personas" -> "参与段评的伴读"
-        "timing" -> stringResource(R.string.interaction_settings)
-        "context" -> "前文与上下文"
-        "limits" -> "数量与额度"
-        "notice" -> "伴读弹幕"
-        else -> if (bookId == null) "随读段评" else stringResource(R.string.book_companion_page_title)
+        "personas" -> stringResource(R.string.reading_annotation_personas_title)
+        "context" -> stringResource(R.string.reading_annotation_context_title)
+        "limits" -> stringResource(R.string.reading_annotation_limits_title)
+        "notice" -> stringResource(R.string.reading_annotation_notice_title)
+        else -> if (bookId == null) stringResource(R.string.reading_annotation_page_title)
+        else stringResource(R.string.book_companion_page_title)
     }
     BackHandler(page != "overview") { page = "overview" }
     pages.SaveableStateProvider(page) {
@@ -160,22 +173,38 @@ internal fun ProactiveAnnotationSettingsContent(
                 IconButton(onClick = { help = true }) {
                     Icon(
                         Icons.Outlined.Info,
-                        if (bookId != null && page == "overview") stringResource(R.string.book_companion_info_desc) else "段评说明"
+                        if (bookId != null && page == "overview") stringResource(R.string.book_companion_info_desc)
+                        else stringResource(R.string.reading_annotation_help_title)
                     )
                 }
             }
         ) {
             if (!state.isLoaded) return@MoReadSecondaryPage
             if (page == "overview") {
-                if (bookId == null) item {
-                    MoReadSection(title = stringResource(R.string.book_companion_default_section)) {
-                        MoReadSwitchRow(
-                            icon = Icons.Outlined.BorderColor,
-                            title = stringResource(R.string.settings_proactive_annotations),
-                            subtitle = stringResource(R.string.book_companion_default_switch_subtitle),
-                            checked = state.autonomy.proactiveAnnotationsEnabled,
-                            onCheckedChange = onSetEnabled
-                        )
+                if (bookId == null) {
+                    item {
+                        MoReadSection(title = stringResource(R.string.book_companion_default_section)) {
+                            MoReadSwitchRow(
+                                icon = Icons.Outlined.BorderColor,
+                                title = stringResource(R.string.settings_proactive_annotations),
+                                subtitle = stringResource(R.string.book_companion_default_switch_subtitle),
+                                checked = state.autonomy.proactiveAnnotationsEnabled,
+                                onCheckedChange = { next ->
+                                    guard(-1, if (next) currentAhead else -1) { onSetEnabled(next) }
+                                }
+                            )
+                        }
+                    }
+                    item {
+                        MoReadSection(title = stringResource(R.string.reading_map_settings_title)) {
+                            StoryMapFollowSwitchRow(state)
+                            MoReadRowDivider()
+                            MoReadRow(
+                                title = stringResource(R.string.reading_map_settings_entry),
+                                subtitle = rememberStoryMapSettingsSummary(),
+                                onClick = { mapSettingsOpen = true }
+                            )
+                        }
                     }
                 } else {
                     item(key = "book-companion-status") { bookStatus() }
@@ -193,7 +222,9 @@ internal fun ProactiveAnnotationSettingsContent(
                                 ),
                                 checked = state.autonomy.annotationEnabledFor(bookId),
                                 onCheckedChange = { next ->
-                                    onSetBookActivation(bookId, next.takeUnless { it == state.autonomy.proactiveAnnotationsEnabled })
+                                    guard(-1, if (next) currentAhead else -1) {
+                                        onSetBookActivation(bookId, next.takeUnless { it == state.autonomy.proactiveAnnotationsEnabled })
+                                    }
                                 }
                             )
 
@@ -202,7 +233,10 @@ internal fun ProactiveAnnotationSettingsContent(
                                 MoReadRow(
                                     title = stringResource(R.string.book_companion_reset_limits),
                                     subtitle = stringResource(R.string.book_companion_custom_limits_summary),
-                                    onClick = { onSetBookLimits(bookId, null) }
+                                    onClick = {
+                                        val restored = AnnotationPreparation.from(global).unreadAhead(global.aheadChapters)
+                                        guard(currentAhead, restored) { onSetBookLimits(bookId, null) }
+                                    }
                                 )
                             } else {
                                 MoReadBlock {
@@ -216,48 +250,200 @@ internal fun ProactiveAnnotationSettingsContent(
                         }
                     }
                 }
-                item {
-                    MoReadSection(title = "生成与用量") {
-                        val generation = if (editing.timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY)
-                            "进入章节预生成 · 额外提前 ${editing.aheadChapters} 章" else "读完后生成上一章"
-                        val interaction = when {
-                            !state.autonomy.annotationDwell -> stringResource(R.string.dwell_off)
-                            state.autonomy.annotationLiveDecision -> stringResource(R.string.dwell_live, stringResource(state.autonomy.liveCadence.labelRes()))
-                            else -> stringResource(R.string.dwell_saved)
+                val preparationContent: @Composable () -> Unit = {
+                    MoReadBlock(title = stringResource(R.string.annotation_upgrade_preparation)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val preparationLabels = AnnotationPreparation.entries.associateWith { mode ->
+                                stringResource(
+                                    if (mode == AnnotationPreparation.CURRENT_AND_NEXT)
+                                        R.string.reading_annotation_prepare_next_short
+                                    else mode.labelRes()
+                                )
+                            }
+                            MoReadSegmented(
+                                options = AnnotationPreparation.entries,
+                                selected = preparation,
+                                onSelect = { commit(it.applyTo(editing)) },
+                                label = preparationLabels::getValue
+                            )
+                            val preparationHint = when (preparation) {
+                                AnnotationPreparation.FOLLOW_READING -> stringResource(
+                                    if (editing.timing == ProactiveAnnotationTiming.AFTER_CHAPTER_COMPLETE)
+                                        R.string.annotation_upgrade_prepare_legacy
+                                    else R.string.annotation_upgrade_prepare_follow_hint
+                                )
+                                AnnotationPreparation.CURRENT_CHAPTER ->
+                                    stringResource(R.string.reading_annotation_prepare_current_hint)
+                                AnnotationPreparation.CURRENT_AND_NEXT ->
+                                    stringResource(R.string.reading_annotation_prepare_next_hint)
+                                AnnotationPreparation.CUSTOM ->
+                                    stringResource(R.string.reading_annotation_prepare_custom_hint, editing.aheadChapters)
+                            }
+                            Text(
+                                text = stringResource(preparation.labelRes()) + " · " + preparationHint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        MoReadRow(title = stringResource(R.string.interaction_settings), subtitle = "$generation · $interaction",
-                            onClick = { page = "timing" })
+                    }
+                    if (preparation == AnnotationPreparation.CUSTOM) {
                         MoReadRowDivider()
-                        MoReadRow(title = "数量与额度", subtitle = editing.summary(), onClick = { page = "limits" })
+                        MoReadNumberRow(
+                            title = stringResource(R.string.annotation_ahead_title),
+                            subtitle = stringResource(R.string.annotation_ahead_summary),
+                            value = editing.aheadChapters,
+                            range = 2..ProactiveAnnotationLimits.MAX_AHEAD_CHAPTERS,
+                            unit = stringResource(R.string.annotation_unit_chapter),
+                            enabled = editable,
+                            onValueChange = { next -> next?.let { commit(preparation.applyTo(editing, it)) } }
+                        )
+                    }
+                }
+                val globalInteractionContent: @Composable () -> Unit = {
+                    MoReadBlock(title = stringResource(R.string.annotation_upgrade_display)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val displayLabels = AnnotationDisplay.entries.associateWith { stringResource(it.labelRes()) }
+                            MoReadSegmented(
+                                options = AnnotationDisplay.entries,
+                                selected = state.autonomy.annotationDisplay,
+                                onSelect = onSetDisplay,
+                                label = displayLabels::getValue
+                            )
+                            Text(
+                                text = stringResource(R.string.annotation_upgrade_display_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    MoReadRowDivider()
+                    MoReadSwitchRow(
+                        title = stringResource(R.string.dwell_improv),
+                        subtitle = stringResource(R.string.reading_annotation_live_hint),
+                        checked = state.autonomy.annotationLiveDecision,
+                        onCheckedChange = onSetLiveDecision
+                    )
+                    if (state.autonomy.annotationLiveDecision) {
+                        MoReadRowDivider()
+                        MoReadNumberRow(
+                            title = stringResource(R.string.annotation_upgrade_interval),
+                            subtitle = stringResource(R.string.annotation_upgrade_interval_hint),
+                            value = (state.autonomy.decisionPause / 1000).toInt(),
+                            range = MIN_LIVE_DECISION_SECONDS..MAX_LIVE_DECISION_SECONDS,
+                            unit = stringResource(R.string.annotation_upgrade_seconds),
+                            onValueChange = { onDecisionLimits(null, it) }
+                        )
+                        MoReadRowDivider()
+                        MoReadNumberRow(
+                            title = stringResource(R.string.cadence_cap),
+                            value = state.autonomy.decisionCap,
+                            range = 1..1440,
+                            onValueChange = { onDecisionLimits(it, null) }
+                        )
+                        MoReadRowDivider()
+                        val todayDecisionCap = bookId?.let { state.autonomy.todayCap(it, true) } ?: state.autonomy.decisionCap
+                        MoReadValueRow(
+                            title = stringResource(R.string.annotation_upgrade_decisions_today),
+                            subtitle = stringResource(R.string.book_companion_used_today_shared),
+                            value = "$decisionsToday / $todayDecisionCap"
+                        )
+                        MoReadRowDivider()
+                        TaskOverrideRow(
+                            task = AiTask.LIVE,
+                            state = state,
+                            title = stringResource(R.string.reading_annotation_live_model)
+                        )
+                    }
+                }
+                if (bookId == null) {
+                    item {
+                        MoReadSection(title = stringResource(R.string.reading_annotation_section_interaction)) {
+                            preparationContent()
+                            MoReadRowDivider()
+                            globalInteractionContent()
+                        }
+                    }
+                } else {
+                    item {
+                        MoReadSection(title = stringResource(R.string.reading_annotation_section_book_prepare)) {
+                            preparationContent()
+                        }
+                    }
+                    item {
+                        MoReadSection(
+                            title = stringResource(R.string.reading_annotation_section_global_interaction),
+                            footer = stringResource(R.string.reading_annotation_global_scope_hint)
+                        ) {
+                            globalInteractionContent()
+                        }
+                    }
+                }
+                item {
+                    MoReadSection(title = stringResource(R.string.reading_annotation_section_limits)) {
+                        MoReadRow(
+                            title = stringResource(R.string.reading_annotation_limits_title),
+                            subtitle = if (editing.adaptiveDensity)
+                                stringResource(R.string.annotation_upgrade_density_summary, editing.minPerChapter, editing.maxPerChapter)
+                            else editing.summary(),
+                            onClick = { page = "limits" }
+                        )
                         MoReadRowDivider()
                         MoReadValueRow(
                             title = stringResource(R.string.book_companion_used_today_title),
                             subtitle = stringResource(R.string.book_companion_used_today_shared),
-                            value = if (effectiveToday.dailyUnlimited) "$usedToday 条"
-                            else "$usedToday / ${effectiveToday.dailyMax} 条" + if (usedToday >= effectiveToday.dailyMax) " · 明天恢复" else ""
+                            value = when {
+                                effectiveToday.dailyUnlimited ->
+                                    stringResource(R.string.reading_annotation_used_count, usedToday)
+                                usedToday >= effectiveToday.dailyMax ->
+                                    stringResource(R.string.reading_annotation_used_progress_reset, usedToday, effectiveToday.dailyMax)
+                                else ->
+                                    stringResource(R.string.reading_annotation_used_progress, usedToday, effectiveToday.dailyMax)
+                            }
                         )
                     }
                 }
                 if (bookId == null) item {
-                    MoReadSection(title = "伴读与表达") {
+                    MoReadSection(title = stringResource(R.string.reading_annotation_section_personas)) {
                         val selected = state.autonomy.annotationPersonaIds
-                        MoReadRow(icon = Icons.Outlined.Groups, title = "参与段评的伴读",
-                            subtitle = if (selected.isEmpty()) "跟随当前伴读" else "已选择 ${selected.size} 位伴读",
-                            onClick = { page = "personas" })
+                        MoReadRow(
+                            icon = Icons.Outlined.Groups,
+                            title = stringResource(R.string.reading_annotation_personas_title),
+                            subtitle = if (selected.isEmpty()) stringResource(R.string.reading_annotation_personas_follow)
+                            else stringResource(R.string.reading_annotation_personas_count, selected.size),
+                            onClick = { page = "personas" }
+                        )
                         MoReadRowDivider()
-                        MoReadRow(icon = Icons.Outlined.EditNote, title = "主动段评提示词",
-                            subtitle = "${state.autonomy.annotationPrompts.count { it.enabled }} 条启用", onClick = onOpenPrompts)
+                        MoReadRow(
+                            icon = Icons.Outlined.EditNote,
+                            title = stringResource(R.string.reading_annotation_prompts_title),
+                            subtitle = stringResource(
+                                R.string.reading_annotation_prompts_enabled,
+                                state.autonomy.annotationPrompts.count { it.enabled }
+                            ),
+                            onClick = onOpenPrompts
+                        )
                         MoReadRowDivider()
-                        MoReadRow(title = "伴读弹幕", subtitle = noticeLabel(state.autonomy.annotationNotice), onClick = { page = "notice" })
+                        MoReadRow(
+                            title = stringResource(R.string.reading_annotation_notice_title),
+                            subtitle = noticeLabel(state.autonomy.annotationNotice),
+                            onClick = { page = "notice" }
+                        )
                     }
                 }
                 item {
                     MoReadSection(
-                        title = "更多设置",
+                        title = stringResource(R.string.reading_annotation_section_more),
                         footer = if (bookId != null) stringResource(R.string.book_companion_global_scope_note) else null
                     ) {
-                        MoReadRow(title = "前文与上下文", subtitle = "${editing.context.mode.label} · 每次 ${editing.context.budgetChars} 字符",
-                            onClick = { page = "context" })
+                        MoReadRow(
+                            title = stringResource(R.string.reading_annotation_context_title),
+                            subtitle = stringResource(
+                                R.string.reading_annotation_context_summary,
+                                editing.context.mode.label,
+                                editing.context.budgetChars
+                            ),
+                            onClick = { page = "context" }
+                        )
                     }
                 }
                 if (bookId != null) item(key = "book-companion-search") { bookSearch() }
@@ -287,28 +473,6 @@ internal fun ProactiveAnnotationSettingsContent(
                         checked = state.autonomy.annotationInterplay, onCheckedChange = onSetInterplay)
                 }
             }
-            if (page == "timing") {
-                item {
-                    MoReadSection(title = if (bookId == null) "何时生成" else stringResource(R.string.timing_book), footer = stringResource(R.string.annotation_timing_cost)) {
-                        ProactiveAnnotationTiming.entries.forEach { timing ->
-                            MoReadRow(title = if (timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY) "进入章节预生成" else "读完后生成上一章",
-                                subtitle = if (timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY) "读到对应段落时显示" else "只读取已读正文",
-                                onClick = { if (editable) commit(editing.copy(timing = timing)) }, trailing = {
-                                    RadioButton(editing.timing == timing, { if (editable) commit(editing.copy(timing = timing)) }, enabled = editable)
-                                })
-                        }
-                    }
-                }
-                if (editing.timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY) item {
-                    MoReadSection(title = stringResource(R.string.annotation_ahead_section)) {
-                        MoReadNumberRow(title = stringResource(R.string.annotation_ahead_title),
-                            subtitle = stringResource(R.string.annotation_ahead_summary),
-                            value = editing.aheadChapters, range = 0..ProactiveAnnotationLimits.MAX_AHEAD_CHAPTERS,
-                            unit = stringResource(R.string.annotation_unit_chapter), enabled = editable,
-                            onValueChange = { next -> next?.let { commit(editing.copy(aheadChapters = it).normalized()) } })
-                    }
-                }
-            }
             if (page == "context") item {
                 MoReadSection(title = "阅读资料预算", footer = stringResource(R.string.annotation_context_auto_lookup)) {
                     MoReadBlock {
@@ -326,11 +490,10 @@ internal fun ProactiveAnnotationSettingsContent(
             if (page == "limits") {
                 item { AnnotationUsageCard(effectiveToday, usedToday, mediaToday) }
                 if (editable) item {
-                    val preset = editing.copy(minPerChapter=5, maxPerChapter=8, dailyMax=100,
-                        timing=ProactiveAnnotationTiming.ON_CHAPTER_ENTRY, aheadChapters=1).normalized()
-                    MoReadSection(title = "常用搭配") {
-                        MoReadRow(title = "丰富共读", subtitle = if (editing == preset) "已采用 · 每章 5–8 条、每日上限 100 条，提前准备下一章"
-                            else "采用每章 5–8 条、每日上限 100 条，并将下一章发给已配置的模型提前生成。",
+                    val preset = editing.copy(minPerChapter = 7, maxPerChapter = 10, adaptiveDensity = true).normalized()
+                    MoReadSection {
+                        MoReadRow(title = stringResource(R.string.annotation_upgrade_density_default),
+                            subtitle = stringResource(R.string.annotation_upgrade_density_summary, 7, 10),
                             onClick = { if (editing != preset) commit(preset) })
                     }
                 }
@@ -348,7 +511,7 @@ internal fun ProactiveAnnotationSettingsContent(
                             subtitle = stringResource(R.string.annotation_limits_max_summary),
                             value = editing.maxPerChapter.orNullIfUnlimited(), range = 1..ProactiveAnnotationLimits.MAX_PER_CHAPTER,
                             unit = unit, allowUnlimited = true, enabled = editable,
-                            onValueChange = { commit(editing.copy(maxPerChapter = it.orUnlimited()).normalized()) })
+                            onValueChange = { commit(editing.copy(maxPerChapter = it.orUnlimited(), adaptiveDensity = false).normalized()) })
                     }
                 }
                 item {
@@ -385,30 +548,6 @@ internal fun ProactiveAnnotationSettingsContent(
                     }
                 }
             }
-            if (page == "timing") item {
-                MoReadSection(title = stringResource(R.string.dwell_global)) {
-                    MoReadSwitchRow(title = stringResource(R.string.dwell_title), subtitle = stringResource(R.string.dwell_hint),
-                        checked = state.autonomy.annotationDwell, onCheckedChange = onSetDwell)
-                    if (state.autonomy.annotationDwell) MoReadSwitchRow(title = stringResource(R.string.dwell_improv),
-                        subtitle = stringResource(R.string.dwell_improv_hint),
-                        checked = state.autonomy.annotationLiveDecision, onCheckedChange = onSetLiveDecision)
-                    if (state.autonomy.annotationDwell && state.autonomy.annotationLiveDecision) {
-                        val choices = com.mozhi.reader.core.datastore.LiveCadence.entries
-                        val cadence = state.autonomy.liveCadence
-                        SettingChoiceField(stringResource(R.string.cadence_title, stringResource(cadence.labelRes())),
-                            stringResource(R.string.cadence_hint, state.autonomy.decisionPause / 60_000, state.autonomy.decisionCap),
-                            cadence.name, choices.map { SettingChoice(it.name, stringResource(it.labelRes())) },
-                            { name -> onSetCadence(choices.first { it.name == name }) })
-                        if (cadence == com.mozhi.reader.core.datastore.LiveCadence.CUSTOM) {
-                            MoReadNumberRow(title = stringResource(R.string.cadence_cap), value = state.autonomy.decisionCap,
-                                range = 1..1440, onValueChange = { onDecisionLimits(it, null) })
-                            MoReadNumberRow(title = stringResource(R.string.cadence_gap), value = state.autonomy.customPauseMinutes,
-                                range = 1..1440, onValueChange = { onDecisionLimits(null, it) })
-                            MoReadBlock { Text(stringResource(R.string.cadence_help), style = MaterialTheme.typography.bodySmall) }
-                        }
-                    }
-                }
-            }
             if (page == "notice" && bookId == null) item {
                 MoReadSection(title = "提示方式", footer = "点开页边的原句，可以接着和伴读聊。") {
                     ProactiveAnnotationNotice.entries.forEach { mode ->
@@ -429,13 +568,20 @@ internal fun ProactiveAnnotationSettingsContent(
             }
         }
     }
+    if (mapSettingsOpen) {
+        StoryMapSettingsDialog(state = state, onDismiss = { mapSettingsOpen = false })
+    }
     if (help) AlertDialog(
         onDismissRequest = { help = false },
-        title = { Text(if (bookId != null && page == "overview") stringResource(R.string.book_companion_info_desc) else "段评说明") },
+        title = {
+            Text(
+                if (bookId != null && page == "overview") stringResource(R.string.book_companion_info_desc)
+                else stringResource(R.string.reading_annotation_help_title)
+            )
+        },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(when (page) {
-                    "timing" -> stringResource(R.string.timing_help)
                     "context" -> stringResource(R.string.annotation_help_context)
                     "limits" -> stringResource(R.string.annotation_help_limits)
                     "notice" -> stringResource(R.string.annotation_help_notice)
@@ -444,15 +590,44 @@ internal fun ProactiveAnnotationSettingsContent(
                 })
             }
         },
-        confirmButton = { TextButton(onClick = { help = false }) { Text("知道了") } }
+        confirmButton = {
+            TextButton(onClick = { help = false }) {
+                Text(stringResource(R.string.reading_annotation_help_ok))
+            }
+        }
     )
 }
 
-private fun com.mozhi.reader.core.datastore.LiveCadence.labelRes(): Int = when (this) {
-    com.mozhi.reader.core.datastore.LiveCadence.QUIET -> R.string.cadence_quiet
-    com.mozhi.reader.core.datastore.LiveCadence.BALANCED -> R.string.cadence_balanced
-    com.mozhi.reader.core.datastore.LiveCadence.LIVELY -> R.string.cadence_lively
-    com.mozhi.reader.core.datastore.LiveCadence.CUSTOM -> R.string.cadence_custom
+internal fun AnnotationPreparation.labelRes(): Int = when (this) {
+    AnnotationPreparation.FOLLOW_READING -> R.string.annotation_upgrade_prepare_follow
+    AnnotationPreparation.CURRENT_CHAPTER -> R.string.annotation_upgrade_prepare_current
+    AnnotationPreparation.CURRENT_AND_NEXT -> R.string.annotation_upgrade_prepare_next
+    AnnotationPreparation.CUSTOM -> R.string.annotation_upgrade_prepare_custom
+}
+
+private fun AnnotationDisplay.labelRes(): Int = when (this) {
+    AnnotationDisplay.SMART -> R.string.annotation_upgrade_display_smart
+    AnnotationDisplay.EXPANDED -> R.string.annotation_upgrade_display_expanded
+    AnnotationDisplay.COLLAPSED -> R.string.annotation_upgrade_display_collapsed
+}
+
+/** Opening up unread chapters is a change in disclosure, not just a presentation setting. */
+@Composable
+internal fun rememberUnreadPreparationGuard(owner: Any?): (Int, Int, () -> Unit) -> Unit {
+    var pending by androidx.compose.runtime.remember(owner) { mutableStateOf<Pair<Int, () -> Unit>?>(null) }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) { pending = null }
+    pending?.let { (ahead, apply) ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text(stringResource(R.string.annotation_upgrade_preparation)) },
+            text = { Text(stringResource(R.string.annotation_unread_consent, ahead + 1)) },
+            confirmButton = { TextButton(onClick = { if (pending != null) { pending = null; apply() } }) {
+                Text(stringResource(android.R.string.ok))
+            } },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text(stringResource(android.R.string.cancel)) } }
+        )
+    }
+    return { from, to, change -> if (to > from) pending = to to change else change() }
 }
 
 private fun noticeLabel(mode: ProactiveAnnotationNotice): String = when (mode) {

@@ -10,6 +10,9 @@ import com.mozhi.reader.core.database.entity.BookTocEntryEntity
 import com.mozhi.reader.core.database.entity.ChapterEntity
 import com.mozhi.reader.core.database.entity.IllustrationEntity
 import com.mozhi.reader.core.datastore.PendingReaderFont
+import com.mozhi.reader.core.datastore.AnnotationDisplay
+import com.mozhi.reader.core.datastore.DEFAULT_ANNOTATION_APPEND_COUNT
+import com.mozhi.reader.core.datastore.ProactiveAnnotationLimits
 import com.mozhi.reader.core.datastore.ReaderSettings
 import com.mozhi.reader.core.datastore.ReaderTextReplacementRule
 import com.mozhi.reader.core.i18n.UiText
@@ -28,7 +31,12 @@ data class ReaderUiState(
     val visibleSourceChapter: Int = -1,
     val visibleSourceEnd: Int = 0,
     val visibleSourceStart: Int = 0,
+    val annotationViewportReady: Boolean = false,
     val annotationNotice: ReaderAnnotationNotice? = null,
+    val annotationDisplay: AnnotationDisplay = AnnotationDisplay.SMART,
+    val annotationLimits: ProactiveAnnotationLimits = ProactiveAnnotationLimits.READING_DEFAULT,
+    val annotationAppendCount: Int = DEFAULT_ANNOTATION_APPEND_COUNT,
+    val annotationGenerationRunning: Boolean = false,
     /** 即划即改：上次使用的划线样式与颜色。 */
     val lastAnnotationStyle: AnnotationStyle = AnnotationStyle.HIGHLIGHT,
     val lastAnnotationColor: String = AnnotationColors.AMBER,

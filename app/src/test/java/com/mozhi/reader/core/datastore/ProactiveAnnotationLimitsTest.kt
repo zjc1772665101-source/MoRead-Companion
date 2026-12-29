@@ -82,7 +82,7 @@ class ProactiveAnnotationLimitsTest {
             ProactiveAnnotationLimitsCodec.encodeGlobal(limits)
         ))
         assertEquals(ProactiveAnnotationLimits(), ProactiveAnnotationLimitsCodec.decodeGlobal("{oops"))
-        assertEquals(ProactiveAnnotationLimits(), ProactiveAnnotationLimitsCodec.decodeGlobal(null))
+        assertEquals(ProactiveAnnotationLimits.READING_DEFAULT, ProactiveAnnotationLimitsCodec.decodeGlobal(null))
 
         val books = mapOf(7L to BookProactiveAnnotationLimits(true, limits))
         assertEquals(books, ProactiveAnnotationLimitsCodec.decodeBooks(

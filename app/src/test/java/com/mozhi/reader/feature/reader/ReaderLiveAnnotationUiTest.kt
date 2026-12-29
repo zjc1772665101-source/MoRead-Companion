@@ -4,12 +4,33 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.room.Room
@@ -23,6 +44,8 @@ import com.mozhi.reader.core.library.IllustrationRepository
 import com.mozhi.reader.core.library.ResolvedTextAnchor
 import com.mozhi.reader.core.retrieval.AnnotationVisibility
 import com.mozhi.reader.feature.reader.engine.*
+import com.mozhi.reader.ui.theme.AppearanceSettings
+import com.mozhi.reader.ui.theme.MoReadTheme
 import java.io.File
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -135,9 +158,13 @@ class ReaderLiveAnnotationUiTest {
 
     private fun commit(row: AnnotationEntity): Long = runBlocking {
         val updated = job.copy(doneParagraphEnds = "[${row.sourceScopeCharOffset}]", updatedAt = 2)
-        val result = ProactiveAnnotationCommitStore(database).commit(row, updated, null, 999, 0) { true }!!
+        val result = ProactiveAnnotationCommitStore(database).commit(row, body, updated, null, 999, 0) { true }!!
         job = result.job
         result.annotationId
+    }
+
+    private fun insertLegacyDuplicate(row: AnnotationEntity): Long = runBlocking {
+        database.annotationDao().insert(row.copy(proactiveJobId = job.id))
     }
 
     private fun draw(): Bitmap {
@@ -168,7 +195,7 @@ class ReaderLiveAnnotationUiTest {
         val before = draw()
         try {
             val visibleId = commit(row)
-            val futureId = commit(row.copy(sourceScopeCharOffset = body.length, note = "后文段评"))
+            val futureId = insertLegacyDuplicate(row.copy(sourceScopeCharOffset = body.length, note = "后文段评"))
             compose.waitUntil(10_000) { stored.size == 2 && marks.any { it.id == visibleId } && marks.any { it.id == futureId } }
             assertEquals(0, observedBook!!.maxReachedCharOffset)
             compose.runOnIdle { tracking.value = true }
@@ -176,7 +203,7 @@ class ReaderLiveAnnotationUiTest {
             compose.waitUntil(10_000) { marks.any { it.id == visibleId } }
             compose.waitForIdle()
             assertTrue(marks.any { it.id == futureId })
-            val repeatedId = commit(row.copy(note = "第二条已提交段评"))
+            val repeatedId = insertLegacyDuplicate(row.copy(note = "第二条已提交段评"))
             compose.waitUntil(10_000) { marks.any { it.id == repeatedId } }
             compose.waitForIdle()
             compose.runOnIdle {
@@ -234,5 +261,176 @@ class ReaderLiveAnnotationUiTest {
         compose.waitUntil(10_000) { observedBook?.maxReachedChapterIndex == 1 }
         assertEquals(snapshot.displayEnd, observedBook!!.maxReachedCharOffset)
         assertEquals(0, reader.chapterIndex)
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w411dp-h891dp-mdpi")
+    fun annotationMenuGeneratesAndUpdatesReadingPreferencesInPlace() {
+        val readyToAppend = mutableStateOf(false)
+        var display by mutableStateOf(AnnotationDisplay.SMART)
+        var preparation by mutableStateOf(AnnotationPreparation.CUSTOM)
+        var appendCount by mutableIntStateOf(5)
+        val requests = mutableListOf<Pair<Boolean, Boolean>>()
+        var settingsOpened = 0
+        compose.setContent {
+            MoReadTheme(AppearanceSettings()) {
+                val palette = readerPalette(ReaderTheme.PAPER, systemDark = false, accent = Color(0xFF815400))
+                var panelOpen by remember { mutableStateOf(false) }
+                Box(Modifier.fillMaxSize()) {
+                    ReaderChrome(
+                        visible = true, bookTitle = "河岸", chapterTitle = "第一章", chapterProgress = .5f,
+                        palette = palette, onBack = {}, onOpenDetails = {}, isCurrentPositionBookmarked = false,
+                        onToggleBookmark = {}, onPrevChapter = {}, onNextChapter = {}, onSeekChapter = {},
+                        onContents = {}, onBookmarks = {}, onSettings = {}, onTts = {}, onCompanion = {},
+                        onSearch = {}, onReidentifyChapters = null, onTextReplacementRules = {},
+                        onAnnotations = { panelOpen = true }
+                    )
+                }
+                if (panelOpen) ReaderAnnotationActions(
+                    currentReady = true,
+                    canAppend = readyToAppend.value,
+                    hasNextChapter = true,
+                    appendCount = appendCount,
+                    onGenerate = { includeNext, append ->
+                        requests += includeNext to append
+                        panelOpen = false
+                    },
+                    onSetCount = { appendCount = it },
+                    onDismiss = { panelOpen = false },
+                    display = display,
+                    preparation = preparation,
+                    customAheadChapters = 3,
+                    onSetDisplay = { display = it },
+                    onSetPreparation = { preparation = it },
+                    onOpenSettings = {
+                        panelOpen = false
+                        settingsOpened++
+                    },
+                    palette = palette
+                )
+            }
+        }
+
+        fun openPanel() {
+            compose.onNodeWithContentDescription("更多操作").performClick()
+            compose.onAllNodesWithText("批注").assertCountEquals(1)
+            compose.onNodeWithText("批注").assertIsDisplayed().performClick()
+        }
+
+        val current = compose.onNodeWithTag("reader-annotation-generate-current")
+        val next = compose.onNodeWithTag("reader-annotation-generate-next")
+        val countMenu = compose.onNodeWithContentDescription("修改追加条数")
+        openPanel()
+        countMenu.assertDoesNotExist()
+        current.assertTextEquals("本章").performClick()
+        compose.runOnIdle { readyToAppend.value = true }
+        openPanel()
+        current.assertTextEquals("再补 5 条")
+        countMenu.assertIsDisplayed().performClick()
+        compose.onNodeWithText("8").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(listOf(false to false), requests) }
+        current.assertTextEquals("再补 8 条").performClick()
+
+        openPanel()
+        current.assertTextEquals("再补 8 条")
+        next.assertTextEquals("本章＋下章").performClick()
+        openPanel()
+        compose.onNodeWithText("始终展开").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("自定义（提前 3 章）").performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("本章＋下章") and isSelectable())
+            .performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("自定义（提前 3 章）").assertDoesNotExist()
+        compose.onNodeWithText("更多设置").performScrollTo().performClick()
+        current.assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(listOf(false to false, false to true, true to false), requests)
+            assertEquals(8, appendCount)
+            assertEquals(AnnotationDisplay.EXPANDED, display)
+            assertEquals(AnnotationPreparation.CURRENT_AND_NEXT, preparation)
+            assertEquals(1, settingsOpened)
+        }
+    }
+
+    @Test @Config(qualifiers = "en-w320dp-h640dp-mdpi")
+    fun wideningUnreadScopeWaitsForConsentAndBackgroundDiscardsIt() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            val events = androidx.lifecycle.LifecycleRegistry(this)
+            override val lifecycle: androidx.lifecycle.Lifecycle get() = events
+        }
+        var calls = 0
+        compose.runOnIdle { owner.events.currentState = androidx.lifecycle.Lifecycle.State.RESUMED }
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, 1.5f),
+                androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+                ReaderAnnotationActions(
+                    currentReady = true, canAppend = false, hasNextChapter = true, appendCount = 5,
+                    onGenerate = { _, _ -> }, onSetCount = {}, onDismiss = {},
+                    display = AnnotationDisplay.SMART, preparation = AnnotationPreparation.FOLLOW_READING,
+                    customAheadChapters = 0, onSetDisplay = {}, onSetPreparation = { calls++ }, onOpenSettings = {}
+                )
+            }
+        }
+        val next = compose.onNode(hasText(context.getString(com.mozhi.reader.R.string.annotation_upgrade_prepare_next)) and isSelectable())
+        val notice = compose.onNodeWithText(context.getString(com.mozhi.reader.R.string.annotation_unread_consent, 2))
+        next.performScrollTo().performClick()
+        notice.assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(0, calls)
+            owner.events.currentState = androidx.lifecycle.Lifecycle.State.STARTED
+        }
+        notice.assertDoesNotExist()
+        compose.runOnIdle { owner.events.currentState = androidx.lifecycle.Lifecycle.State.RESUMED }
+        next.performScrollTo().performClick()
+        compose.onNodeWithText(context.getString(android.R.string.ok)).performClick()
+        compose.runOnIdle { assertEquals(1, calls) }
+    }
+
+    @Test @Config(qualifiers = "en-w320dp-h640dp-mdpi")
+    fun annotationGenerationButtonsFitNarrowReaderAtLargeTextSize() {
+        val hasNextChapter = mutableStateOf(true)
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.5f)) {
+                ReaderAnnotationActions(
+                    currentReady = true, canAppend = true, hasNextChapter = hasNextChapter.value, appendCount = 20,
+                    onGenerate = { _, _ -> }, onSetCount = {}, onDismiss = {},
+                    display = AnnotationDisplay.SMART, preparation = AnnotationPreparation.FOLLOW_READING,
+                    customAheadChapters = 0, onSetDisplay = {}, onSetPreparation = {}, onOpenSettings = {}
+                )
+            }
+        }
+        val current = compose.onNodeWithTag("reader-annotation-generate-current")
+        val next = compose.onNodeWithTag("reader-annotation-generate-next")
+        current.assertTextEquals("Add 20 more")
+        next.assertTextEquals("This and next chapter")
+        val buttons = listOf(current, compose.onNodeWithContentDescription("Change how many notes to add"), next)
+        val bounds = buttons.map { button ->
+            val node = button.assertIsDisplayed().fetchSemanticsNode()
+            val clipped = node.boundsInRoot
+            assertEquals(node.size.width.toFloat(), clipped.width, 1f)
+            assertEquals(node.size.height.toFloat(), clipped.height, 1f)
+            assertTrue(clipped.left >= 0f && clipped.right <= 320f)
+            clipped
+        }
+        assertTrue(bounds[0].right <= bounds[1].left)
+        assertTrue(maxOf(bounds[0].bottom, bounds[1].bottom) <= bounds[2].top)
+        val labels = mapOf(
+            "reader-annotation-generate-current" to "Add 20 more",
+            "reader-annotation-generate-next" to "This and next chapter"
+        )
+        for ((tag, label) in labels) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            assertFalse(
+                "$tag '$label': size=${layout.size}, mp=${layout.multiParagraph.width}x${layout.multiParagraph.height}, " +
+                    "lines=${layout.lineCount}, ow=${layout.didOverflowWidth}, oh=${layout.didOverflowHeight}, bounds=$bounds",
+                layout.hasVisualOverflow
+            )
+        }
+        compose.runOnIdle { hasNextChapter.value = false }
+        next.assertDoesNotExist()
     }
 }

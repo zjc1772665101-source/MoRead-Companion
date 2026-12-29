@@ -35,6 +35,8 @@ class CompanionSettingsBackupTest {
         try {
             AiTask.MAP.save(context, 17L, "high")
             AiTask.setMapLimit(context, 5)
+            AiTask.setMapPreset(context, "fast")
+            AiTask.setFollowReading(context, true)
             ledger.setPrice(model, price)
             ledger.record(model, AiTask.MAP, ChatUsageAccumulator().apply { accept(ChatDelta.Usage(10, 2, 12)) })
             fun snapshotPrice(file: File): String? = android.database.sqlite.SQLiteDatabase.openDatabase(
@@ -51,6 +53,7 @@ class CompanionSettingsBackupTest {
             assertEquals("export", "2", snapshotPrice(copied))
             AiTask.MAP.save(context, 44L, "low")
             AiTask.setMapLimit(context, 1)
+            AiTask.setMapPreset(context, "fine")
             ledger.setPrice(model, null)
             ledger.record(model, AiTask.MAP, ChatUsageAccumulator())
             archive.stageRestore(backup.inputStream())
@@ -65,6 +68,8 @@ class CompanionSettingsBackupTest {
             assertEquals(17L, AiTask.MAP.modelId(context))
             assertEquals("high", AiTask.MAP.effort(context))
             assertEquals(5, AiTask.mapLimit(context))
+            assertEquals("fast", AiTask.mapPreset(context))
+            assertFalse(AiTask.followReading(context))
             val report = UsageLedger.get(context).observe(LocalDate.now()).first()
             assertEquals(price, report.prices[model])
             val count = report.rows.single { it.model == model && it.task == AiTask.MAP }.count

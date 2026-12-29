@@ -18,9 +18,12 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import com.mozhi.reader.R
 import com.mozhi.reader.core.datastore.AnnotationContextMode
+import com.mozhi.reader.core.datastore.AnnotationDisplay
+import com.mozhi.reader.core.datastore.AnnotationPreparation
 import com.mozhi.reader.core.datastore.BookProactiveAnnotationLimits
 import com.mozhi.reader.core.datastore.ProactiveAnnotationContextSettings
 import com.mozhi.reader.core.datastore.ProactiveAnnotationLimits
+import com.mozhi.reader.core.datastore.ProactiveAnnotationTiming
 import com.mozhi.reader.ui.theme.MoReadTheme
 import java.io.File
 import org.junit.Assert.*
@@ -61,7 +64,18 @@ class ProactiveAnnotationSettingsScreenTest {
                 state = state.copy(autonomy = state.autonomy.copy(annotationLimitsByBook =
                     if (!next.enabled && next.activation == null) state.autonomy.annotationLimitsByBook - id
                     else state.autonomy.annotationLimitsByBook + (id to next)))
-            }, {}, {}, onSetBookActivation = { id, enabled ->
+            }, {}, {}, onSetLiveDecision = { enabled ->
+                state = state.copy(autonomy = state.autonomy.copy(annotationLiveDecision = enabled))
+            }, onDecisionLimits = { cap, seconds ->
+                state = state.copy(
+                    autonomy = state.autonomy.copy(
+                        dailyDecisionLimit = cap ?: state.autonomy.dailyDecisionLimit,
+                        decisionSeconds = seconds ?: state.autonomy.decisionSeconds
+                    )
+                )
+            }, onSetDisplay = { display ->
+                state = state.copy(autonomy = state.autonomy.copy(annotationDisplay = display))
+            }, onSetBookActivation = { id, enabled ->
                 val existing = state.autonomy.annotationLimitsByBook[id] ?: BookProactiveAnnotationLimits()
                 val next = existing.copy(activation = enabled)
                 state = state.copy(autonomy = state.autonomy.copy(annotationLimitsByBook =
@@ -201,6 +215,10 @@ class ProactiveAnnotationSettingsScreenTest {
         state = SettingsUiState(isLoaded = true)
         mount(7)
         assertTrue(compose.onAllNodesWithText("本书共读").fetchSemanticsNodes().isNotEmpty())
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("本书提前准备"))
+        compose.onNodeWithText("本书提前准备").assertExists()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("展示与即兴互动（全局）"))
+        compose.onNodeWithText("展示与即兴互动（全局）").assertExists()
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("在本书中随读段评"))
         compose.onNodeWithText("在本书中随读段评").performClick()
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("前文与上下文"))
@@ -227,5 +245,68 @@ class ProactiveAnnotationSettingsScreenTest {
         compose.onNodeWithText("伴读弹幕").performClick()
         compose.onNodeWithText("还挺有意思，你怎么看？").assertExists()
         compose.onNodeWithText("知墨 写了 3 条段评").assertDoesNotExist()
+    }
+
+    @Test fun inlinePreparationDisplayAndLiveControlsWorkWithoutSubpages() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        state = SettingsUiState(isLoaded = true)
+        mount()
+
+        // 提前准备原地切换
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("本＋下"))
+        compose.onNodeWithText("本＋下").performClick()
+        compose.onNodeWithText(context.getString(R.string.annotation_unread_consent, 2)).assertExists()
+        compose.onNodeWithText(context.getString(android.R.string.cancel)).performClick()
+        compose.runOnIdle { assertEquals(AnnotationPreparation.FOLLOW_READING, AnnotationPreparation.from(state.autonomy.annotationLimits)) }
+        compose.onNodeWithText("本＋下").performClick()
+        compose.onNodeWithText(context.getString(android.R.string.ok)).performClick()
+        compose.runOnIdle {
+            assertEquals(
+                AnnotationPreparation.CURRENT_AND_NEXT,
+                AnnotationPreparation.from(state.autonomy.annotationLimits)
+            )
+            assertEquals(
+                ProactiveAnnotationTiming.ON_CHAPTER_ENTRY,
+                state.autonomy.annotationLimits.timing
+            )
+        }
+        compose.onNodeWithText("自定义").performClick()
+        compose.onNodeWithText(context.getString(android.R.string.ok)).performClick()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText(context.getString(R.string.annotation_ahead_title)))
+        compose.onNodeWithText(context.getString(R.string.annotation_ahead_title)).assertExists()
+
+        // 展示方式原地切换
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("收起"))
+        compose.onNodeWithText("收起").performClick()
+        compose.runOnIdle {
+            assertEquals(AnnotationDisplay.COLLAPSED, state.autonomy.annotationDisplay)
+        }
+
+        // 即兴互动原地展开（含 5 秒最短间隔与模型选择行）
+        val liveTitle = context.getString(R.string.dwell_improv)
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText(liveTitle))
+        compose.onNodeWithText(liveTitle).performClick()
+        compose.runOnIdle { assertTrue(state.autonomy.annotationLiveDecision) }
+
+        val intervalLabel = context.getString(R.string.annotation_upgrade_interval)
+        val intervalInput = compose.onNodeWithContentDescription(
+            context.getString(R.string.number_stepper_input, intervalLabel)
+        )
+        intervalInput.performScrollTo().performClick()
+        intervalInput.performTextReplacement("5")
+        intervalInput.performImeAction()
+        compose.runOnIdle { assertEquals(5, state.autonomy.decisionSeconds) }
+
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("即兴模型与思考强度"))
+        compose.onNodeWithText("即兴模型与思考强度").performClick()
+        compose.onNodeWithText(context.getString(R.string.ai_task_live)).assertExists()
+        compose.onNodeWithText(context.getString(android.R.string.cancel)).performClick()
+
+        // 全局页故事地图设置入口可原地弹窗
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("整理档位与参数"))
+        compose.onNodeWithText("整理档位与参数").performClick()
+        compose.onNodeWithText("展开高级参数").assertExists()
+        compose.onNodeWithText("完成").performClick()
+        compose.onNodeWithText("展开高级参数").assertDoesNotExist()
     }
 }

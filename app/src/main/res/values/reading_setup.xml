@@ -1,0 +1,49 @@
+<resources>
+    <string name="reading_setup_title">开始共读</string>
+    <string name="reading_setup_model">用 %1$s 聊天、整理前情和写批注。</string>
+    <string name="reading_setup_enable">开启随读</string>
+    <string name="reading_setup_cost">读完一章自动整理前情。提前发送本章和下章的正文（含未读内容）准备批注，阅读时偶尔即兴互动。模型调用可能计费，即使没有发言。</string>
+    <string name="reading_setup_manual">仅在你主动使用时生成批注和前情。</string>
+    <string name="reading_setup_skip">仅手动</string>
+    <string name="reading_setup_error">保存失败，请检查模型配置后重试。</string>
+    <string name="reading_setup_map">读完自动整理前情</string>
+    <string name="reading_setup_map_hint">将读完的章节发送给 %1$s，可能计费。跳过的章节由你选择补齐。</string>
+    <string name="reading_setup_missing">请先选择故事地图或轻量模型。</string>
+
+    <string name="reading_map_settings_title">故事地图整理</string>
+    <string name="reading_map_settings_entry">整理档位与参数</string>
+    <string name="reading_map_summary_on">随读开启 · %1$s</string>
+    <string name="reading_map_summary_off">仅手动 · %1$s</string>
+    <string name="reading_map_advanced_show">展开高级参数</string>
+    <string name="reading_map_advanced_hide">收起高级参数</string>
+    <string name="reading_map_done">完成</string>
+
+    <string name="reading_annotation_page_title">随读段评</string>
+    <string name="reading_annotation_help_title">段评说明</string>
+    <string name="reading_annotation_help_ok">知道了</string>
+    <string name="reading_annotation_section_interaction">阅读与互动</string>
+    <string name="reading_annotation_section_limits">额度与上限</string>
+    <string name="reading_annotation_prepare_next_short">本＋下</string>
+    <string name="reading_annotation_prepare_current_hint">提前发送当前章的未读正文准备批注，读到对应段落才会显示。</string>
+    <string name="reading_annotation_prepare_next_hint">提前发送本章和下章的未读正文准备批注，读到对应段落才会显示。</string>
+    <string name="reading_annotation_prepare_custom_hint">提前发送当前章及后 %1$d 章的未读正文准备批注，读到对应段落才会显示。</string>
+    <string name="reading_annotation_live_hint">即兴判断仅发送当前已读正文；决定不说话也计一次判断。</string>
+    <string name="reading_annotation_live_model">即兴模型与思考强度</string>
+    <string name="reading_annotation_used_count">%1$d 条</string>
+    <string name="reading_annotation_used_progress">%1$d / %2$d 条</string>
+    <string name="reading_annotation_used_progress_reset">%1$d / %2$d 条 · 明天恢复</string>
+    <string name="reading_annotation_section_personas">伴读与表达</string>
+    <string name="reading_annotation_personas_title">参与段评的伴读</string>
+    <string name="reading_annotation_personas_follow">跟随当前伴读</string>
+    <string name="reading_annotation_personas_count">已选择 %1$d 位伴读</string>
+    <string name="reading_annotation_prompts_title">主动段评提示词</string>
+    <string name="reading_annotation_prompts_enabled">%1$d 条启用</string>
+    <string name="reading_annotation_notice_title">伴读弹幕</string>
+    <string name="reading_annotation_section_more">更多设置</string>
+    <string name="reading_annotation_limits_title">数量与额度</string>
+    <string name="reading_annotation_context_title">前文与上下文</string>
+    <string name="reading_annotation_context_summary">%1$s · 每次 %2$d 字符</string>
+    <string name="reading_annotation_section_book_prepare">本书提前准备</string>
+    <string name="reading_annotation_section_global_interaction">展示与即兴互动（全局）</string>
+    <string name="reading_annotation_global_scope_hint">展示方式、即兴判断设置与模型对所有书生效。</string>
+</resources>

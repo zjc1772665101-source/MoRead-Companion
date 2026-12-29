@@ -24,6 +24,13 @@ class KnowledgeJsonRequestTest {
         raw
     }
 
+    @Test fun mapRequestsOmitUnconfiguredOutputLimitAndKeepAnExplicitLimit() {
+        assertNull(KnowledgeJsonRequest.options(model,map = true).maxTokens)
+        val explicit = model.copy(options = model.options.copy(maxTokens = 17_000))
+        assertEquals(17_000,KnowledgeJsonRequest.options(explicit,map = true).maxTokens)
+        assertEquals(KnowledgeJsonRequest.DEFAULT_MAX_TOKENS,KnowledgeJsonRequest.options(model).maxTokens)
+    }
+
     @Test fun `a slow model that keeps writing is never cut off`() = runTest {
         client.script += { emitSlowly(List(7) { "{\"a\":$it}" }, gapMs = 60_000) }
         assertTrue(run().contains("{\"a\":6}"))

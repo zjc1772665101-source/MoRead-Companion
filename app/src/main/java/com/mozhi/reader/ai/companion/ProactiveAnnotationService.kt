@@ -154,7 +154,11 @@ data class ProactiveAnnotationRequest(
     val interplay: Boolean = false,
     val liveTarget: ProactiveAnnotationParagraph? = null,
     val claimLive: (suspend () -> Boolean)? = null,
-    val knownSpans: List<IntRange> = emptyList()
+    val knownSpans: List<IntRange> = emptyList(),
+    val followReading: Boolean = false,
+    val orderedCandidates: List<ProactiveAnnotationParagraph>? = null,
+    val priorChapterLimit: Int? = null,
+    val rankByInterest: Boolean = false
 )
 
 data class ProactiveAnnotationGenerationResult(
@@ -204,7 +208,11 @@ class ProactiveAnnotationService @Inject constructor(
         var preparedContext: PreparedAnnotationContext? = null
         var slots = 0
         val visited = mutableSetOf<Int>()
-        val buckets = request.liveTarget?.let { listOf(listOf(it)) } ?: ProactiveAnnotationParagraphs.generationBuckets(request.body, request.candidateLimit, request.startAt)
+        val buckets = request.liveTarget?.let { listOf(listOf(it)) }
+            ?: request.orderedCandidates?.map { listOf(it) }
+            ?: ProactiveAnnotationParagraphs.generationBuckets(request.body, request.candidateLimit, request.startAt)
+        val interest = annotationInterest(request.persona).takeIf { request.rankByInterest }
+        val contextChapter = minOf(request.chapterIndex, request.priorChapterLimit?.plus(1) ?: request.chapterIndex)
         val replyCap = maxOf(1, buckets.size / 4)
         var repliesUsed = request.repliesSoFar
         val repliedPeerIds = mutableSetOf<Long>()
@@ -217,16 +225,22 @@ class ProactiveAnnotationService @Inject constructor(
           // 读者已经翻过的候选不再生成；整格都在身后就留给下一格，不记失败也不记已访问。
           val frontier = request.readerOffset?.invoke()
           var slot = (if (frontier == null) bucket else bucket.filter { it.start >= frontier })
+              .let { candidates ->
+                  if (interest != null) candidates.sortedByDescending {
+                      interest(request.body.substring(it.start, it.end))
+                  } else candidates
+              }
               // 要配图的格子先写画面感最强的那一段，图和段评落在同一处。
               .sortedByDescending { it.end in imageTargets }
-          slot=slot.filter { p -> request.knownSpans.none { r -> r.first<p.end && r.last>=p.start } }
+          fun unoccupied(p: ProactiveAnnotationParagraph) = request.knownSpans.none { r -> r.first < p.end && r.last >= p.start }
+          if (!request.interplay) slot = slot.filter(::unoccupied)
           if (slot.isEmpty()) continue
           var replyPeer: ProactivePeerNote? = null
           if (request.interplay) {
               val occupied = slot.associateWith { paragraph ->
                   request.peers.filter { it.start < paragraph.end && it.end > paragraph.start }
               }
-              val free = slot.filter { occupied.getValue(it).isEmpty() }
+              val free = slot.filter { unoccupied(it) && occupied.getValue(it).isEmpty() }
               val replyable = slot.flatMap { paragraph ->
                   occupied.getValue(paragraph).filter {
                       !it.hasPersonaReply && it.annotationId !in repliedPeerIds &&
@@ -267,11 +281,11 @@ class ProactiveAnnotationService @Inject constructor(
             var detachedImage: com.mozhi.reader.core.database.entity.IllustrationEntity? = null
             var committed = false
             try {
-                val prepared = preparedContext ?: preparedContextFor(request.bookId, request.chapterIndex)
+                val prepared = preparedContext ?: preparedContextFor(request.bookId, contextChapter)
                     .also { preparedContext = it }
                 val context = prepared.forParagraph(request.body, paragraph, request.contextBudgetChars)
                 suspend fun contextValid() = contextRepository.isCurrent(request.bookId, prepared.revision) &&
-                    contextRepository.mapStamp(request.bookId,request.chapterIndex) == prepared.mapStamp
+                    contextRepository.mapStamp(request.bookId, contextChapter) == prepared.mapStamp
                 val refreshedPermit = allowance()
                 if (refreshedPermit == null || !refreshedPermit.accepted || refreshedPermit.maxAnnotations <= 0 || !contextValid()) {
                     return ProactiveAnnotationGenerationResult(failed, stopped = true)
@@ -310,7 +324,8 @@ class ProactiveAnnotationService @Inject constructor(
                         if (!it) logSkip("image backend unavailable")
                     })
                 val resolved = clientFactory.forRole(ModelRole.PROACTIVE_ANNOTATION,
-                    if (request.liveTarget != null) com.mozhi.reader.ai.client.AiTask.LIVE else com.mozhi.reader.ai.client.AiTask.ANNOTATE)
+                    if (request.liveTarget != null && !request.followReading) com.mozhi.reader.ai.client.AiTask.LIVE
+                    else com.mozhi.reader.ai.client.AiTask.ANNOTATE)
                 if (request.claimLive?.invoke() == false) return ProactiveAnnotationGenerationResult(failed, false)
                 val raw = withTimeout(PROACTIVE_ANNOTATION_TEXT_TIMEOUT_MS) {
                     resolved.client.chat(

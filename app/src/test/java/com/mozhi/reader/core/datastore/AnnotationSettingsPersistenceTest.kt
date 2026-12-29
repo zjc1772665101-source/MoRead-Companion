@@ -6,6 +6,10 @@ import androidx.datastore.preferences.core.PreferencesSerializer
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import java.io.File
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,19 +38,128 @@ class AnnotationSettingsPersistenceTest {
         scope = scope
     )
 
-    @Test fun storyDwellIsLocalDeduplicatedAndSurvivesSettingsRecreation() = runTest {
+    @Test fun displayAndAppendCountAreIndependentAndPersist() = runTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val store = createStore("dwell.preferences_pb", scope)
             val repo = ReaderSettingsRepository(store)
-            assertTrue(repo.companionAutonomySettings.first().annotationDwell)
-            repo.setCompanionAnnotationDwell(false)
-            assertFalse(ReaderSettingsRepository(store).companionAutonomySettings.first().annotationDwell)
-            assertTrue(repo.claimDwell(1, 8, 1_000_000))
-            assertFalse(repo.claimDwell(1, 9, 1_000_001))
-            assertFalse(ReaderSettingsRepository(store).claimDwell(1, 8, 1_100_000))
-            assertTrue(repo.claimDwell(1, 9, 1_100_000))
-            assertFalse(repo.claimDwell(2, 10, 1_100_001))
+            val defaults = repo.companionAutonomySettings.first()
+            assertEquals(AnnotationDisplay.SMART, defaults.annotationDisplay)
+            assertEquals(5, defaults.annotationAppendCount)
+            repo.setAnnotationDisplay(AnnotationDisplay.COLLAPSED)
+            repo.setAnnotationAppendCount(3)
+            val restored = ReaderSettingsRepository(store).companionAutonomySettings.first()
+            assertEquals(AnnotationDisplay.COLLAPSED, restored.annotationDisplay)
+            assertEquals(3, restored.annotationAppendCount)
+            assertEquals(defaults.annotationLimits, restored.annotationLimits)
+            assertFalse(restored.proactiveAnnotationsEnabled)
+        } finally { scope.coroutineContext.job.cancelAndJoin() }
+    }
+
+    @Test fun recommendedSettingsApplyOnlyAfterConfirmationAndIndependentDecisionQuotaUsesSeconds() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = createStore("reading-defaults.preferences_pb", scope)
+            val repo = ReaderSettingsRepository(store)
+            val initial = repo.companionAutonomySettings.first()
+            assertFalse(initial.proactiveAnnotationsEnabled)
+            assertFalse(initial.annotationLiveDecision)
+            assertEquals(60_000L, initial.decisionPause)
+            repo.enableReadingDefaults()
+            val enabled = repo.companionAutonomySettings.first()
+            assertTrue(enabled.proactiveAnnotationsEnabled)
+            assertTrue(enabled.annotationLiveDecision)
+            assertEquals(AnnotationPreparation.CURRENT_AND_NEXT, AnnotationPreparation.from(enabled.annotationLimits))
+            assertEquals(300, enabled.annotationLimits.dailyMax)
+            assertEquals(150, enabled.decisionCap)
+
+            repo.setCompanionAnnotationLimits(enabled.annotationLimits.copy(dailyMax = 1))
+            repo.setLiveDecisionLimits(cap = 2, seconds = 5)
+            val custom = ReaderSettingsRepository(store).companionAutonomySettings.first()
+            assertEquals(5_000L, custom.decisionPause)
+            assertEquals(2, custom.todayCap(1, true))
+            assertEquals(1, custom.todayCap(1, false))
+            val day = java.time.LocalDate.of(2026, 12, 1)
+            val now = day.atTime(12, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            assertTrue(repo.claimLiveDecision(1, "a", 2, now, custom.decisionPause))
+            assertEquals(1L, repo.liveDecisionWaitMillis(custom.decisionPause, now + 4_999))
+            assertFalse(repo.claimLiveDecision(2, "b", 2, now + 4_999, custom.decisionPause))
+            assertTrue(repo.claimLiveDecision(2, "b", 2, now + 5_000, custom.decisionPause))
+            assertFalse(repo.claimLiveDecision(1, "a", 3, now + 10_000, custom.decisionPause))
+            assertFalse(repo.claimLiveDecision(3, "c", 2, now + 10_000, custom.decisionPause))
+            assertEquals(0 to 2, repo.dailyCounts(day.toEpochDay()).first())
+            assertEquals(0 to 0, repo.dailyCounts(day.plusDays(1).toEpochDay()).first())
+        } finally { scope.coroutineContext.job.cancelAndJoin() }
+    }
+
+    @Test fun clockRollbackDoesNotReopenPaidBudgetsOrHideUsage() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = createStore("rollback.preferences_pb", scope)
+            val settings = ReaderSettingsRepository(store)
+            val quota = ProactiveAnnotationQuota(store)
+            val day = java.time.LocalDate.of(2026, 12, 1)
+            fun noon(offset: Long) = day.plusDays(offset).atTime(12, 0)
+                .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val d = day.toEpochDay()
+            quota.recordCreated(1, 1, 1, d)
+            assertTrue(settings.claimLiveDecision(1, "first", 1, noon(0)))
+            assertFalse(quota.reserve(ProactiveAnnotationLimits(dailyMax = 1), true, true, d - 1).accepted)
+            assertFalse(settings.claimLiveDecision(2, "rollback", 1, noon(-1)))
+            quota.recordCreated(0, 1, 1, d - 1)
+            quota.recordImageFailure(d - 1)
+            val kept = quota.snapshot(d)
+            assertEquals(2, kept.voiceCount)
+            assertEquals(2, kept.imageCount)
+            assertEquals(1, kept.imageFailureCount)
+            assertEquals(1 to 1, settings.dailyCounts(d - 1).first())
+            assertEquals(0 to 0, settings.dailyCounts(d + 1).first())
+            assertTrue(quota.reserve(ProactiveAnnotationLimits(dailyMax = 1), true, true, d + 1).accepted)
+            assertTrue(settings.claimLiveDecision(2, "next", 1, noon(1)))
+        } finally { scope.coroutineContext.job.cancelAndJoin() }
+    }
+
+    @Test fun openUsageScreenResetsMediaCountersAtMidnightWithoutAnotherWrite() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val quota = ProactiveAnnotationQuota(createStore("midnight.preferences_pb", scope))
+            val day = java.time.LocalDate.of(2026, 12, 1)
+            quota.recordCreated(1, 2, 3, day.toEpochDay())
+            val days = kotlinx.coroutines.flow.MutableStateFlow(day)
+            val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val observed = async { quota.observe(days).onEach { started.complete(Unit) }.take(2).toList() }
+            started.await()
+            days.value = day.plusDays(1)
+            assertEquals(listOf(ProactiveAnnotationQuotaState(day.toEpochDay(), 1, 2, 3),
+                ProactiveAnnotationQuotaState(day.plusDays(1).toEpochDay())), observed.await())
+        } finally { scope.coroutineContext.job.cancelAndJoin() }
+    }
+
+    @Test fun backwardsClockStillHonorsTheMinimumPaidDecisionInterval() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val r = ReaderSettingsRepository(createStore("interval.preferences_pb", scope))
+            val t = 1_700_000_000_000L
+            assertTrue(r.claimLiveDecision(1, "a", 10, t, 5_000))
+            assertEquals(5_000L, r.liveDecisionWaitMillis(5_000, t - 30_000))
+            assertFalse(r.claimLiveDecision(2, "b", 10, t - 25_001, 5_000))
+            assertTrue(r.claimLiveDecision(2, "b", 10, t - 25_000, 5_000))
+            assertFalse(r.claimLiveDecision(3, "c", 10, t - 60_000, 5_000))
+            assertTrue(r.claimLiveDecision(3, "c", 10, t - 55_000, 5_000))
+        } finally { scope.coroutineContext.job.cancelAndJoin() }
+    }
+
+    @Test fun skippingChaptersRestrictsContextUntilTheGapIsRead() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = createStore("annotation-boundary.preferences_pb", scope)
+            val repo = ReaderSettingsRepository(store)
+            repo.restrictAnnotationContext(1, 2)
+            repo.restrictAnnotationContext(1, 100)
+            repo.extendAnnotationContext(1, 99)
+            assertEquals(mapOf(1L to 2), ReaderSettingsRepository(store).companionAutonomySettings.first().annotationContextBoundaries)
+            repo.extendAnnotationContext(1, 3)
+            assertEquals(mapOf(1L to 3), repo.companionAutonomySettings.first().annotationContextBoundaries)
         } finally { scope.coroutineContext.job.cancelAndJoin() }
     }
 
@@ -131,7 +244,7 @@ class AnnotationSettingsPersistenceTest {
             val repo = ReaderSettingsRepository(store)
             assertFalse(repo.companionAutonomySettings.first().proactiveAnnotationsEnabled)
             assertEquals(ProactiveAnnotationNotice.BUILT_IN, repo.companionAutonomySettings.first().annotationNotice)
-            assertEquals(ProactiveAnnotationTiming.AFTER_CHAPTER_COMPLETE, repo.companionAutonomySettings.first().annotationLimits.timing)
+            assertEquals(ProactiveAnnotationTiming.FOLLOW_READING, repo.companionAutonomySettings.first().annotationLimits.timing)
             assertEquals(WidePageLayout.SINGLE, repo.settings.first().widePageLayout)
             assertFalse(repo.settings.first().companionSidePaneEnabled)
             repo.setWidePageLayout(WidePageLayout.DUAL)

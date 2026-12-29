@@ -16,12 +16,13 @@ internal data class IndexedStoryChapter(
     private val batchEnd: Int?,
     private val batchOffset: Int,
     private val full: StoryLeaf,
-    private val localQuotes: StoryLeaf?
+    private val localQuotes: StoryLeaf?,
+    private val independentOutline: Boolean = false
 ) {
     internal fun variants(): List<StoryLeaf> = listOfNotNull(full,localQuotes)
 
     fun hasFullRecap(scope: ReadingScope): Boolean = ChapterKnowledgeCodec.allowsSource(scope, chapter, sourceEnd) &&
-        (batchEnd == null || scope.allowsPosition(batchEnd, batchOffset))
+        (independentOutline || batchEnd == null || scope.allowsPosition(batchEnd, batchOffset))
 
     fun visible(scope: ReadingScope): StoryLeaf? {
         if (!ChapterKnowledgeCodec.allowsSource(scope, chapter, sourceEnd)) return null
@@ -34,8 +35,9 @@ internal data class IndexedStoryChapter(
             val source = verified.entry
             val full = compact(verified)
             val fallback = if (v.batchEnd != null) verified.within(ReadingScope.upto(source.chapterIndex, source.sourceEnd))
-                ?.takeIf { it.excerptsOnly }?.let(::compact) else null
-            return IndexedStoryChapter(source.chapterIndex, source.sourceEnd, v.batchEnd, v.batchOffset, full, fallback)
+                ?.takeIf { it.excerptsOnly || it.isolatedRecap } else null
+            return IndexedStoryChapter(source.chapterIndex, source.sourceEnd, v.batchEnd, v.batchOffset, full,
+                fallback?.let(::compact), fallback?.isolatedRecap == true)
         }
 
         private fun compact(verified: VisibleChapterKnowledge): StoryLeaf {

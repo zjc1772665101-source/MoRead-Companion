@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.mozhi.reader.ai.knowledge.*
@@ -110,13 +111,13 @@ class ReaderKnowledgeVisualTest {
                     if (++checks == 1) error("synthetic unavailable source")
                     BookMapConsent(book, chapters, "revision", routes = listOf("逐章" to "synthetic-map"))
                 },
-                start = { _,_,_,_,_,_ -> starts++ }) }
+                start = { _,_,_ -> starts++ }) }
         }
-        compose.onNodeWithText("预处理").performClick()
+        compose.onNodeWithText("补齐前情").performClick()
         compose.onNodeWithText("预处理整本").performClick()
         compose.onNodeWithText("重新检查").performClick()
         compose.onNodeWithText("预处理整本").assertIsSelected()
-        compose.onNodeWithText("多章总结的模型不可用", substring = true).assertExists()
+        compose.onNodeWithText("全选缺章").assertExists()
         compose.runOnIdle { assertEquals(2,checks); assertEquals(0,starts) }
     }
 
@@ -126,13 +127,71 @@ class ReaderKnowledgeVisualTest {
         compose.setContent {
             MoReadTheme { BookMapPanel(source,chapters,null,"",false,true,"",pause={},
                 prepare={BookMapConsent(source,chapters,"revision")},
-                start={w,l,e,_,_,_->started=Triple(w,l,e)}) }
+                start={selection,_,_->started=Triple(selection.whole,selection.last,selection.end)}) }
         }
-        compose.onNodeWithText("短摘要用于回顾",substring=true).assertExists()
-        compose.onNodeWithText("预处理").performClick()
+        compose.onNodeWithText("前情整理").assertExists()
+        compose.onNodeWithText("补齐前情").performClick()
         compose.onNodeWithText("本次读取范围：截至第 2 章前 25 字（当前阅读位置）。").assertExists()
-        compose.onNodeWithText("开始 / 继续").performClick()
+        compose.onNodeWithText("补齐 0 章").assertIsNotEnabled()
+        compose.onNodeWithText("已选 0 章").assertExists()
+        compose.onNodeWithText("全选缺章").performClick()
+        compose.onNodeWithText("已选 2 章").assertExists()
+        compose.onNodeWithText("补齐 2 章").performClick()
         assertEquals(Triple(false,1,25),started)
+    }
+
+    @Test fun mapCardShowsCoverageProgressAndOpensPreparationSettings() {
+        var opened = 0
+        compose.setContent {
+            MoReadTheme {
+                BookMapControls(book, chapters, coverage = BookStoryCoverage(total = 40, complete = 12, availableAtCursor = 8),
+                    mapSettingsSummary = "随读 · 均衡", onOpenMapSettings = { opened++ })
+            }
+        }
+        compose.onNodeWithText("已完整整理 12 / 40 章").assertIsDisplayed()
+        compose.onNodeWithTag("book-map-progress").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(0.3f, 0f..1f))
+        )
+        compose.onNodeWithText("整理设置 · 随读 · 均衡").performClick()
+        compose.runOnIdle { assertEquals(1, opened) }
+        compose.onNodeWithText("当前已解锁 8 章前情").assertDoesNotExist()
+        compose.onNodeWithText("查看用量").performClick()
+        compose.onNodeWithText("当前已解锁 8 章前情").assertIsDisplayed()
+    }
+
+    @Test fun cluesOverviewDeduplicatesAndDropsLockedInterpretationsOnRewind() {
+        val safeFact = KnowledgeFact("铜钥匙", "桌底藏了一把铜钥匙。", 20, 30)
+        val safe = StoryMention("铜钥匙", StoryMentionKind.FORESHADOW, safeFact)
+        val reveal = KnowledgeFact("守塔人的身份", "守塔人原来是失踪的船长。", 30, 42)
+        val locked = StoryMention("守塔人", StoryMentionKind.IDENTITY, reveal)
+        val futureFact = KnowledgeFact("海图", "海图背面写着返航暗号。", 40, 51)
+        val future = StoryMention("海图", StoryMentionKind.CALLBACK, futureFact)
+        val source = mutableStateOf(book.copy(lastReadChapterIndex = 5, lastReadCharOffset = 100))
+        val rows = listOf(
+            VisibleChapterKnowledge(row, content.copy(mentions = listOf(safe, safe))),
+            VisibleChapterKnowledge(row.copy(chapterIndex = 2),
+                content.copy(batchEnd = 5, batchOffset = 100, mentions = listOf(locked))),
+            VisibleChapterKnowledge(row.copy(chapterIndex = 9), content.copy(mentions = listOf(future)))
+        )
+        var located: Pair<Int, KnowledgeFact>? = null
+        show(input = { state.copy(snapshot = KnowledgeSnapshot(source.value, rows)) },
+            actions = ReaderKnowledgeActions(locate = { entry, evidence -> located = entry.chapterIndex to evidence }))
+
+        compose.onNodeWithText("线索 · 2").performClick()
+        compose.onNodeWithText("线索与出处").assertIsDisplayed()
+        compose.onAllNodesWithText(safeFact.quote).assertCountEquals(1)
+        compose.onNodeWithText(futureFact.quote).assertDoesNotExist()
+        compose.runOnIdle { source.value = source.value.copy(lastReadChapterIndex = 2, lastReadCharOffset = 240) }
+        compose.onNodeWithText(reveal.quote).assertDoesNotExist()
+        compose.onNodeWithText("身份确认").performClick()
+        compose.onNodeWithText("当前已读范围内没有这类线索。").assertIsDisplayed()
+        compose.onNodeWithText("待解线索").performClick()
+        compose.onNodeWithText("已核验范围内最早出现 · 第 2 章").assertExists()
+        compose.onNodeWithTag("story-mentions-list").performScrollToNode(hasText("定位原文"))
+        compose.onNodeWithText("定位原文").performClick()
+        compose.runOnIdle { assertEquals(1 to safeFact, located) }
+        compose.onNodeWithText("线索与出处").assertDoesNotExist()
+        compose.onNodeWithText("线索 · 1").assertExists()
     }
 
     @Test fun storyMapPanelDefaultsToReadOnlyThenConfirmsWholeBookOrPausesWithoutTouchingProgress() {
@@ -146,25 +205,27 @@ class ReaderKnowledgeVisualTest {
             MoReadTheme { BookMapPanel(source,chapters,readerControlsPalette(readerPalette(ReaderSettings(),false)),
                 if(active.value) "正在整理 · 2 / 40 章" else "陪读前情与原文索引",active.value,true,"",
                 pause={pauses++; active.value=false},prepare={BookMapConsent(source,chapters,currentRevision)},
-                start={w,l,e,r,_,_->started=Triple(w,l,e);chosenRevision=r;active.value=true}) }
+                start={selection,_,_->started=Triple(selection.whole,selection.last,selection.end);chosenRevision=selection.revision;active.value=true}) }
         }
-        compose.onNodeWithText("预处理").performClick()
+        compose.onNodeWithText("补齐前情").performClick()
         compose.onNodeWithText("只整理已读").assertIsSelected()
         compose.onNodeWithText("取消").performClick()
         assertNull(started)
-        compose.onNodeWithText("预处理").performClick()
+        compose.onNodeWithText("补齐前情").performClick()
         compose.onNodeWithText("预处理整本").performClick()
+        compose.onNodeWithText("全选缺章").performClick()
         compose.onNodeWithText("包含未读正文",substring=true).assertExists()
         compose.onNodeWithText("模型请求",substring=true).assertExists()
         compose.runOnIdle { currentRevision="changed-while-dialog-open" }
-        compose.onNodeWithText("开始 / 继续").performClick()
+        compose.onNodeWithText("补齐 40 章").performClick()
         assertEquals(Triple(true,39,Int.MAX_VALUE),started)
         assertEquals("first-shown",chosenRevision)
         compose.onNodeWithText("正在整理 · 2 / 40 章").assertExists()
         compose.onNodeWithText("暂停").performClick()
         assertEquals(1,pauses)
-        compose.onNodeWithText("预处理").performClick()
-        compose.onNodeWithText("开始 / 继续").performClick()
+        compose.onNodeWithText("补齐前情").performClick()
+        compose.onNodeWithText("全选缺章").performClick()
+        compose.onNodeWithText("补齐 2 章").performClick()
         assertEquals(Triple(false,1,25),started)
         assertEquals("changed-while-dialog-open",chosenRevision)
     }

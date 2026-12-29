@@ -1250,36 +1250,49 @@ class ReaderSettingsRepository @Inject constructor(
     val companionAutonomySettings: Flow<CompanionAutonomySettings> =
         dataStore.data.map { preferences -> autonomyFrom(preferences) }
 
-    private fun autonomyFrom(preferences: androidx.datastore.preferences.core.Preferences) =
-            CompanionAutonomySettings(
-                dayBoosts = preferences[bonusKey].orEmpty(),
-                voiceRepliesEnabled = preferences[Keys.CompanionVoiceReplies] ?: false,
-                imageRepliesEnabled = preferences[Keys.CompanionImageReplies] ?: false,
-                proactiveAnnotationsEnabled =
-                    preferences[Keys.CompanionProactiveAnnotations] ?: false,
-                proactiveAnnotationVoiceEnabled =
-                    preferences[Keys.CompanionProactiveAnnotationVoice] ?: false,
-                proactiveAnnotationImageEnabled =
-                    preferences[Keys.CompanionProactiveAnnotationImage] ?: false,
-                annotationInterplay = preferences[Keys.CompanionAnnotationInterplay] ?: true,
-                annotationLiveDecision = preferences[Keys.CompanionAnnotationLiveDecision] ?: false,
-                liveCadence = enumValues<LiveCadence>().firstOrNull { it.name == preferences[Keys.CompanionLiveCadence] } ?: LiveCadence.BALANCED,
-                customDecisionCap = preferences[Keys.CustomDecisionCap] ?: 30,
-                customPauseMinutes = preferences[Keys.CustomPauseMinutes] ?: 2,
-                annotationDwell = preferences[Keys.CompanionAnnotationDwell] ?: true,
-                annotationNotice = preferences[Keys.CompanionAnnotationNotice]
-                    ?.let { runCatching { ProactiveAnnotationNotice.valueOf(it) }.getOrNull() }
-                    ?: ProactiveAnnotationNotice.BUILT_IN,
-                annotationLimits = ProactiveAnnotationLimitsCodec.decodeGlobal(
-                    preferences[Keys.CompanionAnnotationLimits]
-                ),
-                annotationLimitsByBook = ProactiveAnnotationLimitsCodec.decodeBooks(
-                    preferences[Keys.CompanionAnnotationLimitsByBook]
-                ),
-                annotationPersonaIds = preferences[Keys.CompanionAnnotationPersonas].orEmpty()
-                    .mapNotNull { it.toLongOrNull()?.takeIf { id -> id > 0 } }.toSet(),
-                annotationPrompts = ProactiveAnnotationPrompts.decode(preferences[Keys.CompanionAnnotationPrompts])
-            )
+    private fun autonomyFrom(preferences: Preferences): CompanionAutonomySettings {
+        val annotationLimitsByBook = ProactiveAnnotationLimitsCodec.decodeBooks(preferences[Keys.CompanionAnnotationLimitsByBook])
+        val annotationEnabled = preferences[Keys.CompanionProactiveAnnotations] ?: false
+        val annotationDwell = preferences[Keys.CompanionAnnotationDwell] ?: true
+        val annotationNotice = ProactiveAnnotationNotice.entries.firstOrNull { it.name == preferences[Keys.CompanionAnnotationNotice] }
+            ?: ProactiveAnnotationNotice.BUILT_IN
+        val explicitLive = preferences[Keys.IndependentLiveDecision] == true
+        val requestedLive = preferences[Keys.CompanionAnnotationLiveDecision] == true
+        val useNewCadence = preferences[Keys.CompanionLiveCadence] == null && (explicitLive || !requestedLive)
+        val legacyActivation = annotationEnabled || annotationLimitsByBook.values.any { it.activation == true }
+        val rawLimits = preferences[Keys.CompanionAnnotationLimits]
+        return CompanionAutonomySettings(
+            dayBoosts = preferences[bonusKey].orEmpty(),
+            voiceRepliesEnabled = preferences[Keys.CompanionVoiceReplies] ?: false,
+            imageRepliesEnabled = preferences[Keys.CompanionImageReplies] ?: false,
+            proactiveAnnotationsEnabled = annotationEnabled,
+            proactiveAnnotationVoiceEnabled =
+                preferences[Keys.CompanionProactiveAnnotationVoice] ?: false,
+            proactiveAnnotationImageEnabled =
+                preferences[Keys.CompanionProactiveAnnotationImage] ?: false,
+            annotationInterplay = preferences[Keys.CompanionAnnotationInterplay] ?: true,
+            annotationLiveDecision = requestedLive && (explicitLive || (annotationDwell && annotationNotice != ProactiveAnnotationNotice.OFF)),
+            liveCadence = enumValues<LiveCadence>().firstOrNull { it.name == preferences[Keys.CompanionLiveCadence] } ?: LiveCadence.BALANCED,
+            customDecisionCap = preferences[Keys.CustomDecisionCap] ?: 30,
+            customPauseMinutes = preferences[Keys.CustomPauseMinutes] ?: 2,
+            decisionSeconds = preferences[Keys.LiveDecisionSeconds]
+                ?: DEFAULT_LIVE_DECISION_SECONDS.takeIf { useNewCadence },
+            dailyDecisionLimit = preferences[Keys.LiveDecisionDailyLimit]
+                ?: DEFAULT_LIVE_DECISION_CAP.takeIf { useNewCadence },
+            annotationDisplay = AnnotationDisplay.entries.firstOrNull { it.name == preferences[Keys.AnnotationDisplayMode] }
+                ?: AnnotationDisplay.SMART,
+            annotationAppendCount = (preferences[Keys.AnnotationAppendCount] ?: DEFAULT_ANNOTATION_APPEND_COUNT).coerceIn(ANNOTATION_APPEND_COUNTS),
+            annotationContextBoundaries = annotationContextBoundaries(preferences),
+            annotationDwell = annotationDwell,
+            annotationNotice = annotationNotice,
+            annotationLimits = if (legacyActivation && rawLimits == null) ProactiveAnnotationLimits()
+                else ProactiveAnnotationLimitsCodec.decodeGlobal(rawLimits),
+            annotationLimitsByBook = annotationLimitsByBook,
+            annotationPersonaIds = preferences[Keys.CompanionAnnotationPersonas].orEmpty()
+                .mapNotNull { it.toLongOrNull()?.takeIf { id -> id > 0 } }.toSet(),
+            annotationPrompts = ProactiveAnnotationPrompts.decode(preferences[Keys.CompanionAnnotationPrompts])
+        )
+    }
 
     suspend fun setCompanionVoiceReplies(value: Boolean) {
         dataStore.edit { it[Keys.CompanionVoiceReplies] = value }
@@ -1290,7 +1303,60 @@ class ReaderSettingsRepository @Inject constructor(
     }
 
     suspend fun setCompanionProactiveAnnotations(value: Boolean) {
-        dataStore.edit { it[Keys.CompanionProactiveAnnotations] = value }
+        dataStore.edit { preferences ->
+            if (preferences[Keys.CompanionAnnotationLimits] == null) {
+                preferences[Keys.CompanionAnnotationLimits] = ProactiveAnnotationLimitsCodec.encodeGlobal(autonomyFrom(preferences).annotationLimits)
+            }
+            preferences[Keys.CompanionProactiveAnnotations] = value
+        }
+    }
+
+    suspend fun enableReadingDefaults() {
+        dataStore.edit { preferences ->
+            preferences[Keys.CompanionProactiveAnnotations] = true
+            preferences[Keys.CompanionAnnotationLiveDecision] = true
+            preferences[Keys.IndependentLiveDecision] = true
+            preferences[Keys.LiveDecisionSeconds] = DEFAULT_LIVE_DECISION_SECONDS
+            preferences[Keys.LiveDecisionDailyLimit] = DEFAULT_LIVE_DECISION_CAP
+            preferences[Keys.CompanionAnnotationLimits] = ProactiveAnnotationLimitsCodec.encodeGlobal(
+                AnnotationPreparation.CURRENT_AND_NEXT.applyTo(ProactiveAnnotationLimits.READING_DEFAULT)
+            )
+        }
+    }
+
+    suspend fun setAnnotationDisplay(value: AnnotationDisplay) {
+        dataStore.edit { it[Keys.AnnotationDisplayMode] = value.name }
+    }
+
+    internal suspend fun setAnnotationAppendCount(value: Int) {
+        dataStore.edit { it[Keys.AnnotationAppendCount] = value.coerceIn(ANNOTATION_APPEND_COUNTS) }
+    }
+
+    private fun annotationContextBoundaries(preferences: Preferences): Map<Long, Int> =
+        preferences[Keys.AnnotationContextBoundaries].orEmpty().mapNotNull { entry ->
+            val bookId = entry.substringBefore(':').toLongOrNull() ?: return@mapNotNull null
+            val boundary = entry.substringAfter(':').toIntOrNull() ?: return@mapNotNull null
+            (bookId to boundary).takeIf { bookId > 0 && boundary >= -1 }
+        }.toMap()
+
+    internal suspend fun restrictAnnotationContext(bookId: Long, lastReadChapter: Int) {
+        dataStore.edit { preferences ->
+            val boundaries = annotationContextBoundaries(preferences)
+            val boundary = minOf(boundaries[bookId] ?: lastReadChapter, lastReadChapter)
+            preferences[Keys.AnnotationContextBoundaries] = (boundaries + (bookId to boundary))
+                .map { (id, chapter) -> "$id:$chapter" }.toSet()
+        }
+    }
+
+    internal suspend fun extendAnnotationContext(bookId: Long, chapter: Int) {
+        dataStore.edit { preferences ->
+            val boundaries = annotationContextBoundaries(preferences)
+            val lastRead = boundaries[bookId] ?: return@edit
+            if (chapter == lastRead + 1) {
+                preferences[Keys.AnnotationContextBoundaries] = (boundaries + (bookId to chapter))
+                    .map { (id, end) -> "$id:$end" }.toSet()
+            }
+        }
     }
 
     suspend fun setCompanionProactiveAnnotationVoice(value: Boolean) {
@@ -1310,7 +1376,10 @@ class ReaderSettingsRepository @Inject constructor(
     }
 
     suspend fun setCompanionLiveDecision(enabled: Boolean) {
-        dataStore.edit { it[Keys.CompanionAnnotationLiveDecision] = enabled }
+        dataStore.edit {
+            it[Keys.CompanionAnnotationLiveDecision] = enabled
+            it[Keys.IndependentLiveDecision] = true
+        }
     }
 
     suspend fun setCompanionLiveCadence(value: LiveCadence) {
@@ -1324,10 +1393,17 @@ class ReaderSettingsRepository @Inject constructor(
         }
     }
 
+    suspend fun setLiveDecisionLimits(cap: Int?, seconds: Int?) {
+        dataStore.edit { preferences ->
+            cap?.let { preferences[Keys.LiveDecisionDailyLimit] = it.coerceIn(1, 1440) }
+            seconds?.let { preferences[Keys.LiveDecisionSeconds] = it.coerceIn(MIN_LIVE_DECISION_SECONDS, MAX_LIVE_DECISION_SECONDS) }
+        }
+    }
+
     internal fun dailyCounts(day: Long) = dataStore.data.map { p ->
-        val count = if (p[longPreferencesKey("proactive_annotation_epoch_day")] == day)
+        val count = if ((p[longPreferencesKey("proactive_annotation_epoch_day")] ?: day) >= day)
             p[intPreferencesKey("proactive_annotation_daily_count")] ?: 0 else 0
-        count to if (p[liveDay] == day) p[liveCount] ?: 0 else 0
+        count to if ((p[liveDay] ?: day) >= day) p[liveCount] ?: 0 else 0
     }.distinctUntilChanged()
 
     internal suspend fun raiseToday(request: ReaderAnnotationBudget, extra: Int) {
@@ -1338,7 +1414,7 @@ class ReaderSettingsRepository @Inject constructor(
             check(settings.annotationEnabledFor(request.bookId))
             check(settings.todayCap(request.bookId, request.decisions, request.day) == request.cap)
             val daily = settings.annotationLimitsFor(request.bookId).dailyMax
-            val base = if (request.decisions) minOf(settings.decisionCap, daily.takeIf { it >= 0 } ?: Int.MAX_VALUE) else daily
+            val base = if (request.decisions) settings.decisionCap else daily
             val prefix = "${request.day}:${request.bookId}:${request.decisions}:$base:"
             val next = maxOf(request.used, request.cap) + extra
             val records = settings.dayBoosts
@@ -1347,40 +1423,38 @@ class ReaderSettingsRepository @Inject constructor(
     }
 
     /** Reserve before a paid decision even if it stays quiet. Store only source hashes. */
-    suspend fun claimLiveDecision(bookId: Long, identity: String, cap: Int, now: Long, pauseMs: Long = LiveCadence.BALANCED.pauseMs): Boolean {
+    internal suspend fun liveDecisionWaitMillis(pauseMs: Long, now: Long): Long {
+        val previous = dataStore.data.first()[Keys.LastLiveDecision] ?: return 0L
+        val elapsed = now - previous
+        val interval = pauseMs.coerceAtLeast(MIN_LIVE_DECISION_SECONDS * 1000L)
+        if (elapsed < 0L) {
+            // Re-anchor once without buying a decision or waiting for the old wall clock to catch up.
+            dataStore.edit { if (it[Keys.LastLiveDecision] == previous) it[Keys.LastLiveDecision] = now }
+            return interval
+        }
+        return (interval - elapsed).coerceAtLeast(0L)
+    }
+
+    suspend fun claimLiveDecision(bookId: Long, identity: String, cap: Int, now: Long, pauseMs: Long = DEFAULT_LIVE_DECISION_SECONDS * 1000L): Boolean {
         val seen=stringPreferencesKey("companion_live_seen_"+bookId)
-        val clock=longPreferencesKey("companion_live_last")
+        val clock=Keys.LastLiveDecision
         val dayKey=liveDay
         val countKey=liveCount
         val today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay()
         var claimed=false
         dataStore.edit { p ->
             val previous=p[clock] ?: 0L
-            val ids=p[seen].orEmpty().split(',').filter(String::isNotEmpty)
-            val count=if (p[dayKey]==today) p[countKey] ?: 0 else 0
-            if (identity !in ids && count < cap.coerceIn(0,1440) && (previous<=0 || now-previous>=pauseMs.coerceAtLeast(60_000L))) {
-                p[seen]=(ids.takeLast(1439)+identity).joinToString(",")
-                p[clock]=now; p[dayKey]=today; p[countKey]=count+1; claimed=true
+            if (now < previous) {
+                p[clock] = now
+                return@edit
             }
-        }
-        return claimed
-    }
-
-    suspend fun seenDwellNotes(bookId:Long):Set<Long> = dataStore.data.first()[
-        stringPreferencesKey("companion_dwell_seen_"+bookId)].orEmpty().split(',').mapNotNull(String::toLongOrNull).toSet()
-
-    /** Local per-book replay guard and global cooldown; no passage or book text is stored. */
-    suspend fun claimDwell(bookId: Long, annotationId: Long, now: Long): Boolean {
-        val key = stringPreferencesKey("companion_dwell_seen_" + bookId)
-        val time = longPreferencesKey("companion_dwell_last")
-        var claimed = false
-        dataStore.edit { pref ->
-            val ids = pref[key].orEmpty().split(',').mapNotNull(String::toLongOrNull)
-            val previous = pref[time] ?: 0L
-            if (annotationId !in ids && (previous <= 0 || now < previous || now-previous >= 12_000L)) {
-                pref[key] = (ids.takeLast(511) + annotationId).joinToString(",")
-                pref[time] = now
-                claimed = true
+            val ids=p[seen].orEmpty().split(',').filter(String::isNotEmpty)
+            val ledgerDay = p[dayKey] ?: today
+            val count = if (ledgerDay >= today) p[countKey] ?: 0 else 0
+            if (identity !in ids && count < cap.coerceIn(0,1440) &&
+                (previous<=0 || now-previous>=pauseMs.coerceAtLeast(MIN_LIVE_DECISION_SECONDS * 1000L))) {
+                p[seen]=(ids.takeLast(1439)+identity).joinToString(",")
+                p[clock]=now; p[dayKey]=maxOf(ledgerDay,today); p[countKey]=count+1; claimed=true
             }
         }
         return claimed
@@ -1458,6 +1532,9 @@ class ReaderSettingsRepository @Inject constructor(
         if (bookId <= 0L) return
         dataStore.edit { preferences ->
             val current = ProactiveAnnotationLimitsCodec.decodeBooks(preferences[Keys.CompanionAnnotationLimitsByBook]).toMutableMap()
+            if (preferences[Keys.CompanionAnnotationLimits] == null && (enabled == true || current[bookId]?.activation == true)) {
+                preferences[Keys.CompanionAnnotationLimits] = ProactiveAnnotationLimitsCodec.encodeGlobal(autonomyFrom(preferences).annotationLimits)
+            }
             val next = (current[bookId] ?: BookProactiveAnnotationLimits()).copy(activation = enabled)
             if (!next.enabled && next.activation == null) current -= bookId else current[bookId] = next
             preferences[Keys.CompanionAnnotationLimitsByBook] = ProactiveAnnotationLimitsCodec.encodeBooks(current)
@@ -1467,6 +1544,8 @@ class ReaderSettingsRepository @Inject constructor(
     /** Called only for explicit permanent deletion; retaining records retains their preferences. */
     suspend fun removeBookOverrides(bookId: Long) {
         dataStore.edit { preferences ->
+            preferences[Keys.AnnotationContextBoundaries] = preferences[Keys.AnnotationContextBoundaries].orEmpty()
+                .filterNot { it.startsWith("$bookId:") }.toSet()
             preferences[Keys.BookThemes] = BookReaderThemeCodec.encode(
                 BookReaderThemeCodec.decode(preferences[Keys.BookThemes]).filterKeys { it != bookId })
             preferences[Keys.BookChineseConversions] = BookChineseConversionCodec.encode(
@@ -1518,6 +1597,13 @@ class ReaderSettingsRepository @Inject constructor(
         val WidePageLayout = stringPreferencesKey("reader_wide_page_layout")
         val CompanionSidePaneEnabled = booleanPreferencesKey("reader_companion_side_pane")
         val CompanionLiveCadence = stringPreferencesKey("companion_annotation_live_cadence")
+        val LiveDecisionSeconds = intPreferencesKey("companion_annotation_live_interval_seconds")
+        val LiveDecisionDailyLimit = intPreferencesKey("companion_annotation_live_daily_limit")
+        val IndependentLiveDecision = booleanPreferencesKey("companion_annotation_independent_live_decision")
+        val LastLiveDecision = longPreferencesKey("companion_live_last")
+        val AnnotationDisplayMode = stringPreferencesKey("companion_annotation_display")
+        val AnnotationAppendCount = intPreferencesKey("companion_annotation_append_count")
+        val AnnotationContextBoundaries = stringSetPreferencesKey("companion_annotation_context_boundaries")
         val CustomDecisionCap = intPreferencesKey("companion_decision_cap")
         val CustomPauseMinutes = intPreferencesKey("companion_pause_minutes")
         val CompanionAnnotationLiveDecision = booleanPreferencesKey("companion_annotation_live_decision")

@@ -47,10 +47,17 @@ data class CompanionAutonomySettings(
     val liveCadence: LiveCadence = LiveCadence.BALANCED,
     val customDecisionCap: Int = 30,
     val customPauseMinutes: Int = 2,
-    val dayBoosts: Set<String> = emptySet()
+    val dayBoosts: Set<String> = emptySet(),
+    val decisionSeconds: Int? = null,
+    val dailyDecisionLimit: Int? = null,
+    val annotationDisplay: AnnotationDisplay = AnnotationDisplay.SMART,
+    val annotationAppendCount: Int = DEFAULT_ANNOTATION_APPEND_COUNT,
+    val annotationContextBoundaries: Map<Long, Int> = emptyMap()
 ) {
-    val decisionCap get() = if (liveCadence == LiveCadence.CUSTOM) customDecisionCap.coerceIn(1,1440) else liveCadence.maxDecisions
-    val decisionPause get() = if (liveCadence == LiveCadence.CUSTOM) customPauseMinutes.coerceIn(1,1440) * 60_000L else liveCadence.pauseMs
+    val decisionCap get() = dailyDecisionLimit?.coerceIn(1, 1440)
+        ?: if (liveCadence == LiveCadence.CUSTOM) customDecisionCap.coerceIn(1, 1440) else liveCadence.maxDecisions
+    val decisionPause get() = decisionSeconds?.coerceIn(MIN_LIVE_DECISION_SECONDS, MAX_LIVE_DECISION_SECONDS)?.times(1000L)
+        ?: if (liveCadence == LiveCadence.CUSTOM) customPauseMinutes.coerceIn(1, 1440) * 60_000L else liveCadence.pauseMs
     fun annotationPersonasFor(activePersonaId: Long?): List<Long> =
         if (annotationPersonaIds.isEmpty()) listOfNotNull(activePersonaId)
         else annotationPersonaIds.filter { it > 0 }.sorted()

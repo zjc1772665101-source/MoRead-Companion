@@ -1,6 +1,8 @@
 package com.mozhi.reader.feature.reader
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
@@ -29,12 +31,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mozhi.reader.ai.knowledge.*
@@ -56,7 +61,10 @@ internal data class ReaderKnowledgeActions(
     val locateAnchor: (BookCharacterGuideEntity, SourceAnchor) -> Unit = { _, _ -> },
     val loadRecap: suspend () -> KnowledgeSnapshot = { KnowledgeSnapshot() },
     val saveOutline: suspend (Int, String) -> Unit = { _, _ -> },
-    val openBookCompanion: () -> Unit = {}
+    val openBookCompanion: () -> Unit = {},
+    val previewIsolated: (Int) -> Unit = {},
+    val showMap: Boolean = false,
+    val organizeToc: (() -> Unit)? = null
 )
 
 /** 目录弹层「人物」页签的序号，供进度球直接打开。 */
@@ -71,7 +79,8 @@ internal fun ReaderKnowledgeContentsSheet(
     onBookmarkClick: (com.mozhi.reader.core.database.entity.BookmarkEntity) -> Unit = {},
     onDeleteBookmark: (Long) -> Unit = {},
     onOpenBookCompanion: () -> Unit = {},
-    viewModel: ReaderKnowledgeViewModel = hiltViewModel()
+    viewModel: ReaderKnowledgeViewModel = hiltViewModel(),
+    onOrganizeToc: (() -> Unit)? = null
 ) {
     val observed by viewModel.state.collectAsStateWithLifecycle()
     val previews: com.mozhi.reader.feature.illustration.CharacterLookPreviewViewModel = hiltViewModel()
@@ -100,7 +109,8 @@ internal fun ReaderKnowledgeContentsSheet(
             viewModel::previewCharacters, viewModel::cancelCharacters, viewModel::deleteCharacters, viewModel::locateCharacter,
             viewModel::saveCharacterCard, viewModel::saveCharacter, openLook = { imageCharacter = it },
             locateAnchor = viewModel::locateAnchor, openBookCompanion = onOpenBookCompanion,
-            loadRecap = viewModel::visibleRecap, saveOutline = viewModel::saveOutline), initialTab = initialTab,
+            loadRecap = viewModel::visibleRecap, saveOutline = viewModel::saveOutline,
+            previewIsolated = viewModel::previewIsolated, showMap = true, organizeToc = onOrganizeToc), initialTab = initialTab,
         bookmarks = bookmarks, onBookmarkClick = onBookmarkClick, onDeleteBookmark = onDeleteBookmark)
     // 人物整理会跑好几分钟：开始时顺手要通知权限，切到后台也能在通知栏看到进度（拒绝也不影响整理）。
     val notificationPermission = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -115,8 +125,8 @@ internal fun ReaderKnowledgeContentsSheet(
     }
     state.pending?.let { plan -> AlertDialog(
         onDismissRequest = viewModel::dismissPreview,
-        title = { Text(stringResource(R.string.recap_generate_title)) },
-        text = { Text(stringResource(R.string.recap_generate_body,
+        title = { Text(stringResource(if (plan.isolatedBase != null) R.string.map_isolated_action else R.string.recap_generate_title)) },
+        text = { Text(stringResource(if (plan.isolatedBase != null) R.string.map_isolated_cost else R.string.recap_generate_body,
             plan.source.chapterTitle, stringResource(if (plan.source.partial) R.string.recap_generate_scope_read else R.string.recap_generate_scope_full),
             plan.source.text.length, plan.modelLabel, plan.requestCount, plan.maximumRequests)) },
         confirmButton = { TextButton(onClick = viewModel::generate) { Text(stringResource(R.string.recap_generate_action)) } },
@@ -200,7 +210,9 @@ internal fun ReaderKnowledgePages(
                 pages.SaveableStateProvider("${state.bookId}:$tab") {
                     when (tab) {
                         0 -> ContentsSheet(chapters, tocEntries, currentChapterIndex, palette, onChapterClick, onContinue = onDismiss)
-                        1 -> ChapterKnowledgePanel(state, chapters, currentChapterIndex, palette, actions)
+                        1 -> ChapterKnowledgePanel(state, chapters, currentChapterIndex, palette, actions) { index ->
+                            chapters.firstOrNull { it.chapterIndex == index }?.let { onChapterClick(index,it.href) }
+                        }
                         KNOWLEDGE_BOOKMARKS_TAB -> BookmarksSheet(bookmarks, palette, onBookmarkClick, onDeleteBookmark, showHeader = false)
                         else -> BookCharactersPanel(state, chapters, palette, actions)
                     }
@@ -334,10 +346,11 @@ private fun KnowledgeHeading(title: String, subtitle: String, palette: ReaderPal
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChapterKnowledgePanel(
     state: KnowledgeUiState, chapters: List<ChapterEntity>, currentChapterIndex: Int,
-    palette: ReaderPalette, actions: ReaderKnowledgeActions
+    palette: ReaderPalette, actions: ReaderKnowledgeActions, onLocateChapter: ((Int) -> Unit)? = null
 ) {
     val snapshot = state.snapshot
     val live by com.mozhi.reader.core.retrieval.LiveReadingCursor.changes.collectAsStateWithLifecycle()
@@ -350,6 +363,12 @@ internal fun ChapterKnowledgePanel(
     val savedByChapter = remember(snapshot.chapters, scope) {
         snapshot.chapters.mapNotNull { row -> scope?.let(row::within) }.associateBy { it.entry.chapterIndex }
     }
+    val mentions = remember(savedByChapter) {
+        savedByChapter.values.flatMap { row -> row.content.mentions.map { ReadableStoryMention(row.entry, it) } }
+            .distinctBy { it.key }
+            .sortedWith(compareBy({ it.entry.chapterIndex }, { it.mention.evidence.start }, { it.mention.term }))
+    }
+    var mentionsOpen by remember(state.bookId) { mutableStateOf(false) }
     // The snapshot exposes only saved source boundaries, including recaps not yet
     // visible at the reader's high-water mark. This also covers cross-chapter batches.
     val aheadOfCursor = remember(snapshot.chapters,snapshot.recapBoundaries,scope) { snapshot.lockedRecaps(scope) }
@@ -358,11 +377,12 @@ internal fun ChapterKnowledgePanel(
     var deleting by remember(state.bookId) { mutableStateOf<Int?>(null) }
     // A harmless viewport advance must not dismiss an editing dialog. A rewind that
     // actually hides the prior content must close it; repository guards are authoritative.
-    LaunchedEffect(eligible,aheadOfCursor) {
+    LaunchedEffect(eligible,aheadOfCursor,mentions.isEmpty()) {
         fun valid(index: Int?) = index == null || eligible.any { it.chapterIndex == index } && index !in aheadOfCursor
         if (!valid(editing)) editing = null
         if (!valid(overwrite)) overwrite = null
         if (!valid(deleting)) deleting = null
+        if (mentions.isEmpty()) mentionsOpen = false
     }
     fun preview(index: Int) {
         if (savedByChapter[index]?.content?.userEdited == true) overwrite = index else actions.preview(index)
@@ -382,7 +402,7 @@ internal fun ChapterKnowledgePanel(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp)
             )
         }
-        TextButton(
+        if (!actions.showMap) TextButton(
             onClick = actions.openBookCompanion,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
             modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
@@ -399,8 +419,8 @@ internal fun ChapterKnowledgePanel(
                 Icon(Icons.Outlined.ChevronRight, null, tint = palette.accent, modifier = Modifier.size(16.dp))
             }
         }
-        Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween) {
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             FilledTonalButton(onClick = { current?.let { preview(it.chapterIndex) } },
                 enabled = current != null && !state.loading && state.tasks[current.chapterIndex]?.active != true && current.chapterIndex !in aheadOfCursor && state.previewingChapter == null,
                 colors = ButtonDefaults.filledTonalButtonColors(containerColor = palette.accentContainer, contentColor = palette.accent)) {
@@ -411,11 +431,19 @@ internal fun ChapterKnowledgePanel(
             TextButton(onClick = {
                 expandedChapters = if (expandedChapters.isEmpty()) eligible.map { it.chapterIndex } else emptyList()
             }) { Text(if (expandedChapters.isEmpty()) "全部展开" else "全部收起", color = palette.accent) }
+            if (mentions.isNotEmpty()) AssistChip(onClick = { mentionsOpen = true }, label = {
+                Text(stringResource(R.string.map_mentions_count, mentions.size))
+            })
         }
         LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth()
             .blockSheetDrag(listState).testTag("outline-list"),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (actions.showMap && snapshot.book != null) item(key = "book-map") {
+                BookMapControls(snapshot.book,chapters,palette,loadRecap = actions.loadRecap,
+                    onOrganizeToc = actions.organizeToc, showExport = false, onLocateChapter = onLocateChapter,
+                    onOpenMapSettings = actions.openBookCompanion)
+            }
             if (eligible.isEmpty()) item(key = "empty") {
                 KnowledgeEmpty("留住每一章的脉络", if (state.loading) "正在读取章节…" else "读过正文后，手动生成章节梗概，随时展开回顾。", palette)
             }
@@ -442,7 +470,7 @@ internal fun ChapterKnowledgePanel(
                                         style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            Text(when { busy -> "生成中"; locked -> stringResource(R.string.recap_locked_label)
+                            Text(when { busy -> "生成中"; locked && saved?.isolatedRecap != true -> stringResource(R.string.recap_locked_label)
                                 task?.error != null -> "待重试"; saved != null -> "已保存"; else -> "待生成" },
                                 color = if (busy || saved != null && !locked) palette.accent else palette.muted, style = MaterialTheme.typography.labelSmall)
                         }
@@ -454,6 +482,7 @@ internal fun ChapterKnowledgePanel(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(if (locked && saved?.excerptsOnly == true) stringResource(R.string.recap_batch_locked)
+                                else if (saved?.isolatedRecap == true) stringResource(R.string.map_isolated_ready)
                                 else if (locked) stringResource(R.string.recap_locked_on_reread)
                                 else if (saved == null) "还没有这一章的大纲。" else if (saved.entry.sourceEnd == chapter.charCount)
                                 "完整章节" else "已读部分 · 前 ${saved.entry.sourceEnd} 字",
@@ -490,7 +519,13 @@ internal fun ChapterKnowledgePanel(
                                     }
                                 }
                             }
+                            if (saved.content.mentions.isNotEmpty()) StoryMentionList(saved, savedByChapter.values, actions.locate)
                         }
+                        if (saved?.excerptsOnly == true && saved.entry.sourceEnd == chapter.charCount &&
+                            scope?.allowsPosition(chapter.chapterIndex,chapter.charCount) == true) TextButton(
+                            onClick = { actions.previewIsolated(chapter.chapterIndex) },
+                            enabled = !busy && state.previewingChapter == null
+                        ) { Text(stringResource(R.string.map_isolated_action)) }
                         Row(Modifier.height(52.dp), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = { editing = chapter.chapterIndex }, enabled = !busy && !locked) {
                                 Text(stringResource(if (saved == null) R.string.recap_write else R.string.recap_edit), color = if (busy || locked) palette.muted else palette.accent)
@@ -540,9 +575,120 @@ internal fun ChapterKnowledgePanel(
             dismissButton = { TextButton(onClick = { overwrite = null }) { Text(stringResource(R.string.action_cancel)) } })
     }
     if (information) KnowledgeInfoDialog("章节大纲", stringResource(R.string.recap_help), { information = false })
+    if (mentionsOpen && mentions.isNotEmpty()) {
+        ReadableStoryMentionsDialog(mentions, savedByChapter.values, palette, onDismiss = { mentionsOpen = false }) { entry, fact ->
+            mentionsOpen = false
+            actions.locate(entry, fact)
+        }
+    }
     deleting?.let { index -> ConfirmKnowledgeDelete("删除本章大纲？", "保存的大纲及其原文依据将被删除。", { deleting = null }) {
         deleting = null; actions.delete(index)
     } }
+}
+
+private data class ReadableStoryMention(val entry: ChapterKnowledgeEntity, val mention: StoryMention) {
+    val key = "${entry.chapterIndex}/${mention.evidence.start}/${mention.evidence.end}/${mention.kind.name}/${mention.term}"
+}
+
+@Composable
+private fun StoryMentionKind.label(): String = stringResource(when (this) {
+    StoryMentionKind.MENTION -> R.string.map_mention
+    StoryMentionKind.IDENTITY -> R.string.map_identity
+    StoryMentionKind.FORESHADOW -> R.string.map_foreshadow
+    StoryMentionKind.CALLBACK -> R.string.map_callback
+})
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReadableStoryMentionsDialog(
+    mentions: List<ReadableStoryMention>,
+    known: Collection<VisibleChapterKnowledge>,
+    palette: ReaderPalette,
+    onDismiss: () -> Unit,
+    locate: (ChapterKnowledgeEntity, KnowledgeFact) -> Unit
+) {
+    var filter by remember { mutableStateOf<StoryMentionKind?>(null) }
+    val shown = remember(mentions, filter) { if (filter == null) mentions else mentions.filter { it.mention.kind == filter } }
+    val filters = listOf(null, StoryMentionKind.FORESHADOW, StoryMentionKind.IDENTITY, StoryMentionKind.CALLBACK, StoryMentionKind.MENTION)
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.matchParentSize().clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClickLabel = stringResource(android.R.string.cancel),
+                    onClick = onDismiss
+                )
+            )
+            Box(Modifier.safeDrawingPadding().imePadding().padding(20.dp), contentAlignment = Alignment.Center) {
+                Surface(Modifier.widthIn(max = 520.dp).fillMaxWidth().pointerInput(Unit) { detectTapGestures { } },
+                shape = AlertDialogDefaults.shape, color = palette.glassStrong, contentColor = palette.onBackground) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.map_mentions_overview), style = MaterialTheme.typography.headlineSmall)
+                    LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().testTag("story-mentions-list"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item("filters") {
+                            FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                filters.forEach { kind ->
+                                    FilterChip(selected = filter == kind, onClick = { filter = kind }, label = {
+                                        Text(kind?.label() ?: stringResource(R.string.map_mentions_all))
+                                    })
+                                }
+                            }
+                        }
+                        if (shown.isEmpty()) item("empty") {
+                            Text(stringResource(R.string.map_mentions_empty), color = palette.muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        items(shown, key = { "mention/${it.key}" }) { (entry, mention) ->
+                            val firstChapter = remember(known, mention.term) {
+                                earliestStoryMentions(known, setOf(mention.term))[mention.term]?.first?.chapterIndex
+                            }
+                            Surface(shape = MaterialTheme.shapes.medium, color = palette.glass, modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(stringResource(R.string.map_mention_heading, mention.term, mention.kind.label()),
+                                        style = MaterialTheme.typography.titleSmall)
+                                    if (firstChapter != null) Text(stringResource(R.string.map_earliest_verified, firstChapter + 1),
+                                        style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                                    Text(mention.evidence.quote, style = MaterialTheme.typography.bodyMedium)
+                                    TextButton(onClick = { locate(entry, mention.evidence) }, contentPadding = PaddingValues(0.dp)) {
+                                        Text(stringResource(R.string.map_locate_evidence), color = palette.accent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text(stringResource(android.R.string.ok)) }
+                }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoryMentionList(saved: VisibleChapterKnowledge, known: Collection<VisibleChapterKnowledge>,
+    locate: (ChapterKnowledgeEntity, KnowledgeFact) -> Unit) {
+    var open by rememberSaveable(saved.entry.chapterIndex) { mutableStateOf(false) }
+    TextButton(onClick = { open = !open }, contentPadding = PaddingValues(0.dp)) {
+        Text(stringResource(if (open) R.string.map_hide_mentions else R.string.map_show_mentions))
+    }
+    if (!open) return
+    val names = remember(known,saved) { saved.content.mentions.map { it.term }.toSet() }
+    val first = remember(known,names) { earliestStoryMentions(known,names) }
+    saved.content.mentions.sortedBy { it.evidence.start }.forEach { mention ->
+        Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+            val kind = mention.kind.label()
+            Text(stringResource(R.string.map_mention_heading,mention.term,kind), style = MaterialTheme.typography.titleSmall)
+            Text(mention.evidence.quote, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { locate(saved.entry,mention.evidence) }) { Text(stringResource(R.string.map_locate_evidence)) }
+            first[mention.term]?.let { (entry, fact) ->
+                TextButton(onClick = { locate(entry,fact) }) {
+                    Text(stringResource(R.string.map_earliest_verified,entry.chapterIndex + 1))
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -565,7 +711,7 @@ internal fun BookCharactersPanel(state: KnowledgeUiState, chapters: List<Chapter
     } }
     val titles = remember(chapters) { chapters.associate { it.chapterIndex to it.title } }
     var progressBounded by rememberSaveable(state.bookId, saved?.guide?.progressBounded) { mutableStateOf(saved?.guide?.progressBounded ?: true) }
-    var quickMode by rememberSaveable(state.bookId) { mutableStateOf(saved?.guide?.mode != BookCharacterGuide.MODE_FULL || saved == null) }
+    var quickMode by rememberSaveable(state.bookId) { mutableStateOf(saved?.guide?.mode != BookCharacterGuide.MODE_FULL) }
     var openedIdentity by rememberSaveable(state.bookId) { mutableStateOf<String?>(null) }
     var graphMode by rememberSaveable(state.bookId) { mutableStateOf(false) }
     // 档案页是弹层里的二级页：系统返回先回到人物列表，再交给弹层关闭。

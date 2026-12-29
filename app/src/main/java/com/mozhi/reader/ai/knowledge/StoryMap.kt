@@ -12,6 +12,17 @@ internal data class StoryLeaf(val chapter: Int, val outline: String, val terms: 
 internal enum class StoryOverviewMode { NONE, BRIEFS, BANDS, COMPRESSED, SELECTION }
 internal data class StoryOverview(val text:String,val mode:StoryOverviewMode)
 
+/** Literal occurrences only. Shared spelling never joins two people or moves an identity claim earlier. */
+internal fun earliestStoryMentions(rows: Collection<VisibleChapterKnowledge>, terms: Set<String>):
+    Map<String, Pair<com.mozhi.reader.core.database.entity.ChapterKnowledgeEntity, KnowledgeFact>> = buildMap {
+    for (row in rows.sortedBy { it.entry.chapterIndex }) {
+        for (fact in row.content.evidence().sortedBy { it.start }) {
+            for (term in terms) if (term !in this && fact.quote.contains(term)) put(term, row.entry to fact)
+        }
+        if (size == terms.size) break
+    }
+}
+
 internal object StoryMap {
     fun clip(s: String, limit: Int): String {
         var n = minOf(s.length, limit.coerceAtLeast(0))
@@ -143,11 +154,12 @@ internal object StoryMap {
     }
 
     fun leafSignature(sourceHash: String, content: ChapterKnowledge): String =
-        ChapterKnowledgeCodec.hash(sourceHash + "|" + content.readableOutline + "|" + content.summary.joinToString { it.text })
+        ChapterKnowledgeCodec.hash(sourceHash + "|" + content.readableOutline + "|" + content.summary.joinToString { it.text } +
+            if (content.bandRevision == 0L) "" else "|${content.bandRevision}")
 
     fun from(visible: VisibleChapterKnowledge): StoryLeaf = with(visible.content) {
-        StoryLeaf(visible.entry.chapterIndex, readableOutline, (indexTerms + characters.map { it.name }).distinct(),
-            (summary + characters.flatMap { it.facts + it.attributes.map { a -> a.fact } + it.relationships.map { r -> r.fact } }).distinctBy { it.start to it.end },
+        StoryLeaf(visible.entry.chapterIndex, readableOutline, (indexTerms + characters.map { it.name } + mentions.map { it.term }).distinct(),
+            evidence().distinctBy { it.start to it.end },
             visible.originalLeafSignature ?: leafSignature(visible.entry.sourceHash, this), bands, userEdited)
     }
 }

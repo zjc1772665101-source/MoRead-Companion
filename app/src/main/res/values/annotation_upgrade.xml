@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="annotation_upgrade_annotations">批注</string>
+    <string name="annotation_upgrade_more_settings">更多设置</string>
+    <string name="annotation_upgrade_preparation">提前准备</string>
+    <string name="annotation_upgrade_prepare_follow">跟着读</string>
+    <string name="annotation_upgrade_prepare_current">本章</string>
+    <string name="annotation_upgrade_prepare_next">本章＋下章</string>
+    <string name="annotation_upgrade_prepare_custom">自定义</string>
+    <string name="annotation_upgrade_prepare_custom_summary">自定义（提前 %1$d 章）</string>
+    <string name="annotation_upgrade_prepare_follow_hint">到正文出现在阅读页时再准备批注。</string>
+    <string name="annotation_upgrade_prepare_legacy">目前在读完一章后准备。点选后改为跟随阅读页。</string>
+    <string name="annotation_upgrade_preparation_cost">提前准备会把相应章节的未读正文发送给已配置的模型，可能产生费用。批注到对应段落才会显示。</string>
+    <string name="annotation_upgrade_display">展示</string>
+    <string name="annotation_upgrade_display_smart">智能展开</string>
+    <string name="annotation_upgrade_display_expanded">始终展开</string>
+    <string name="annotation_upgrade_display_collapsed">收起</string>
+    <string name="annotation_upgrade_display_hint">智能展开直接显示短评，长评先显示几行。同屏批注聚在一起，点一下即可展开。</string>
+    <string name="annotation_upgrade_expand">展开</string>
+    <string name="annotation_upgrade_visible_notes">查看 %1$d 条批注</string>
+    <string name="annotation_upgrade_density_default">按章长调整</string>
+    <string name="annotation_upgrade_density_summary">约 3,000 字目标 %1$d–%2$d 条 · 所有角色共用</string>
+    <string name="annotation_upgrade_interval">最短判断间隔</string>
+    <string name="annotation_upgrade_decisions_today">今日即兴判断</string>
+    <string name="annotation_upgrade_interval_hint">最低 5 秒，有新的阅读内容才可能触发。决定不说话也计一次判断。</string>
+    <string name="annotation_upgrade_seconds">秒</string>
+    <string name="annotation_upgrade_manual_cost">向模型发送所选章节的相关正文，可能包含未读部分并产生费用。</string>
+    <string name="annotation_upgrade_append">再补 %1$d 条</string>
+    <string name="annotation_upgrade_append_count">修改追加条数</string>
+    <string name="annotation_upgrade_overage_title">超出今日批注额度</string>
+    <string name="annotation_upgrade_overage_body">今天还剩 %1$d 条额度，本次最多生成 %2$d 条。继续生成可能产生费用。</string>
+    <string name="annotation_upgrade_overage_go">继续生成</string>
+    <string name="annotation_upgrade_manual_added">新加了 %1$d 条批注</string>
+    <string name="annotation_upgrade_manual_failed">新加了 %1$d 条批注，部分内容生成失败。</string>
+    <string name="annotation_upgrade_manual_unavailable">暂时无法补批注，请检查伴读和模型设置。</string>
+    <string name="annotation_upgrade_scope_global">全局</string>
+    <string name="annotation_upgrade_scope_book">本书</string>
+    <string name="annotation_unread_consent">开启后会把含未读正文的最多 %1$d 章（含当前章）发给所选模型，可能产生费用。允许这样提前准备批注吗？</string>
+</resources>

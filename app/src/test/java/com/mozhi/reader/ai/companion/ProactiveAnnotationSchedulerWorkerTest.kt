@@ -8,6 +8,7 @@ import com.mozhi.reader.core.datastore.*
 import com.mozhi.reader.core.library.LibraryRepository
 import io.mockk.*
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
@@ -117,7 +118,6 @@ class ProactiveAnnotationSchedulerWorkerTest {
         val requests=mutableListOf<ProactiveAnnotationRequest>()
         val gate=CompletableDeferred<Unit>()
         var permitWasRevoked=false
-        coEvery { f.settings.seenDwellNotes(1) } returns emptySet()
         coEvery { f.settings.claimLiveDecision(any(),any(),any(),any(),any()) } returns true
         coEvery { f.service.generateForChapter(capture(requests),any(),any(),any(),any(),any(),any()) } coAnswers {
             val req=firstArg<ProactiveAnnotationRequest>()
@@ -230,6 +230,12 @@ class ProactiveAnnotationSchedulerWorkerTest {
         val persona = MutableStateFlow<Long?>(3)
         var body = "正文".repeat(40)
         var totalChapters = 20
+        fun savedNote(paragraph: ProactiveAnnotationParagraph, personaId: Long = 3) = AnnotationEntity(
+            bookId = 1, chapterIndex = 0, personaId = personaId, startCharOffset = paragraph.start,
+            endCharOffset = paragraph.end, selectedText = body.substring(paragraph.start, paragraph.end),
+            note = "Saved note", proactiveJobId = 99, sourceScopeChapterIndex = 0,
+            sourceScopeCharOffset = paragraph.end, createdAt = 0
+        )
         val scheduler: ProactiveAnnotationScheduler
         init {
             every { database.proactiveAnnotationJobDao() } returns ledger
@@ -254,6 +260,78 @@ class ProactiveAnnotationSchedulerWorkerTest {
             scheduler = ProactiveAnnotationScheduler(database, library, personas, settings, quota, service, scope)
             scheduler.setReaderBook(1)
         }
+    }
+
+    @Test fun jumpedChapterBlocksAutomaticWorkButManualWorksAndCannotRequestPastLastChapter() = runTest {
+        val f = Fixture(backgroundScope)
+        f.totalChapters = 1
+        f.body = "A full sentence with useful detail.\nAnother section with a different point."
+        f.autonomy.value = f.autonomy.value.copy(annotationLiveDecision = true)
+        val requests = mutableListOf<ProactiveAnnotationRequest>()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { f.service.generateForChapter(capture(requests), any(), any(), any(), any(), any(), any()) } coAnswers {
+            gate.await()
+            ProactiveAnnotationGenerationResult(false, false)
+        }
+        f.scheduler.deferAutomatic(1, 0)
+        f.scheduler.noteViewport(1, 0, 0, f.body.length)
+        f.scheduler.requestLiveDecision(1, 0, 0, f.body.length)
+        f.scheduler.onChapterCompleted(1, 0)
+        runCurrent()
+        assertTrue(requests.isEmpty())
+
+        val action = ManualAnnotationRequest(chapterIndex = 0, sourceOffset = 0, includeNext = true)
+        val first = async { f.scheduler.generateManually(1, action, null) }
+        runCurrent()
+        assertEquals(listOf(0), requests.map { it.chapterIndex })
+        assertEquals(ManualAnnotationResult.Unavailable, f.scheduler.generateManually(1, action, null))
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(ManualAnnotationResult.Completed(0, false), first.await())
+        coVerify(exactly = 0) { f.library.getChapter(1, 1) }
+    }
+
+    @Test fun overageDoesNothingUntilConfirmedAndAppendStartsNearTheReader() = runTest {
+        val f = Fixture(backgroundScope)
+        f.autonomy.value = f.autonomy.value.copy(proactiveAnnotationsEnabled = false)
+        f.body = listOf("Intro that already has a note.", "A second paragraph with different content.",
+            "The nearest unannotated paragraph.", "A useful later paragraph.").joinToString("\n")
+        val paragraphs = ProactiveAnnotationParagraphs.split(f.body)
+        coEvery { f.annotations.getForChapter(1, 0) } returns listOf(f.savedNote(paragraphs.first()))
+        coEvery { f.quota.reserve(any(), any(), any(), any()) } answers {
+            if (firstArg<ProactiveAnnotationLimits>().dailyUnlimited) ProactiveAnnotationAllowance(true, Int.MAX_VALUE)
+            else ProactiveAnnotationAllowance(false)
+        }
+        val request = ManualAnnotationRequest(0, paragraphs[2].start, appendCount = 3)
+        val first = async { f.scheduler.generateManually(1, request, null) }
+        runCurrent()
+        val confirmation = first.await() as ManualAnnotationResult.ConfirmOverage
+        assertEquals(0, confirmation.remaining)
+        assertEquals(3, confirmation.approval.maxNewNotes)
+        coVerify(exactly = 0) { f.service.generateForChapter(any(), any(), any(), any(), any(), any(), any()) }
+
+        val calls = mutableListOf<ProactiveAnnotationRequest>()
+        coEvery { f.service.generateForChapter(capture(calls), any(), any(), any(), any(), any(), any()) } returns
+            ProactiveAnnotationGenerationResult(false, false)
+        val confirmed = async { f.scheduler.generateManually(1, request, confirmation.approval) }
+        runCurrent()
+        assertEquals(ManualAnnotationResult.Completed(0, false), confirmed.await())
+        assertEquals(paragraphs[2], calls.single().orderedCandidates?.first())
+        assertFalse(paragraphs.first() in calls.single().orderedCandidates.orEmpty())
+    }
+
+    @Test fun existingNotesFromAllCompanionsReachOneSharedChapterTarget() = runTest {
+        val f = Fixture(backgroundScope)
+        f.body = (0 until 30).joinToString("\n") { "Paragraph $it with enough local detail. ".repeat(2) }.padEnd(3000)
+        val paragraphs = ProactiveAnnotationParagraphs.split(f.body)
+        f.autonomy.value = f.autonomy.value.copy(annotationPersonaIds = setOf(3, 8, 12),
+            annotationLimits = AnnotationPreparation.CURRENT_CHAPTER.applyTo(ProactiveAnnotationLimits.READING_DEFAULT))
+        coEvery { f.annotations.getForChapter(1, 0) } returns paragraphs.take(10).mapIndexed { index, paragraph ->
+            f.savedNote(paragraph, listOf(3L, 8L, 12L)[index % 3])
+        }
+        f.scheduler.onChapterEntered(1, 0)
+        runCurrent()
+        coVerify(exactly = 0) { f.service.generateForChapter(any(), any(), any(), any(), any(), any(), any()) }
     }
 
     @Test fun singleWorkerIsBoundedAndRepeatedCompletedIdentitiesDoNotRun() = runTest {
@@ -637,9 +715,11 @@ class ProactiveAnnotationSchedulerWorkerTest {
 
     @Test fun finiteChapterCapStillStopsIncompleteDoneJobUntilTheCapIsRaised() = runTest {
         val f = Fixture(backgroundScope)
-        coEvery { f.annotations.countProactiveForJob(any()) } returns 2
         f.body = (0..9).joinToString("\n") { "段落$it：" + "原文内容。".repeat(15) }
         val ends = ProactiveAnnotationParagraphs.split(f.body).take(2).map { it.end }
+        coEvery { f.annotations.getForChapter(1, 0) } returns ProactiveAnnotationParagraphs.split(f.body).take(2).map { paragraph ->
+            f.savedNote(paragraph)
+        }
         f.ledger.insert(ProactiveAnnotationJobEntity(bookId = 1, chapterIndex = 0, personaId = 3,
             sourceRevision = ProactiveAnnotationParagraphs.revision(f.body), status = "DONE",
             doneParagraphEnds = ends.joinToString(prefix = "[", postfix = "]"), createdAt = 0, updatedAt = 0))
@@ -774,7 +854,7 @@ class ProactiveAnnotationSchedulerWorkerTest {
         f.scheduler.onChapterEntered(1, 1); runCurrent()
         assertEquals(listOf(3L, 8L), requests.map { it.persona.id })
         assertTrue(requests.all { !it.interplay && it.peers.isEmpty() })
-        coVerify(exactly = 0) { f.annotations.getForChapter(any(), any()) }
+        coVerify(exactly = 0) { f.annotations.getRepliesForAnnotations(any()) }
     }
 
     @Test fun singlePersonaDisablesInterplayInTheServiceRequest() = runTest {
@@ -841,7 +921,7 @@ class ProactiveAnnotationSchedulerWorkerTest {
             sourceRevision = ProactiveAnnotationParagraphs.revision(f.body), status = "DONE",
             doneParagraphEnds = "[80]", createdAt = 0, updatedAt = 0))
         f.autonomy.value = f.autonomy.value.copy(annotationLimits = f.autonomy.value.annotationLimits.copy(aheadChapters = 0))
-        coEvery { f.annotations.countProactiveForJob(any()) } returns 1
+        coEvery { f.annotations.getForChapter(1, 0) } returns listOf(f.savedNote(ProactiveAnnotationParagraphs.split(f.body).first()))
         coEvery { f.annotations.countPersonaRepliesForChapter(1, 0, 3) } returns 1
         f.scheduler.onChapterEntered(1, 0); runCurrent()
         coVerify(exactly = 0) { f.service.generateForChapter(any(), any(), any(), any(), any(), any(), any()) }

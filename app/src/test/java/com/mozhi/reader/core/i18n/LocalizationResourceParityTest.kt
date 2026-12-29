@@ -15,22 +15,28 @@ class LocalizationResourceParityTest {
 
     private data class Entry(val text: String, val translatable: Boolean)
 
-    private fun load(dir: String): Map<String, Entry> {
-        val file = File(resDir, "$dir/strings.xml")
-        val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+    private fun load(dir: String) = load(File(resDir, dir))
+
+    private fun load(directory: File): Map<String, Entry> {
         val entries = linkedMapOf<String, Entry>()
-        val nodes = document.documentElement.childNodes
-        for (i in 0 until nodes.length) {
-            val element = nodes.item(i) as? Element ?: continue
-            val name = element.getAttribute("name")
-            val translatable = element.getAttribute("translatable") != "false"
-            when (element.tagName) {
-                "string" -> entries[name] = Entry(element.textContent, translatable)
-                "plurals" -> {
+        val names = mutableSetOf<String>()
+        val parser = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+        directory.listFiles().orEmpty().filter { it.extension == "xml" }.sortedBy { it.name }.forEach { file ->
+            val nodes = parser.parse(file).documentElement.childNodes
+            for (i in 0 until nodes.length) {
+                val element = nodes.item(i) as? Element ?: continue
+                if (element.tagName !in setOf("string", "plurals", "string-array")) continue
+                val name = element.getAttribute("name")
+                check(names.add(name)) { "${directory.name}/${file.name}: duplicate resource $name" }
+                val translatable = element.getAttribute("translatable") != "false"
+                if (element.tagName == "string") {
+                    entries[name] = Entry(element.textContent, translatable)
+                } else {
                     val items = element.getElementsByTagName("item")
                     for (j in 0 until items.length) {
                         val item = items.item(j) as Element
-                        entries["$name#${item.getAttribute("quantity")}"] = Entry(item.textContent, translatable)
+                        val suffix = if (element.tagName == "plurals") item.getAttribute("quantity") else j.toString()
+                        check(entries.put("$name#$suffix", Entry(item.textContent, translatable)) == null)
                     }
                 }
             }
@@ -38,8 +44,8 @@ class LocalizationResourceParityTest {
         return entries
     }
 
-    private fun placeholders(text: String): Set<String> =
-        Regex("""%(\d+\$)?[-#+ 0,(]*\d*(\.\d+)?[sdfxXc]""").findAll(text).map { it.value }.toSet()
+    private fun placeholders(text: String): List<String> =
+        Regex("""%(\d+\$)?[-#+ 0,(]*\d*(\.\d+)?[sdfxXc]""").findAll(text).map { it.value }.sorted().toList()
 
     private fun translationDirs(): List<String> =
         resDir.listFiles().orEmpty()
@@ -65,6 +71,14 @@ class LocalizationResourceParityTest {
             }
         }
         assertTrue(problems.joinToString("\n"), problems.isEmpty())
+    }
+
+    @Test
+    fun englishCoversEveryTranslatableDefaultIncludingCompanionFiles() {
+        val base = load("values").filterValues { it.translatable }
+        val english = load("values-en")
+        val missing = base.keys.filter { it !in english }
+        assertTrue("Missing English resources: $missing", missing.isEmpty())
     }
 
     @Test

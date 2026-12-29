@@ -262,21 +262,32 @@ fun ProactiveBehaviorSettingsScreen(
                     title = stringResource(R.string.settings_proactive_annotations_default),
                     subtitle = stringResource(
                         R.string.settings_proactive_annotations_default_summary,
-                        state.autonomy.annotationLimits.timingSummary()
+                        stringResource(com.mozhi.reader.core.datastore.AnnotationPreparation.from(state.autonomy.annotationLimits).labelRes())
                     ),
                     checked = state.autonomy.proactiveAnnotationsEnabled,
                     onCheckedChange = viewModel::setProactiveAnnotations
                 )
                 MoReadRowDivider()
+                val limitsSummary = if (state.autonomy.annotationLimits.adaptiveDensity) {
+                    stringResource(
+                        R.string.annotation_upgrade_density_summary,
+                        state.autonomy.annotationLimits.minPerChapter,
+                        state.autonomy.annotationLimits.maxPerChapter
+                    )
+                } else {
+                    state.autonomy.annotationLimits.summary()
+                }
                 MoReadRow(
                     icon = Icons.Outlined.Tune,
                     title = stringResource(R.string.settings_proactive_annotation_settings),
                     subtitle = stringResource(
                         R.string.settings_proactive_annotation_settings_summary,
-                        state.autonomy.annotationLimits.summary()
+                        limitsSummary
                     ),
                     onClick = onOpenAnnotationLimits
                 )
+                MoReadRowDivider()
+                StoryMapFollowSwitchRow(state)
                 MoReadRowDivider()
                 MoReadSwitchRow(
                     icon = Icons.Outlined.RecordVoiceOver,
@@ -343,10 +354,12 @@ fun MemorySettingsScreen(onBack: () -> Unit, viewModel: SettingsViewModel) {
 @Composable
 internal fun proactiveSummary(state: SettingsUiState): String {
     val autonomy = state.autonomy
+    val followReading = rememberFollowReading()
     val enabled = listOf(
         autonomy.voiceRepliesEnabled,
         autonomy.imageRepliesEnabled,
-        autonomy.anyAnnotationEnabled
+        autonomy.anyAnnotationEnabled,
+        followReading
     ).count { it }
     return if (enabled == 0) stringResource(R.string.settings_proactive_all_off)
     else stringResource(R.string.settings_proactive_some_on, enabled)

@@ -319,7 +319,8 @@ fun ReaderChrome(
     onTitleStyle: () -> Unit = {},
     /** 本书的插图是否排进正文；菜单里是一项带勾的开关。 */
     artEmbedded: Boolean = false,
-    onToggleArtEmbedded: () -> Unit = {}
+    onToggleArtEmbedded: () -> Unit = {},
+    onAnnotations: (() -> Unit)? = null
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val tablet = com.mozhi.reader.ui.rememberMoReadWindowWidth() != com.mozhi.reader.ui.MoReadWindowWidth.COMPACT && maxWidth >= 600.dp
@@ -358,7 +359,8 @@ fun ReaderChrome(
                 onReidentifyChapters = onReidentifyChapters,
                 onTextReplacementRules = onTextReplacementRules,
                 artEmbedded = artEmbedded,
-                onToggleArtEmbedded = onToggleArtEmbedded
+                onToggleArtEmbedded = onToggleArtEmbedded,
+                onAnnotations = onAnnotations
             )
         }
 
@@ -417,7 +419,8 @@ private fun ReaderTopBar(
     onReidentifyChapters: (() -> Unit)?,
     onTextReplacementRules: () -> Unit,
     artEmbedded: Boolean = false,
-    onToggleArtEmbedded: () -> Unit = {}
+    onToggleArtEmbedded: () -> Unit = {},
+    onAnnotations: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -524,6 +527,8 @@ private fun ReaderTopBar(
                             onClick = { menuExpanded = false; onToggleBookmark() })
                         MoReadMenuItem(text = stringResource(R.string.reader_menu_search), icon = Icons.Outlined.Search,
                             onClick = { menuExpanded = false; onSearch() })
+                        if (onAnnotations != null) MoReadMenuItem(text = stringResource(R.string.annotation_upgrade_annotations),
+                            icon = Icons.Outlined.AutoAwesome, onClick = { menuExpanded = false; onAnnotations() })
                         if (onReidentifyChapters != null)
                             MoReadMenuItem(text = stringResource(R.string.resplit_menu_entry), icon = Icons.AutoMirrored.Outlined.MenuBook,
                                 onClick = { menuExpanded = false; onReidentifyChapters() })

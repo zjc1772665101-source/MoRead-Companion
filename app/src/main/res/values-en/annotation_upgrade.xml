@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="annotation_upgrade_annotations">Annotations</string>
+    <string name="annotation_upgrade_more_settings">More settings</string>
+    <string name="annotation_upgrade_preparation">Prepare ahead</string>
+    <string name="annotation_upgrade_prepare_follow">As you read</string>
+    <string name="annotation_upgrade_prepare_current">This chapter</string>
+    <string name="annotation_upgrade_prepare_next">This and next chapter</string>
+    <string name="annotation_upgrade_prepare_custom">Custom</string>
+    <string name="annotation_upgrade_prepare_custom_summary">Custom (%1$d chapters ahead)</string>
+    <string name="annotation_upgrade_prepare_follow_hint">Prepare annotations when the text appears on the reading page.</string>
+    <string name="annotation_upgrade_prepare_legacy">Currently prepares notes after you finish a chapter. Select this option to prepare notes as you read.</string>
+    <string name="annotation_upgrade_preparation_cost">Preparing ahead sends unread text from the selected chapters to your configured model and may incur charges. Notes appear when you reach the relevant passage.</string>
+    <string name="annotation_upgrade_display">Display</string>
+    <string name="annotation_upgrade_display_smart">Smart expand</string>
+    <string name="annotation_upgrade_display_expanded">Always expanded</string>
+    <string name="annotation_upgrade_display_collapsed">Collapsed</string>
+    <string name="annotation_upgrade_display_hint">Smart expand shows short notes in full and previews longer notes. Notes on the same page open together.</string>
+    <string name="annotation_upgrade_expand">Expand</string>
+    <string name="annotation_upgrade_visible_notes">View notes (%1$d)</string>
+    <string name="annotation_upgrade_density_default">Adjust to chapter length</string>
+    <string name="annotation_upgrade_density_summary">%1$d–%2$d notes per 3,000 characters · shared by all companions</string>
+    <string name="annotation_upgrade_interval">Minimum time between decisions</string>
+    <string name="annotation_upgrade_decisions_today">Live decisions today</string>
+    <string name="annotation_upgrade_interval_hint">At least 5 seconds. Decisions require new text and count even when the companion stays quiet.</string>
+    <string name="annotation_upgrade_seconds">sec</string>
+    <string name="annotation_upgrade_manual_cost">Sends relevant text from the selected chapters to your model. This may include unread passages and incur charges.</string>
+    <string name="annotation_upgrade_append">Add %1$d more</string>
+    <string name="annotation_upgrade_append_count">Change how many notes to add</string>
+    <string name="annotation_upgrade_overage_title">Over today’s annotation limit</string>
+    <string name="annotation_upgrade_overage_body">You have %1$d left today. This request may add up to %2$d notes. Continuing may incur charges.</string>
+    <string name="annotation_upgrade_overage_go">Generate notes</string>
+    <string name="annotation_upgrade_manual_added">Notes added (%1$d)</string>
+    <string name="annotation_upgrade_manual_failed">Notes added (%1$d). Some could not be generated.</string>
+    <string name="annotation_upgrade_manual_unavailable">Could not add notes. Check your companion and model settings.</string>
+    <string name="annotation_upgrade_scope_global">All books</string>
+    <string name="annotation_upgrade_scope_book">This book</string>
+    <string name="annotation_unread_consent">This will send unread text from up to %1$d chapters, including the current chapter, to the selected model. Charges may apply. Allow notes to be prepared ahead?</string>
+</resources>

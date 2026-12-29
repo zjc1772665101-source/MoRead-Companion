@@ -17,6 +17,7 @@ import javax.inject.Singleton
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.mapLatest
@@ -60,15 +61,17 @@ data class KnowledgeSource(
     val text: String, val chapterLength: Int, val revision: String,
     internal val wholeBookConsent: Boolean = false,
     internal val mapPreparation: Boolean = false,
-    internal val manualOutlineAtPreview: String? = null
+    internal val manualOutlineAtPreview: String? = null,
+    internal val automaticMap: Boolean = false
 ) {
     val partial: Boolean get() = text.length < chapterLength
 }
 
-class KnowledgeGenerationPlan internal constructor(val source: KnowledgeSource, internal val model: ResolvedChatClient?) {
+class KnowledgeGenerationPlan internal constructor(val source: KnowledgeSource, internal val model: ResolvedChatClient?,
+    internal val isolatedBase: ChapterKnowledgeEntity? = null, internal val replacement: MapIssue? = null) {
     internal val localSource = if (source.mapPreparation) ChapterKnowledgeCodec.localSourceOnly(source.text) else null
     internal val parts = if (localSource != null) emptyList() else
-        ChapterKnowledgeCodec.parts(source.text, enforceChapterLimit = !source.mapPreparation).filter { it.text.isNotBlank() }
+        ChapterKnowledgeCodec.parts(source.text, enforceChapterLimit = !source.mapPreparation && isolatedBase == null && replacement == null).filter { it.text.isNotBlank() }
     val requestCount: Int get() = parts.count { !source.mapPreparation || ChapterKnowledgeCodec.localSourceOnly(it.text) == null } + mergeCalls(parts.size)
     companion object {
         /** Small bounded groups even when an imported TXT is one enormous chapter. */
@@ -104,8 +107,9 @@ class ChapterKnowledgeRepository @Inject constructor(
 
     internal suspend fun mapPolicy(): MapBatchPolicy {
         val (output, thinking) = clients.mapBudget()
-        return com.mozhi.reader.ai.client.AiTask.mapBatch(context).copy(
-            outputTokens = output ?: KnowledgeJsonRequest.DEFAULT_MAX_TOKENS, thinking = thinking)
+        val task = com.mozhi.reader.ai.client.AiTask
+        return MapPreset.from(task.mapPreset(context)).policy(task.mapBatch(context), task.mapLimit(context)).copy(
+            outputTokens = output, thinking = thinking)
     }
 
     /** Count real valid rows, independent of old task runs; never expose unread contents. */
@@ -141,16 +145,18 @@ class ChapterKnowledgeRepository @Inject constructor(
         if (chapters.isEmpty()) return@withContext emptySet()
         val byIndex = chapters.associateBy { it.chapterIndex }
         val last = chapters.maxOf { it.chapterIndex }
-        val rows = dao.range(bookId, 0, last)
+        val rows = dao.range(bookId, chapters.minOf { it.chapterIndex }, last)
+        val revision = library.bookTextRevision(bookId)
         buildSet {
             for (row in rows) {
                 currentCoroutineContext().ensureActive()
                 val chapter = byIndex[row.chapterIndex] ?: continue
                 val visible = ChapterKnowledgeCodec.visible(row, ReadingScope.WholeBook, row.sourceRevision) ?: continue
                 if (!visible.content.userEdited && row.sourceEnd != chapter.charCount) continue
-                if (visible.content.batchEnd != null && row.sourceRevision != library.bookTextRevision(bookId)) continue
+                if (visible.content.batchEnd != null && row.sourceRevision != revision) continue
                 val raw = library.readChapterTextStrict(bookId, chapter)
-                if (row.sourceEnd <= raw.length && ChapterKnowledgeCodec.hash(raw.take(row.sourceEnd)) == row.sourceHash)
+                if (row.sourceEnd <= raw.length && ChapterKnowledgeCodec.hash(raw.take(row.sourceEnd)) == row.sourceHash &&
+                    visible.content.evidence().all { raw.regionMatches(it.start,it.quote,0,it.quote.length) })
                     add(row.chapterIndex)
             }
         }
@@ -248,7 +254,7 @@ class ChapterKnowledgeRepository @Inject constructor(
 
     /** Explicit map-builder entry point only. Never used to resolve a prompt's spoiler scope. */
     internal suspend fun previewForMap(bookId: Long, index: Int, whole: Boolean, boundaryChapter: Int,
-        boundaryEnd: Int, expectedRevision: String): KnowledgeGenerationPlan? = withContext(Dispatchers.IO) {
+        boundaryEnd: Int, expectedRevision: String, automatic: Boolean = false): KnowledgeGenerationPlan? = withContext(Dispatchers.IO) {
         val source = BookContentMutation.withBook(bookId) {
             val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: error("书籍已移除")
             BookMapPass.confirmedRevision(expectedRevision,library.bookTextRevision(bookId))
@@ -271,7 +277,12 @@ class ChapterKnowledgeRepository @Inject constructor(
                 if (cached.content.userEdited && saved.sourceEnd < body.length) currentCoroutineContext()[MapRun]?.partialEdit = true
                 return@withBook null
             }
-            KnowledgeSource(bookId, book.title, index, chapter.title, body, raw.length, expectedRevision, whole, mapPreparation = true)
+            if (hasManualOutline(saved)) {
+                currentCoroutineContext()[MapRun]?.partialEdit = true
+                return@withBook null
+            }
+            KnowledgeSource(bookId, book.title, index, chapter.title, body, raw.length, expectedRevision, whole,
+                mapPreparation = true, automaticMap = automatic)
         }
         source?.let { KnowledgeGenerationPlan(it, if (ChapterKnowledgeCodec.localSourceOnly(it.text) != null) null else clients.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.MAP)) }
     }
@@ -291,17 +302,18 @@ class ChapterKnowledgeRepository @Inject constructor(
     /** A completed block of 8, 64, ... chapters gets a reusable interval digest, hosted only
      * in its final chapter's row (no DB migration). Every child is input; no chapter sampling. */
     internal suspend fun finishBands(bookId: Long, last: Int, whole: Boolean, boundaryChapter: Int,
-        boundaryEnd: Int, revision: String) = withContext(Dispatchers.IO) {
+        boundaryEnd: Int, revision: String, maxWidth: Int = 32768, live: Boolean = false) = withContext(Dispatchers.IO) {
         var width = 8
-        while ((last+1) % width == 0 && width <= 32768) {
+        while ((last+1) % width == 0 && width <= maxWidth) {
             currentCoroutineContext().ensureActive()
             val first = last+1-width
             suspend fun scopeNow(): ReadingScope {
                 val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: error("书籍已移除")
                 BookMapPass.confirmedRevision(revision,library.bookTextRevision(bookId))
-                if (!whole && !ReadingScope.uptoProgress(book).contains(ReadingScope.upto(boundaryChapter,boundaryEnd))) throw BookMapConsentChanged()
+                val now = if (live) LiveReadingCursor.scope(book) else ReadingScope.uptoProgress(book)
+                if (!whole && !now.contains(ReadingScope.upto(boundaryChapter,boundaryEnd))) throw BookMapConsentChanged()
                 return if (whole) ReadingScope.WholeBook else ReadingScope.upto(boundaryChapter,boundaryEnd)
-                    .intersect(ReadingScope.uptoProgress(book))
+                    .intersect(now)
             }
             val scope = scopeNow()
             val entries = dao.range(bookId,first,last)
@@ -314,8 +326,8 @@ class ChapterKnowledgeRepository @Inject constructor(
                     val chapter = library.getChapter(bookId,v.entry.chapterIndex) ?: return@any true
                     if (chapter.charCount != v.entry.sourceEnd) return@any true
                     val raw = library.readChapterTextStrict(bookId,chapter)
-                    ChapterKnowledgeCodec.hash(raw) != v.entry.sourceHash || v.excerptsOnly &&
-                        v.content.summary.any { !raw.regionMatches(it.start, it.quote, 0, it.quote.length) }
+                    ChapterKnowledgeCodec.hash(raw) != v.entry.sourceHash ||
+                        v.content.evidence().any { !raw.regionMatches(it.start, it.quote, 0, it.quote.length) }
                 }) break
             val leaves = visible.map(StoryMap::from)
             val signature = StoryMap.fingerprint(leaves)
@@ -356,17 +368,25 @@ class ChapterKnowledgeRepository @Inject constructor(
 
     /** Reserve only this request. A completed row can be edited while the stream continues. */
     internal suspend fun generateMapBatch(plans: List<KnowledgeGenerationPlan>,
-        completed: suspend (Int) -> Unit) {
-        if (plans.isEmpty()) return
+        completed: suspend (Int) -> Unit): List<Int> {
+        if (plans.isEmpty()) return emptyList()
         val stats = currentCoroutineContext()[MapRun]
         val first = plans.first().source
         require(plans.all { it.source.mapPreparation && it.source.bookId == first.bookId &&
             it.source.revision == first.revision && it.source.wholeBookConsent == first.wholeBookConsent })
         require(plans.zipWithNext().all { (a,b) -> a.source.chapterIndex < b.source.chapterIndex })
         if (plans.size == 1) {
-            generate(plans.single())
+            try {
+                generate(plans.single())
+            } catch (_: MapChapterOutputInvalid) {
+                return listOf(first.chapterIndex)
+            } catch (error: com.mozhi.reader.ai.client.AiClientException.Http) {
+                if (!error.batchTooLarge()) throw error
+                return listOf(first.chapterIndex)
+            }
             completed(first.chapterIndex)
-            return
+            stats?.completeBatch()
+            return emptyList()
         }
         require(plans.all { it.parts.size == 1 && it.model != null && it.source.text.length <= ChapterKnowledgeCodec.PART_CHARS })
         val held = mutableSetOf<Pair<Long,Int>>()
@@ -380,7 +400,7 @@ class ChapterKnowledgeRepository @Inject constructor(
             for (plan in plans) {
                 val source = plan.source
                 val key = source.bookId to source.chapterIndex
-                check(generating.add(key)) { "这一章正在生成" }
+                reserveMapChapter(key)
                 held.add(key)
                 if (existingFor(plan) == null) ready.add(plan) else {
                     release(plan)
@@ -402,18 +422,11 @@ class ChapterKnowledgeRepository @Inject constructor(
                 release(plan)
                 completed(source.chapterIndex)
             }
-            if (missing.isNotEmpty()) stats?.shrink(ready.size)
+            if (missing.isNotEmpty()) stats?.shrink(ready.size) else stats?.completeBatch()
         } finally {
             held.forEach { generating.remove(it) }
         }
-        if (missing.isEmpty()) return
-        // A partial response never causes a replay of already verified chapters.
-        val width = maxOf(1, minOf(plans.size / 2, stats?.batchCap ?: Int.MAX_VALUE))
-        for (group in missing.chunked(width)) {
-            currentCoroutineContext().ensureActive()
-            stats?.retry(backoff = false)
-            generateMapBatch(group, completed)
-        }
+        return missing.map { it.source.chapterIndex }
     }
 
     private suspend fun existingFor(plan: KnowledgeGenerationPlan): ChapterKnowledgeEntity? {
@@ -422,7 +435,12 @@ class ChapterKnowledgeRepository @Inject constructor(
             BookContentMutation.withBook(source.bookId) {
                 validateLocked(source)
                 val saved = dao.get(source.bookId,source.chapterIndex)
+                if (plan.isolatedBase != null || plan.replacement != null) {
+                    requireExpectedEntry(plan, saved)
+                    return@withBook null
+                }
                 val v = saved?.let { ChapterKnowledgeCodec.visible(it, ReadingScope.WholeBook, source.revision) }
+                if (source.mapPreparation && saved != null && hasManualOutline(saved)) return@withBook saved
                 if (!source.mapPreparation) {
                     val book = library.getBook(source.bookId)?.takeIf { it.removedAt == 0L } ?: error("原书已移除")
                     if (isProtected(saved,LiveReadingCursor.scope(book),source.revision)) throw lockedOutline()
@@ -447,7 +465,8 @@ class ChapterKnowledgeRepository @Inject constructor(
 
     suspend fun generate(plan: KnowledgeGenerationPlan, onProgress: (Int, Int) -> Unit = { _, _ -> }): ChapterKnowledgeEntity {
         val key = plan.source.bookId to plan.source.chapterIndex
-        BookContentMutation.withBook(plan.source.bookId) {
+        if (plan.source.mapPreparation) reserveMapChapter(key)
+        else BookContentMutation.withBook(plan.source.bookId) {
             check(generating.add(key)) { "这一章正在生成" }
         }
         try {
@@ -497,9 +516,16 @@ class ChapterKnowledgeRepository @Inject constructor(
             // One atomic replacement, after every part has succeeded and the source is still valid.
             return withContext(Dispatchers.IO) { BookContentMutation.withBook(source.bookId) {
                 validateLocked(source)
-                database.withTransaction { dao.save(entry) }
+                val old = if (plan.isolatedBase != null || plan.replacement != null) dao.get(source.bookId,source.chapterIndex) else null
+                requireExpectedEntry(plan, old)
+                val next = if (plan.isolatedBase != null && old != null) {
+                    val persisted = AiJson.decodeFromString<ChapterKnowledge>(old.contentJson)
+                    old.copy(contentJson = ChapterKnowledgeCodec.encode(persisted.copy(isolated = content)),
+                        createdAt = maxOf(entry.createdAt, old.createdAt + 1))
+                } else entry
+                database.withTransaction { dao.save(next) }
                 cache?.complete()
-                entry
+                next
             } }
         } finally { generating.remove(key) }
     }
@@ -553,10 +579,241 @@ class ChapterKnowledgeRepository @Inject constructor(
     }
 
     private suspend fun validateLocked(source: KnowledgeSource) {
+        if (source.automaticMap) {
+            val choices = MapBookChoices(context, source.bookId)
+            if (!com.mozhi.reader.ai.client.AiTask.followReading(context) || source.chapterIndex in choices.ignored(source.revision))
+                throw BookMapConsentChanged()
+        }
         val book = library.getBook(source.bookId)?.takeIf { it.removedAt == 0L } ?: error("原书已移除，本次整理已取消")
         val scope = if (source.mapPreparation) ReadingScope.uptoProgress(book) else LiveReadingCursor.scope(book)
         require(source.wholeBookConsent || ChapterKnowledgeCodec.allowsSource(scope,source.chapterIndex,source.text.length)) { "已读范围已重置，本次整理已取消" }
         require(library.bookTextRevision(source.bookId) == source.revision) { "正文已变化，请重新整理" }
+    }
+
+    private fun requireExpectedEntry(plan: KnowledgeGenerationPlan, saved: ChapterKnowledgeEntity?) {
+        if (plan.isolatedBase != null) require(saved == plan.isolatedBase) { context.getString(com.mozhi.reader.R.string.recap_changed) }
+        plan.replacement?.let { issue -> require(issue.rowKey == mapRowKey(saved)) { context.getString(com.mozhi.reader.R.string.recap_changed) } }
+    }
+
+    private fun hasManualOutline(saved: ChapterKnowledgeEntity?): Boolean = saved?.let {
+        runCatching { AiJson.decodeFromString<ChapterKnowledge>(it.contentJson).userEdited }.getOrDefault(false)
+    } == true
+
+    private suspend fun reserveMapChapter(key: Pair<Long,Int>) {
+        while (!generating.add(key)) delay(120)
+    }
+
+    internal suspend fun previewIsolated(bookId: Long, chapterIndex: Int): KnowledgeGenerationPlan = withContext(Dispatchers.IO) {
+        val (source, saved) = BookContentMutation.withBook(bookId) {
+            val book = requireNotNull(library.getBook(bookId)?.takeIf { it.removedAt == 0L })
+            val chapter = requireNotNull(library.getChapter(bookId, chapterIndex))
+            val revision = library.bookTextRevision(bookId)
+            val scope = LiveReadingCursor.scope(book)
+            val raw = library.readChapterTextStrict(bookId, chapter)
+            require(scope.readableEnd(chapterIndex, raw) == raw.length && raw.isNotBlank()) {
+                context.getString(com.mozhi.reader.R.string.map_isolated_full_read)
+            }
+            val entry = requireNotNull(dao.get(bookId, chapterIndex))
+            val visible = requireNotNull(ChapterKnowledgeCodec.visible(entry, scope, revision))
+            require(visible.excerptsOnly && entry.sourceEnd == raw.length && verifiedSources.isVerified(visible, scope))
+            KnowledgeSource(bookId,book.title,chapterIndex,chapter.title,raw,raw.length,revision,
+                mapPreparation = true) to entry
+        }
+        val model = clients.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.MAP)
+        KnowledgeGenerationPlan(source.copy(mapPreparation = false), model, isolatedBase = saved)
+    }
+
+    internal suspend fun checkMapRun(bookId: Long, revision: String,
+        chapters: List<com.mozhi.reader.core.database.entity.ChapterEntity>, requested: ReadingScope,
+        autoReview: Boolean = true, followReading: Boolean = false,
+        authorized: suspend () -> Boolean = { true }): Unit = withContext(Dispatchers.IO) {
+        val store = BookMapReportStore(context)
+        val (found, report) = BookContentMutation.withBook(bookId) {
+            BookMapPass.confirmedRevision(revision, library.bookTextRevision(bookId))
+            val rows = dao.range(bookId, chapters.first().chapterIndex, chapters.last().chapterIndex).associateBy { it.chapterIndex }
+            val issues = chapters.flatMap { chapter ->
+                currentCoroutineContext().ensureActive()
+                val end = if (chapter.chapterIndex == requested.maxChapterIndex)
+                    minOf(requested.maxCharOffset, chapter.charCount) else chapter.charCount
+                try {
+                    val raw = library.readChapterTextStrict(bookId, chapter)
+                    BookMapCheck.inspect(chapter.chapterIndex, requested.readableText(chapter.chapterIndex, raw),
+                        rows[chapter.chapterIndex], revision, full = end == raw.length)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    listOf(MapIssue(chapter.chapterIndex, end, MapIssueKind.UNAVAILABLE))
+                }
+            }
+            if (!authorized()) return@withBook null
+            val found = BookMapReport(revision, issues)
+            val updatedChapters = chapters.mapTo(hashSetOf()) { it.chapterIndex }
+            val merged = store.update(bookId) { saved ->
+                val previous = saved?.takeIf { it.revision == revision }
+                val next = if (followReading && previous != null) previous.copy(
+                    issues = previous.issues.filterNot { it.chapter in updatedChapters } + found.issues,
+                    reviewed = null, reviewFailed = false
+                ) else found
+                next.takeUnless { followReading && (previous?.issues == it.issues || previous == null && it.issues.isEmpty()) }
+            }
+            merged?.let { found to it }
+        } ?: return@withContext
+        val live = library.getBook(bookId)?.let(LiveReadingCursor::scope) ?: return@withContext
+        if (autoReview && found.issues.any { it.visible(live) }) {
+            val reviewed = try {
+                report.copy(reviewed = reviewMap(bookId, found, null, automatic = true, authorized = authorized))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                report.copy(reviewFailed = true)
+            }
+            store.update(bookId) { if (it == report) reviewed else null }
+        }
+    }
+
+    internal suspend fun reviewMap(bookId: Long, report: BookMapReport, question: String?, automatic: Boolean = false,
+        previous: MapReviewAnswer? = null, authorized: suspend () -> Boolean = { true }): MapReviewAnswer = withContext(Dispatchers.IO) {
+        val book = requireNotNull(library.getBook(bookId)?.takeIf { it.removedAt == 0L })
+        val live = LiveReadingCursor.scope(book)
+        val visibleIssues = report.issues.filter { it.visible(live) }.take(12)
+        val chapterIds = if (visibleIssues.isNotEmpty()) visibleIssues.map { it.chapter }
+        else (maxOf(0, live.maxChapterIndex - 7)..live.maxChapterIndex).toList()
+        val checked = verifiedSources.details(bookId,live,chapterIds,report.revision)
+        val prior = previous?.takeIf { it.visible(live) }
+        val coordinates = visibleIssues.map { it.through to it.throughOffset } + checked.map {
+            it.content.batchEnd?.let { end -> end to it.content.batchOffset } ?: (it.entry.chapterIndex to it.entry.sourceEnd)
+        } + listOfNotNull(prior?.let { it.through to it.end })
+        val (through, end) = coordinates.maxWithOrNull(compareBy<Pair<Int, Int>> { it.first }.thenBy { it.second })
+            ?: (live.maxChapterIndex to live.maxCharOffset)
+        val bound = ReadingScope.upto(through, end)
+        suspend fun validate() {
+            if (!authorized()) throw BookMapConsentChanged()
+            val now = requireNotNull(library.getBook(bookId)?.takeIf { it.removedAt == 0L })
+            BookMapPass.confirmedRevision(report.revision, library.bookTextRevision(bookId))
+            if (!LiveReadingCursor.scope(now).contains(bound)) throw BookMapConsentChanged()
+        }
+        if (automatic) require(visibleIssues.isNotEmpty())
+        val material = buildString {
+            append("本地检查记录（代码：MISSING 缺录，EVIDENCE 引文问题，BRIEF_LENGTH 摘要过长，OUTLINE_LENGTH 章纲过长，UNAVAILABLE 无法读取）：\n")
+            visibleIssues.forEach { append("第 ${it.chapter + 1} 章 ${it.kind.name}\n") }
+            checked.forEach { row ->
+                append("第 ${row.entry.chapterIndex + 1} 章 ").append(StoryMap.clip(row.content.readableOutline, 550)).append('\n')
+                row.content.summary.take(4).forEach { append('「').append(StoryMap.clip(it.quote,120)).append("」\n") }
+            }
+            prior?.let { append("\n上一条建议：").append(StoryMap.clip(it.text, 1400)) }
+        }
+        validate()
+        val model = clients.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.MAP)
+        MapReviewAnswer(agent.reviewMap(model, material, question?.take(1000), ::validate), through, end)
+    }
+
+    internal suspend fun repairMap(bookId: Long, report: BookMapReport, selected: Set<MapIssue>, allowManual: Boolean,
+        onReport: (BookMapReport) -> Unit): Unit = withContext(Dispatchers.IO) {
+        require(selected.isNotEmpty() && report.issues.containsAll(selected) && selected.none { it.kind == MapIssueKind.UNAVAILABLE })
+        require(allowManual || selected.none { it.manual })
+        val store = BookMapReportStore(context)
+        for ((chapterIndex, issues) in selected.groupBy { it.chapter }.toSortedMap()) {
+            currentCoroutineContext().ensureActive()
+            val (source, old, raw) = BookContentMutation.withBook(bookId) {
+                val book = requireNotNull(library.getBook(bookId)?.takeIf { it.removedAt == 0L })
+                val scope = LiveReadingCursor.scope(book)
+                require(issues.all { it.visible(scope) })
+                BookMapPass.confirmedRevision(report.revision, library.bookTextRevision(bookId))
+                val chapter = requireNotNull(library.getChapter(bookId, chapterIndex))
+                val row = dao.get(bookId, chapterIndex)
+                require(issues.all { it.rowKey == mapRowKey(row) })
+                val raw = library.readChapterTextStrict(bookId,chapter)
+                val size = issues.maxOf { it.end }
+                require(size <= raw.length && scope.readableEnd(chapterIndex, raw) >= size)
+                if (isProtected(row,scope,report.revision,raw) &&
+                    (issues.none { it.regenerates } || row == null || row.sourceEnd > size)) throw lockedOutline()
+                // The model only sees the selected prefix. Keep the local source for the post-write check.
+                Triple(KnowledgeSource(bookId,book.title,chapterIndex,chapter.title,raw.take(size),raw.length,report.revision), row, raw)
+            }
+            val model = clients.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.MAP)
+            val regeneration = issues.firstOrNull { it.regenerates }
+            val containingBands = if (old == null) emptySet() else dao.range(bookId,chapterIndex,Int.MAX_VALUE)
+                .mapNotNull { row ->
+                    val content = ChapterKnowledgeCodec.visible(row,ReadingScope.WholeBook,report.revision)?.content
+                    row.chapterIndex.takeIf { content?.bands?.any { band -> chapterIndex in band.first..band.last } == true }
+                }.toSet()
+            val saved = if (regeneration != null) {
+                generate(KnowledgeGenerationPlan(source, model, replacement = regeneration))
+            } else {
+                val row = requireNotNull(old)
+                val content = AiJson.decodeFromString<ChapterKnowledge>(row.contentJson)
+                val key = bookId to chapterIndex
+                check(generating.add(key))
+                try {
+                    suspend fun validateRepair() {
+                        validate(source)
+                        val now = requireNotNull(library.getBook(bookId))
+                        if (issues.any { !it.visible(LiveReadingCursor.scope(now)) } || dao.get(bookId,chapterIndex) != row)
+                            throw BookMapConsentChanged()
+                    }
+                    val next = shortenFields(issues, content) { text, limit ->
+                        agent.shortenMapField(model, text, limit, ::validateRepair)
+                    }
+                    BookContentMutation.withBook(bookId) {
+                        val now = requireNotNull(library.getBook(bookId))
+                        validateLocked(source)
+                        if (issues.any { !it.visible(LiveReadingCursor.scope(now)) }) throw BookMapConsentChanged()
+                        check(dao.updateBands(bookId,chapterIndex,report.revision,row.contentJson,
+                            ChapterKnowledgeCodec.encode(next.copy(bandRevision = content.bandRevision + 1)), System.currentTimeMillis()) == 1)
+                        requireNotNull(dao.get(bookId, chapterIndex))
+                    }
+                } finally { generating.remove(key) }
+            }
+            val replacedKey = mapRowKey(old)
+            val updated = store.update(bookId) { latest ->
+                latest?.takeIf { it.revision == report.revision }?.let { current ->
+                    // Reinspect only the committed row, never overwrite a newer check or bill for a recheck.
+                    val (affected, other) = current.issues.partition { it.chapter == chapterIndex && it.rowKey == replacedKey }
+                    if (affected.isEmpty()) return@let current
+                    val checkedEnd = affected.maxOf { it.end }.coerceIn(0, raw.length)
+                    val remaining = BookMapCheck.inspect(chapterIndex, raw.take(checkedEnd), saved, report.revision,
+                        full = checkedEnd == raw.length)
+                    current.copy(issues = (other + remaining).sortedBy { it.chapter }, reviewed = null, reviewFailed = false,
+                        repaired = if (remaining.isEmpty()) current.repaired + chapterIndex else current.repaired - chapterIndex,
+                        invalidatedBands = current.invalidatedBands + containingBands)
+                }
+            } ?: throw BookMapConsentChanged()
+            withContext(Dispatchers.Main) { onReport(updated) }
+        }
+    }
+
+    private suspend fun shortenFields(issues: List<MapIssue>, content: ChapterKnowledge,
+        shorten: suspend (String, Int) -> String): ChapterKnowledge {
+        var result = content
+        for (issue in issues.distinctBy { it.kind }) {
+            result = when (issue.kind) {
+                MapIssueKind.BRIEF_LENGTH -> result.copy(brief = shorten(result.brief, BookMapCheck.briefLimit(issue.end)))
+                MapIssueKind.OUTLINE_LENGTH -> result.copy(outline = shorten(result.outline, BookMapCheck.outlineLimit(issue.end)))
+                else -> error("Unsupported field repair")
+            }
+        }
+        return result
+    }
+
+    internal suspend fun buildMapBand(bookId: Long, first: Int, last: Int, revision: String, expectedEnd: Int) = withContext(Dispatchers.IO) {
+        val width = last - first + 1
+        require(width in listOf(8, 64, 512) && first >= 0 && first % width == 0)
+        val scope = ReadingScope.upto(last,expectedEnd)
+        val book = requireNotNull(library.getBook(bookId)?.takeIf { it.removedAt == 0L })
+        BookMapPass.confirmedRevision(revision,library.bookTextRevision(bookId))
+        require(LiveReadingCursor.scope(book).contains(scope))
+        val rows = verifiedSources.details(bookId,scope,(first..last).toList(),revision)
+        require(rows.size == width && rows.all { row -> library.getChapter(bookId,row.entry.chapterIndex)?.charCount == row.entry.sourceEnd }) {
+            context.getString(com.mozhi.reader.R.string.map_band_needs_coverage)
+        }
+        val routes = mapRoutes().map { it.second }
+        require(routes.size == 2)
+        val stats = MapRun(limit = 1).apply { this.routes = routes }
+        withContext(stats) {
+            for (blockEnd in first + 7..last step 8) {
+                finishBands(bookId,blockEnd,false,last,expectedEnd,revision,maxWidth = width,live = true)
+            }
+        }
     }
 
 }

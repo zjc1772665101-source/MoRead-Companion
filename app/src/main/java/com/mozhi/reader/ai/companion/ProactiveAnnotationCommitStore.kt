@@ -73,6 +73,7 @@ internal class ProactiveAnnotationCommitStore(private val database: MoReadDataba
      */
     suspend fun commit(
         row: AnnotationEntity,
+        sourceBody: String,
         updatedJob: ProactiveAnnotationJobEntity,
         illustration: IllustrationEntity?,
         dailyCap: Int,
@@ -83,11 +84,19 @@ internal class ProactiveAnnotationCommitStore(private val database: MoReadDataba
         try {
             database.withTransaction {
                 if (!contextValid()) throw ContextExpired()
-                if (database.proactiveAnnotationJobDao().createdSince(startOfDay) >= dailyCap) return@withTransaction null
+                val jobs = database.proactiveAnnotationJobDao()
+                if (jobs.find(updatedJob.bookId, updatedJob.chapterIndex, updatedJob.personaId,
+                        updatedJob.sourceRevision)?.id != updatedJob.id) return@withTransaction null
+                if (jobs.createdSince(startOfDay) >= dailyCap) return@withTransaction null
+                val annotations = database.annotationDao()
+                if (annotations.getForChapter(row.bookId, row.chapterIndex).any {
+                        it.startCharOffset < row.endCharOffset && it.endCharOffset > row.startCharOffset &&
+                            it.isGroundedCompanionNote(sourceBody)
+                    }) return@withTransaction null
                 val imageId = illustration?.let { database.illustrationDao().insert(it) }
-                val id = database.annotationDao().insert(row.copy(
+                val id = annotations.insert(row.copy(
                     proactiveJobId = updatedJob.id, mediaJson = media.copy(illustrationId = imageId).encode()))
-                database.proactiveAnnotationJobDao().update(updatedJob)
+                jobs.update(updatedJob)
                 if (!contextValid()) throw ContextExpired()
                 ProactiveAnnotationCommit(id, updatedJob)
             }

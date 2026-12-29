@@ -11,6 +11,8 @@ import com.mozhi.reader.core.library.LibraryRepository
 import io.mockk.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -633,6 +635,62 @@ class ChapterKnowledgeRepositoryTest {
         assertNull(repository.previewForMap(1,0,true,0,Int.MAX_VALUE,revision))
         assertEquals(1,client.requests)
         assertEquals(revision,database.chapterKnowledgeDao().get(1,0)!!.sourceRevision)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun repairingOneFieldLeavesTheOtherActionableButRejectsTheOldReport() = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            val content = ChapterKnowledge(listOf(KnowledgeFact(readText, readText, 0, readText.length)),
+                outline = "x".repeat(650), brief = "y".repeat(240))
+            val old = ChapterKnowledgeEntity(1, 0, revision, readText.length, ChapterKnowledgeCodec.hash(readText),
+                "m", "m", ChapterKnowledgeCodec.PROMPT_VERSION, ChapterKnowledgeCodec.encode(content), 1)
+            val dao = database.chapterKnowledgeDao()
+            dao.save(old)
+            val store = BookMapReportStore(ApplicationProvider.getApplicationContext())
+            val report = BookMapReport(revision, BookMapCheck.inspect(0, readText, old, revision, full = false))
+            store.update(1) { report }
+            val brief = report.issues.single { it.kind == MapIssueKind.BRIEF_LENGTH }
+            val outline = report.issues.single { it.kind == MapIssueKind.OUTLINE_LENGTH }
+            client.responses += """{"outline":"The bell rang."}"""
+            client.responses += """{"outline":"A letter arrived."}"""
+            repository.repairMap(1, report, setOf(brief), false) {}
+            val afterFirst = requireNotNull(store.read(1))
+            val saved = requireNotNull(dao.get(1, 0))
+            val firstContent = AiJson.decodeFromString<ChapterKnowledge>(saved.contentJson)
+            assertEquals("The bell rang.", firstContent.brief)
+            assertEquals(content.outline, firstContent.outline)
+            assertEquals(1, client.requests)
+            assertTrue(runCatching { repository.repairMap(1, report, setOf(outline), false) {} }.isFailure)
+            assertEquals(1, client.requests)
+            assertEquals(BookMapCheck.inspect(0, readText, saved, revision, full = false), afterFirst.issues)
+            assertFalse(0 in afterFirst.repaired)
+            repository.repairMap(1, afterFirst, setOf(afterFirst.issues.single()), false) {}
+            assertEquals(2, client.requests)
+            val finalContent = AiJson.decodeFromString<ChapterKnowledge>(requireNotNull(dao.get(1, 0)).contentJson)
+            assertEquals("The bell rang.", finalContent.brief)
+            assertEquals("A letter arrived.", finalContent.outline)
+            assertTrue(requireNotNull(store.read(1)).issues.isEmpty())
+            assertTrue(0 in requireNotNull(store.read(1)).repaired)
+        } finally { Dispatchers.resetMain() }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun aRegeneratedChapterIsLocallyCheckedBeforeItsReportClaimsSuccess() = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            val store = BookMapReportStore(ApplicationProvider.getApplicationContext())
+            val report = BookMapReport(revision, BookMapCheck.inspect(0, readText, null, revision, full = false))
+            store.update(1) { report }
+            client.responses += """{"outline":"${"x".repeat(650)}","summary":[{"text":"read","quote":"$readText"}]}"""
+            repository.repairMap(1, report, setOf(report.issues.single()), false) {}
+            val saved = requireNotNull(database.chapterKnowledgeDao().get(1, 0))
+            val expected = BookMapCheck.inspect(0, readText, saved, revision, full = false)
+            assertEquals(listOf(MapIssueKind.OUTLINE_LENGTH), expected.map { it.kind })
+            assertEquals(expected, requireNotNull(store.read(1)).issues)
+            assertFalse(0 in requireNotNull(store.read(1)).repaired)
+            assertEquals(1, client.requests)
+        } finally { Dispatchers.resetMain() }
     }
 
     private inner class ScriptedClient : ChatApiClient {

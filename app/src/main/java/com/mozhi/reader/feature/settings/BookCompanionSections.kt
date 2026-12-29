@@ -50,12 +50,13 @@ internal fun BookCompanionStatus(
     val message by vm.message.collectAsStateWithLifecycle()
     val working by vm.working.collectAsStateWithLifecycle()
     val current = book
-    val mapId = com.mozhi.reader.ai.client.AiTask.MAP.modelId(androidx.compose.ui.platform.LocalContext.current)
-    val mapModel = if (mapId == null) settings.assignedChat(ModelRole.CHEAP)
-        else settings.models.firstOrNull { it.id == mapId && it.type == AiModelType.CHAT }?.modelName
+    val mapId = rememberStoryMapModelId()
+    val mapModel = settings.resolvedStoryMapModelName(mapId)
     val annotationModel = settings.assignedChat(ModelRole.PROACTIVE_ANNOTATION)
     val chatModel = settings.assignedChat(ModelRole.CHAT)
     val unassigned = stringResource(R.string.book_companion_model_unassigned)
+    val mapSettingsSummary = rememberStoryMapSettingsSummary()
+    var mapSettingsOpen by remember { mutableStateOf(false) }
 
     MoReadSection(title = current?.title ?: stringResource(R.string.book_companion_status_section_fallback)) {
         MoReadBlock {
@@ -79,7 +80,9 @@ internal fun BookCompanionStatus(
                 coverage = coverage,
                 modelConfigured = mapModel != null,
                 modelName = mapModel,
-                loadRecap = vm::visibleRecap
+                loadRecap = vm::visibleRecap,
+                mapSettingsSummary = mapSettingsSummary,
+                onOpenMapSettings = { mapSettingsOpen = true }
             )
         }
         MoReadRowDivider(inset = 16.dp)
@@ -112,7 +115,7 @@ internal fun BookCompanionStatus(
                     Text(stringResource(R.string.book_companion_show_annotations_now))
                 }
             }
-            if (retryableFailedCount > 0 && enabled && current?.removedAt == 0L) {
+            if (retryableFailedCount > 0 && enabled && current != null && current.removedAt == 0L) {
                 TextButton(onClick = vm::retryAnnotations, enabled = !working) {
                     Text(stringResource(R.string.book_companion_retry_annotations))
                 }
@@ -121,6 +124,13 @@ internal fun BookCompanionStatus(
                 Text(notice.asString(), style = MaterialTheme.typography.bodySmall)
             }
         }
+    }
+
+    if (mapSettingsOpen) {
+        StoryMapSettingsDialog(
+            state = settings,
+            onDismiss = { mapSettingsOpen = false }
+        )
     }
 }
 

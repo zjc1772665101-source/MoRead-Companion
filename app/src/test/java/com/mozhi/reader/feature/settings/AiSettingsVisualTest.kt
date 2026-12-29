@@ -69,6 +69,17 @@ class AiSettingsVisualTest {
         capture("usage-prices-narrow.png")
     }
 
+    @Test fun readingSetupOnlyOffersOneCompatibleUnassignedModel() {
+        val first = state.copy(models = models.take(1), assignments = emptyMap())
+        assertEquals(1L, first.firstReadingModel()?.id)
+        assertNull(first.copy(isLoaded = false).firstReadingModel())
+        assertNull(first.copy(providers = emptyList()).firstReadingModel())
+        assertNull(first.copy(models = models).firstReadingModel())
+        assertNull(first.copy(assignments = mapOf(ModelRole.CHAT to null)).firstReadingModel())
+        assertNull(first.copy(assignments = mapOf(ModelRole.CHEAP to 1L)).firstReadingModel())
+        assertNull(first.copy(autonomy = first.autonomy.copy(proactiveAnnotationsEnabled = true)).firstReadingModel())
+    }
+
     @Test fun providerCardsAndAssignmentPickerShowModelIdentities() {
         var selection: Pair<ModelRole, Long?>? = null
         show { AiServiceContent(state, {}, {}, { role, id -> selection = role to id }) }
@@ -79,6 +90,11 @@ class AiSettingsVisualTest {
         compose.onNodeWithText("主动段评").performClick()
         compose.onNodeWithText("google/gemini-2.5-pro").performClick()
         assertEquals(ModelRole.PROACTIVE_ANNOTATION to 2L, selection)
+    }
+
+    @Test fun aiServiceScreenDoesNotRenderStandaloneMapFollowSwitch() {
+        show { AiServiceContent(state, {}, {}, { _, _ -> }) }
+        compose.onNodeWithText("读完自动整理前情").assertDoesNotExist()
     }
 
     @Test fun modelSettingsHaveIconsAndEditableParametersWithoutJson() {
@@ -106,6 +122,33 @@ class AiSettingsVisualTest {
         val context = root.context
         assertEquals("low", com.mozhi.reader.ai.client.AiTask.MAP.effort(context))
         assertNull(com.mozhi.reader.ai.client.AiTask.BAND.effort(context))
+    }
+
+    @Test fun roleEffortRefreshesAfterPreferencesChangeWhileTheScreenStaysOpen() {
+        val task = com.mozhi.reader.ai.client.AiTask.CHAT
+        show { RoleEffort(task, models.first(), providers.first()) }
+        compose.runOnIdle { task.save(root.context, null, "high") }
+        compose.onNodeWithText("高").assertIsDisplayed()
+        compose.runOnIdle { task.save(root.context, null, "medium") }
+        compose.onNodeWithText("中").assertIsDisplayed()
+        compose.onNodeWithText("高").assertDoesNotExist()
+    }
+
+    @Test fun removedProviderCannotBeSavedFromAnAlreadyOpenRoutingDialog() {
+        val task = com.mozhi.reader.ai.client.AiTask.MAP
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        task.save(ctx, models.first().id, null)
+        var live by mutableStateOf(state)
+        show { TaskSettings(live) }
+        compose.onNodeWithText(ctx.getString(task.title)).performClick()
+        val save = compose.onNodeWithText(ctx.getString(android.R.string.ok))
+        save.assertIsEnabled()
+        compose.runOnIdle { live = state.copy(providers = listOf(providers.last())) }
+        save.assertIsNotEnabled()
+        compose.onNodeWithText(ctx.getString(com.mozhi.reader.R.string.ai_task_model)).performClick()
+        compose.onNodeWithText(ctx.getString(com.mozhi.reader.R.string.ai_task_inherit, models.last().modelName)).performClick()
+        save.assertIsEnabled().performClick()
+        assertNull(task.modelId(ctx))
     }
 
     @Test fun invalidExplicitAssignmentDoesNotAppearToFollowCheap() {

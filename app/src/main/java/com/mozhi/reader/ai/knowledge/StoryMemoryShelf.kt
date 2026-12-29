@@ -57,9 +57,7 @@ class StoryMemoryShelf @Inject constructor(private val library: LibraryRepositor
             val chapter = library.getChapter(row.bookId,row.chapterIndex) ?: return EvidenceState.UNAVAILABLE
             val text = library.readChapterTextStrict(row.bookId,chapter)
             if(row.sourceEnd > text.length || ChapterKnowledgeCodec.hash(text.take(row.sourceEnd)) != row.sourceHash) return EvidenceState.INVALID
-            val facts = value.content.summary + value.content.characters.flatMap { person ->
-                person.facts + person.attributes.map { it.fact } + person.relationships.map { it.fact }
-            }
+            val facts = value.content.evidence() + value.content.isolated?.evidence().orEmpty()
             if(facts.any { it.start < 0 || it.end <= it.start || it.end > row.sourceEnd ||
                     text.substring(it.start,it.end) != it.quote }) return EvidenceState.INVALID
             synchronized(verified) { verified[SourceKey(row.bookId,row.chapterIndex,row.sourceRevision,row.sourceEnd,row.sourceHash)] = true }

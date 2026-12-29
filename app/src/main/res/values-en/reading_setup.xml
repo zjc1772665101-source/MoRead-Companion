@@ -1,0 +1,49 @@
+<resources>
+    <string name="reading_setup_title">Start reading together</string>
+    <string name="reading_setup_model">Use %1$s for chat, recaps and annotations.</string>
+    <string name="reading_setup_enable">Read along</string>
+    <string name="reading_setup_cost">Summarize finished chapters and occasionally comment as you read. To prepare annotations, the current and next chapters are sent to the model, including unread text. Calls may cost money even when no comment is posted.</string>
+    <string name="reading_setup_manual">Generate annotations and recaps only when you ask.</string>
+    <string name="reading_setup_skip">Manual only</string>
+    <string name="reading_setup_error">Could not save. Check the model settings and try again.</string>
+    <string name="reading_setup_map">Summarize finished chapters</string>
+    <string name="reading_setup_map_hint">Send finished chapters to %1$s. Charges may apply. You choose which skipped chapters to include.</string>
+    <string name="reading_setup_missing">Choose a story map or lightweight model first.</string>
+
+    <string name="reading_map_settings_title">Story map settings</string>
+    <string name="reading_map_settings_entry">Preset and parameters</string>
+    <string name="reading_map_summary_on">Read along · %1$s</string>
+    <string name="reading_map_summary_off">Manual only · %1$s</string>
+    <string name="reading_map_advanced_show">Show advanced settings</string>
+    <string name="reading_map_advanced_hide">Hide advanced settings</string>
+    <string name="reading_map_done">Done</string>
+
+    <string name="reading_annotation_page_title">Reading annotations</string>
+    <string name="reading_annotation_help_title">About annotations</string>
+    <string name="reading_annotation_help_ok">Got it</string>
+    <string name="reading_annotation_section_interaction">Reading and interaction</string>
+    <string name="reading_annotation_section_limits">Limits and quota</string>
+    <string name="reading_annotation_prepare_next_short">Ch + 1</string>
+    <string name="reading_annotation_prepare_current_hint">Pre-sends unread text from the current chapter. Notes appear only when you reach the passage.</string>
+    <string name="reading_annotation_prepare_next_hint">Pre-sends unread text from the current and next chapters. Notes appear only when you reach the passage.</string>
+    <string name="reading_annotation_prepare_custom_hint">Pre-sends unread text from this chapter and the next %1$d. Notes appear only when you reach the passage.</string>
+    <string name="reading_annotation_live_hint">Spontaneous checks only send text you have read. Choosing to stay quiet still counts as one check.</string>
+    <string name="reading_annotation_live_model">Spontaneous model and effort</string>
+    <string name="reading_annotation_used_count">%1$d</string>
+    <string name="reading_annotation_used_progress">%1$d / %2$d</string>
+    <string name="reading_annotation_used_progress_reset">%1$d / %2$d · resets tomorrow</string>
+    <string name="reading_annotation_section_personas">Companions and style</string>
+    <string name="reading_annotation_personas_title">Active companions</string>
+    <string name="reading_annotation_personas_follow">Follow current companion</string>
+    <string name="reading_annotation_personas_count">%1$d companions selected</string>
+    <string name="reading_annotation_prompts_title">Annotation prompts</string>
+    <string name="reading_annotation_prompts_enabled">%1$d enabled</string>
+    <string name="reading_annotation_notice_title">Annotation notice</string>
+    <string name="reading_annotation_section_more">More settings</string>
+    <string name="reading_annotation_limits_title">Limits and quota</string>
+    <string name="reading_annotation_context_title">Context budget</string>
+    <string name="reading_annotation_context_summary">%1$s · %2$d chars each</string>
+    <string name="reading_annotation_section_book_prepare">Prepare ahead for this book</string>
+    <string name="reading_annotation_section_global_interaction">Display and live decisions (all books)</string>
+    <string name="reading_annotation_global_scope_hint">Display mode, live decision settings and model apply to all books.</string>
+</resources>
