@@ -163,6 +163,11 @@ fun ReaderScreen(
     listenViewModel: ReaderListenViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val readerBudget by viewModel.readerBudget.collectAsStateWithLifecycle(initialValue = null)
+    var dismissedBudget by androidx.compose.runtime.saveable.rememberSaveable(bookId) { mutableStateOf("") }
+    var peek by remember(bookId, state.currentChapterIndex, state.pageIndex, state.visibleSourceEnd) {
+        mutableStateOf<List<Long>>(emptyList())
+    }
     val aiState by aiViewModel.uiState.collectAsStateWithLifecycle()
     val companionState by companionViewModel.uiState.collectAsStateWithLifecycle()
     val selectionMediaState by selectionMediaViewModel.uiState.collectAsStateWithLifecycle()
@@ -801,7 +806,11 @@ fun ReaderScreen(
                         }
                     }
                 val paneAnnotationClick: (List<Long>) -> Unit = { ids ->
-                    screenState.annotationThread = AnnotationThreadKey(ids.toSet())
+                    viewModel.dismissAnnotationNotice()
+                    if (!autoReadBlockedByUi && !speechActive && autoRead.phase == AutoReadPhase.OFF &&
+                        visibleAnnotations.any { it.id in ids && it.personaId != null && it.note.isNotBlank() &&
+                            com.mozhi.reader.ai.agent.discussionAnchorAllowed(it, threadScope) }) peek = ids
+                    else screenState.annotationThread = AnnotationThreadKey(ids.toSet())
                 }
                 val paneIllustrationClick: (List<Long>) -> Unit = { ids ->
                     visibleIllustrations.firstOrNull { it.id in ids }?.let { illustration ->
@@ -1064,7 +1073,20 @@ fun ReaderScreen(
             )
         }
 
-        state.annotationNotice?.takeIf { contentVisible && !screenState.detailsVisible && screenState.activeSheet == null }?.let { notice ->
+        val quiet = readerResumed && contentVisible && !autoReadBlockedByUi && !speechActive &&
+            autoRead.phase == AutoReadPhase.OFF && screenState.dictionaryHit == null
+        val peekRows = visibleAnnotations.filter { it.id in peek && it.note.isNotBlank() &&
+            com.mozhi.reader.ai.agent.discussionAnchorAllowed(it, threadScope) }
+        val budget = readerBudget?.takeIf { it.key != dismissedBudget }
+        val topHint = Modifier.align(Alignment.TopCenter).padding(top = 44.dp, start = 16.dp, end = 16.dp)
+        LaunchedEffect(quiet) { if (!quiet) peek = emptyList() }
+        if (quiet && peekRows.isNotEmpty()) {
+            ReaderNotePeek(peekRows, companionState.personas, palette, topHint,
+                onDiscuss = { screenState.annotationThread = AnnotationThreadKey(peek.toSet()); peek = emptyList() },
+                onDismiss = { peek = emptyList() })
+        } else if (quiet && budget != null) {
+            ReaderAnnotationBudgetHint(budget, palette, topHint, viewModel::raiseToday) { dismissedBudget = budget.key }
+        } else state.annotationNotice?.takeIf { quiet && (!it.result.dailyBudgetExhausted || readerBudget == null) }?.let { notice ->
             ReaderAnnotationNoticeCapsule(
                 result = notice.result,
                 message = notice.message,
@@ -1076,10 +1098,12 @@ fun ReaderScreen(
                 visibleEnd = state.visibleSourceEnd,
                 palette = palette,
                 onView = { annotation ->
-                    // The target is already source-scope eligible; never navigate to an unread note.
-                    val range = viewModel.resolveAnnotationRange(annotation)
-                    if (range != null) viewModel.goToPosition(annotation.chapterIndex, range.start)
-                    screenState.annotationThread = AnnotationThreadKey(setOf(annotation.id))
+                    if (notice.anchoredAnnotationId != null) peek = listOf(annotation.id)
+                    else {
+                        val range = viewModel.resolveAnnotationRange(annotation)
+                        if (range != null) viewModel.goToPosition(annotation.chapterIndex, range.start)
+                        screenState.annotationThread = AnnotationThreadKey(setOf(annotation.id))
+                    }
                 },
                 onDismiss = viewModel::dismissAnnotationNotice,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 44.dp, start = 16.dp, end = 16.dp)
@@ -1392,20 +1416,20 @@ fun ReaderScreen(
         ReaderSheet.SYNTAX -> ReaderSyntaxSheet(state.settings, palette, typographyActions.syntax) {
             screenState.activeSheet = null
         }
-        ReaderSheet.REIDENTIFY_CHAPTERS -> MoReadBottomSheet(
-            onDismissRequest = { screenState.activeSheet = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = palette.glassStrong,
-            contentColor = palette.onBackground,
-            scrimColor = palette.scrim
-        ) {
-            ReidentifyChaptersSheet(
-                palette = palette,
-                onApply = { regex ->
-                    screenState.activeSheet = null
-                    viewModel.reidentifyChapters(regex)
-                }
-            )
+        ReaderSheet.REIDENTIFY_CHAPTERS -> {
+            var saving by remember { mutableStateOf(false) }
+            MoReadBottomSheet(
+                onDismissRequest = { if (!saving) screenState.activeSheet = null },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true,
+                    confirmValueChange = { !saving }),
+                containerColor = palette.glassStrong,
+                contentColor = palette.onBackground,
+                scrimColor = palette.scrim
+            ) {
+                ReidentifyChaptersSheet(palette, viewModel,
+                    state.book?.sourceType == com.mozhi.reader.core.database.entity.BookSourceType.TXT,
+                    onSaving = { saving = it }, onDone = { screenState.activeSheet = null })
+            }
         }
         ReaderSheet.TEXT_REPLACEMENT_RULES -> MoReadBottomSheet(
             onDismissRequest = { screenState.activeSheet = null },

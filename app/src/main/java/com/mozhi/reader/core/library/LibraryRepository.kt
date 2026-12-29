@@ -429,16 +429,78 @@ class LibraryRepository @Inject constructor(
         matches
     }
 
-    /** Replaces the chapter table and text blob together after TXT chapter recognition changes. */
-    suspend fun replaceBookChapters(bookId: Long, chapters: List<EditableChapterDraft>): Unit = revisionCache.mutate(bookId) {
-        require(chapters.isNotEmpty()) { "没有可写入的章节" }
-        val book = requireNotNull(bookDao.getBook(bookId)) { "书籍不存在" }
-        val normalized = chapters.sortedBy(EditableChapterDraft::index).mapIndexed { index, chapter ->
-            chapter.copy(index = index)
+    internal enum class CopyReason { DEPENDENCIES, POSITION, BOOKMARK, ANNOTATION }
+
+    private class CannotRelocate(val reason: CopyReason) : Exception()
+
+    internal suspend fun copyReason(bookId: Long, plan: ChapterRelocation): CopyReason? =
+        database.withTransaction {
+            try {
+                relocate(bookId, plan, publish = false)
+                null
+            } catch (e: CannotRelocate) { e.reason }
         }
+
+    private suspend fun relocate(bookId: Long, plan: ChapterRelocation, publish: Boolean): BookEntity {
+        val book = requireNotNull(bookDao.getBook(bookId))
+        check(book.sourceType == BookSourceType.TXT && book.removedAt == 0L)
+        if (bookDao.hasDependentChapterRecords(bookId)) throw CannotRelocate(CopyReason.DEPENDENCIES)
+        // An offset is valid only in the exact bytes the writer will publish. Whitespace
+        // normalization may change offsets even when the selected words still match.
+        if (!publish && plan.chapters.any { textWriter.normalize(it.body) != it.body })
+            throw CannotRelocate(CopyReason.POSITION)
+        val moved = plan.book(book) ?: throw CannotRelocate(CopyReason.POSITION)
+        val bookmarks = bookDao.getBookmarks(bookId).map {
+            plan.bookmark(it) ?: throw CannotRelocate(CopyReason.BOOKMARK)
+        }
+        val dao = database.annotationDao()
+        val annotations = dao.getForChapterRange(bookId, Int.MIN_VALUE, Int.MAX_VALUE).map {
+            plan.annotation(it) ?: throw CannotRelocate(CopyReason.ANNOTATION)
+        }
+        val replies = annotations.map { it.id }.chunked(800).flatMap { ids ->
+            dao.getRepliesForAnnotations(ids).map {
+                plan.reply(it) ?: throw CannotRelocate(CopyReason.ANNOTATION)
+            }
+        }
+        if (publish) {
+            dao.relocateReplies(replies)
+            bookDao.relocateBookmarks(bookmarks)
+            dao.relocateAnnotations(annotations)
+        }
+        return moved
+    }
+
+    internal suspend fun saveSplitCopy(bookId: Long, plan: ChapterRelocation, suffix: String): Long =
+        BookContentMutation.withBook(bookId) {
+        val book = requireNotNull(bookDao.getBook(bookId))
+        check(book.sourceType == BookSourceType.TXT && book.removedAt == 0L)
+        verifySplitSource(bookId, plan)
+        insertTextBook(BookEntity(title = book.title + suffix, author = book.author, coverPath = null,
+            epubPath = "", sourceType = BookSourceType.TXT, importedAt = System.currentTimeMillis(),
+            totalChapters = plan.chapters.size, metadataEdited = true),
+            plan.chapters.map { ChapterDraft(it.index, it.title, it.href, it.body.length) },
+            plan.chapters.map { ChapterTextSlice(it.index, it.body) })
+    }
+
+    private suspend fun verifySplitSource(bookId: Long, relocation: ChapterRelocation) {
+        val rows = bookDao.getChapters(bookId)
+        check(rows.size == relocation.original.size && rows.all { row ->
+            val before = relocation.original[row.chapterIndex]
+            before.title == row.title && before.body == readChapterForRewrite(bookId, row)
+        }) { "正文已变化，请重新预览后应用" }
+    }
+
+    /** Recheck source and records inside publication. A stale preview never silently creates a copy. */
+    internal suspend fun replaceBookChapters(bookId: Long, relocation: ChapterRelocation): Unit =
+        BookContentMutation.withBook(bookId) { revisionCache.mutate(bookId) {
+        val normalized = relocation.chapters
+        require(normalized.isNotEmpty() && normalized.indices.all { normalized[it].index == it })
+        verifySplitSource(bookId, relocation)
+        require(normalized.all { textWriter.normalize(it.body) == it.body })
         TextPublication.write(context, database, textStore, bookId, textWriter,
             normalized.map { chapter -> ChapterTextInput(chapter.index, chapter.body) }
         ) { ranges ->
+            val book = relocate(bookId, relocation, publish = true)
             bookDao.deleteChaptersForBook(bookId)
             val rangeByIndex = ranges.associateBy(ChapterTextRange::index)
             bookDao.insertChapters(
@@ -472,16 +534,11 @@ class LibraryRepository @Inject constructor(
             bookDao.updateBook(
                 book.copy(
                     totalChapters = normalized.size,
-                    lastReadLocator = null,
-                    lastReadChapterIndex = 0,
-                    lastReadCharOffset = 0,
-                    maxReachedChapterIndex = 0,
-                    maxReachedCharOffset = 0,
                     textVersion = CURRENT_TEXT_VERSION
                 )
             )
         }
-    }
+    } }
 
     suspend fun markTextReady(bookId: Long): Unit = revisionCache.mutate(bookId) {
         bookDao.updateTextVersion(bookId, CURRENT_TEXT_VERSION)

@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -36,6 +38,7 @@ import androidx.work.WorkManager
 import com.mozhi.reader.R
 import com.mozhi.reader.ai.knowledge.BookMapConsent
 import com.mozhi.reader.ai.knowledge.BookMapWorker
+import com.mozhi.reader.ai.knowledge.MapBatchPolicy
 import com.mozhi.reader.ai.knowledge.BookStoryCoverage
 import com.mozhi.reader.ai.knowledge.KnowledgeGenerationPlan
 import com.mozhi.reader.core.database.entity.BookEntity
@@ -112,7 +115,9 @@ internal fun BookMapControls(
         modelName = modelName,
         pause = { manager?.cancelUniqueWork(BookMapWorker.name(book.id)); Unit },
         prepare = { BookMapWorker.preview(context, book.id).also { consent -> routes = consent.routes.map { it.second } } },
-        start = { whole, last, end, revision -> BookMapWorker.start(context, book.id, whole, last, end, revision, routes) }
+        start = { whole, last, end, revision, policy, bands ->
+            BookMapWorker.start(context, book.id, whole, last, end, revision, routes, policy, bands)
+        }
     )
     if (loadRecap != null) {
         val horizontalPadding = if (palette == null) 16.dp else 20.dp
@@ -132,7 +137,7 @@ internal data class BookMapEstimate(
     val cachedItems: Int,
     val pendingItems: Int,
     val pendingChars: Long,
-    val maxRequests: Long
+    val estimatedRequests: Long
 )
 
 internal fun estimateBookMapWork(
@@ -140,7 +145,8 @@ internal fun estimateBookMapWork(
     whole: Boolean,
     last: Int,
     end: Int,
-    cachedCompleteChapters: Set<Int>
+    cachedCompleteChapters: Set<Int>,
+    policy: MapBatchPolicy = MapBatchPolicy()
 ): BookMapEstimate {
     fun allowedChars(chapter: ChapterEntity): Int =
         if (!whole && chapter.chapterIndex == last) minOf(end, chapter.charCount) else chapter.charCount
@@ -148,23 +154,25 @@ internal fun estimateBookMapWork(
     val cached = target.count { it.chapterIndex in cachedCompleteChapters }
     val pending = target.filterNot { it.chapterIndex in cachedCompleteChapters }
     val chars = pending.sumOf { allowedChars(it).toLong().coerceAtLeast(0L) }
-    // A part stops at a sentence boundary in its latter half. This is a deliberately
-    // conservative upper estimate for uncached chapters and includes the two-attempt budget.
-    val chapterCalls = pending.sumOf { ch ->
-        val length = allowedChars(ch).toLong().coerceAtLeast(0L)
-        val limit = com.mozhi.reader.ai.knowledge.ChapterKnowledgeCodec.PART_CHARS
-        val parts = if (length < 4) 0 else 1 + ((length - limit).coerceAtLeast(0) + limit / 2 - 1).div(limit / 2).toInt()
-        2L * (parts + KnowledgeGenerationPlan.mergeCalls(parts))
+    var i = 0
+    var calls = 0L
+    val limit = com.mozhi.reader.ai.knowledge.ChapterKnowledgeCodec.PART_CHARS
+    while (i < target.size) {
+        val until = policy.end(i, target.size) { allowedChars(target[it]) }
+        val length = (i until until).firstOrNull { target[it].chapterIndex !in cachedCompleteChapters }
+            ?.let { allowedChars(target[it]) } ?: 0
+        if (length >= 4) {
+            val parts = 1 + (length - 1) / limit
+            calls += parts + KnowledgeGenerationPlan.mergeCalls(parts)
+        }
+        i = until
     }
-    val bandCalls = generateSequence(8L) { it * 8 }
-        .takeWhile { it <= 32768L }
-        .sumOf { width -> 2L * (target.size / width) }
     return BookMapEstimate(
         totalItems = target.size,
         cachedItems = cached,
         pendingItems = pending.size,
         pendingChars = chars,
-        maxRequests = chapterCalls + bandCalls
+        estimatedRequests = calls
     )
 }
 
@@ -179,11 +187,13 @@ internal fun BookMapPanel(
     failure: String,
     pause: () -> Unit,
     prepare: suspend () -> BookMapConsent,
-    start: (Boolean, Int, Int, String) -> Unit,
+    start: (Boolean, Int, Int, String, MapBatchPolicy, Boolean) -> Unit,
     modelName: String? = null
 ) {
     var open by rememberSaveable(book.id) { mutableStateOf(false) }
     var whole by rememberSaveable(book.id) { mutableStateOf(false) }
+    var strict by rememberSaveable(book.id) { mutableStateOf(false) }
+    var bands by rememberSaveable(book.id) { mutableStateOf(false) }
     var consent by remember(book.id) { mutableStateOf<BookMapConsent?>(null) }
     var sourceFailed by remember(book.id) { mutableStateOf(false) }
     LaunchedEffect(open, book.id) {
@@ -211,7 +221,7 @@ internal fun BookMapPanel(
             )
             TextButton(
                 onClick = {
-                    if (active) pause() else { whole = false; consent = null; sourceFailed = false; open = true }
+                    if (active) pause() else { whole = false; bands = false; consent = null; sourceFailed = false; open = true }
                 },
                 enabled = active || available,
                 colors = ButtonDefaults.textButtonColors(contentColor = palette?.accent ?: MaterialTheme.colorScheme.primary),
@@ -232,8 +242,9 @@ internal fun BookMapPanel(
         val target = confirmed?.chapters.orEmpty().filter {
             it.chapterIndex <= last && (whole || it.chapterIndex != last || it.charCount == 0 || end > 0)
         }
+        val policy = confirmed?.policy?.let { if (strict) it.copy(chapters = 1) else it } ?: MapBatchPolicy()
         val estimate = confirmed?.let {
-            estimateBookMapWork(target, whole, last, end, it.cachedCompleteChapters)
+            estimateBookMapWork(target, whole, last, end, it.cachedCompleteChapters, policy)
         }
         val modelLabel = confirmed?.routes?.firstOrNull()?.first ?: modelName?.takeIf { it.isNotBlank() }
             ?: stringResource(R.string.book_companion_model_unassigned)
@@ -243,9 +254,6 @@ internal fun BookMapPanel(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(stringResource(R.string.story_map_dialog_intro), style = MaterialTheme.typography.bodyMedium)
-                    confirmed?.routes?.getOrNull(1)?.let {
-                        Text(stringResource(R.string.ai_task_band) + " · " + it.first, style = MaterialTheme.typography.bodySmall)
-                    }
                     Spacer(Modifier.height(8.dp))
                     listOf(
                         false to stringResource(R.string.story_map_scope_read),
@@ -264,6 +272,14 @@ internal fun BookMapPanel(
                             Text(label)
                         }
                     }
+                    MapOption(stringResource(R.string.map_isolate), strict) { strict = it }
+                    Text(stringResource(if (strict || policy.capacity == 1) R.string.map_isolate_hint
+                        else R.string.map_group_hint, policy.capacity, policy.chars), style = MaterialTheme.typography.bodySmall)
+                    if (target.size >= 8) {
+                        MapOption(stringResource(R.string.map_add_bands), bands) { bands = it }
+                        if (bands) Text(stringResource(R.string.map_bands_hint,
+                            confirmed?.routes?.getOrNull(1)?.first ?: modelLabel), style = MaterialTheme.typography.bodySmall)
+                    }
                     Spacer(Modifier.height(8.dp))
                     val detailText = when {
                         confirmed == null && sourceFailed -> stringResource(R.string.story_map_dialog_source_error)
@@ -277,7 +293,7 @@ internal fun BookMapPanel(
                             estimate.cachedItems,
                             estimate.pendingItems,
                             estimate.pendingChars,
-                            estimate.maxRequests,
+                            estimate.estimatedRequests,
                             modelLabel
                         )
                         else -> stringResource(R.string.story_map_dialog_checking)
@@ -295,7 +311,7 @@ internal fun BookMapPanel(
             },
             confirmButton = {
                 TextButton(
-                    onClick = { confirmed?.let { start(whole, last, end, it.revision); open = false } },
+                    onClick = { confirmed?.let { start(whole, last, end, it.revision, policy, bands && target.size >= 8); open = false } },
                     enabled = confirmed != null && target.isNotEmpty() && available
                 ) { Text(stringResource(R.string.story_map_dialog_start)) }
             },
@@ -303,5 +319,15 @@ internal fun BookMapPanel(
                 TextButton(onClick = { open = false }) { Text(stringResource(R.string.book_companion_cancel)) }
             }
         )
+    }
+}
+
+@Composable
+private fun MapOption(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+        .toggleable(checked, role = Role.Checkbox, onValueChange = change), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, onCheckedChange = null)
+        Spacer(Modifier.width(8.dp))
+        Text(label)
     }
 }

@@ -1,5 +1,7 @@
 package com.mozhi.reader.feature.settings
 
+import com.mozhi.reader.core.datastore.todayCap
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -124,6 +126,9 @@ internal fun ProactiveAnnotationSettingsContent(
     val override = bookId?.let { state.autonomy.annotationLimitsByBook[it] }
     val perBookActive = override?.enabled == true
     val editing = if (bookId == null || !perBookActive) global else override.limits
+    // Keep the persisted editor separate from the temporary, book-specific allowance.
+    val effectiveToday = if (bookId == null) editing else
+        editing.copy(dailyMax = state.autonomy.todayCap(bookId, false))
 
     fun commit(next: ProactiveAnnotationLimits) {
         if (bookId == null) {
@@ -228,8 +233,8 @@ internal fun ProactiveAnnotationSettingsContent(
                         MoReadValueRow(
                             title = stringResource(R.string.book_companion_used_today_title),
                             subtitle = stringResource(R.string.book_companion_used_today_shared),
-                            value = if (editing.dailyUnlimited) "$usedToday 条"
-                            else "$usedToday / ${editing.dailyMax} 条" + if (usedToday >= editing.dailyMax) " · 明天恢复" else ""
+                            value = if (effectiveToday.dailyUnlimited) "$usedToday 条"
+                            else "$usedToday / ${effectiveToday.dailyMax} 条" + if (usedToday >= effectiveToday.dailyMax) " · 明天恢复" else ""
                         )
                     }
                 }
@@ -319,7 +324,7 @@ internal fun ProactiveAnnotationSettingsContent(
                 }
             }
             if (page == "limits") {
-                item { AnnotationUsageCard(editing, usedToday, mediaToday) }
+                item { AnnotationUsageCard(effectiveToday, usedToday, mediaToday) }
                 if (editable) item {
                     val preset = editing.copy(minPerChapter=5, maxPerChapter=8, dailyMax=100,
                         timing=ProactiveAnnotationTiming.ON_CHAPTER_ENTRY, aheadChapters=1).normalized()

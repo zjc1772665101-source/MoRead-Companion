@@ -41,8 +41,19 @@ class LibraryRevisionPublicationTest {
             library.materializeBookText(id, listOf(ChapterTextInput(0, "ABCD"), ChapterTextInput(1, "EFGH")))
             val initial = library.bookTextRevision(id)
             val bodyDigest = store.contentRevision(id)
-            library.replaceBookChapters(id, listOf(EditableChapterDraft(0, "一", "", "ABCDEF"),
-                EditableChapterDraft(1, "二", "", "GH")))
+            val relocation = ChapterRelocation(
+                listOf(EditableChapterDraft(0, "一", "", "ABCD"), EditableChapterDraft(1, "二", "", "EFGH")),
+                listOf(0, 4), listOf(EditableChapterDraft(0, "一", "", "ABCDEF"),
+                    EditableChapterDraft(1, "二", "", "GH")), listOf(0, 6))
+            library.saveProgress(id, "", 1, 1)
+            library.markVisibleReadEnd(id, 1, 3)
+            assertNull(library.copyReason(id, relocation))
+            library.replaceBookChapters(id, relocation)
+            val relocated = requireNotNull(library.getBook(id))
+            assertEquals(0, relocated.lastReadChapterIndex)
+            assertEquals(5, relocated.lastReadCharOffset)
+            assertEquals(1, relocated.maxReachedChapterIndex)
+            assertEquals(1, relocated.maxReachedCharOffset)
             assertEquals(bodyDigest, store.contentRevision(id))
             val resplit = library.bookTextRevision(id)
             assertNotEquals(initial, resplit)

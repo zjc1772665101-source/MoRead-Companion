@@ -46,7 +46,8 @@ data class CompanionAutonomySettings(
     val annotationLiveDecision: Boolean = false,
     val liveCadence: LiveCadence = LiveCadence.BALANCED,
     val customDecisionCap: Int = 30,
-    val customPauseMinutes: Int = 2
+    val customPauseMinutes: Int = 2,
+    val dayBoosts: Set<String> = emptySet()
 ) {
     val decisionCap get() = if (liveCadence == LiveCadence.CUSTOM) customDecisionCap.coerceIn(1,1440) else liveCadence.maxDecisions
     val decisionPause get() = if (liveCadence == LiveCadence.CUSTOM) customPauseMinutes.coerceIn(1,1440) * 60_000L else liveCadence.pauseMs

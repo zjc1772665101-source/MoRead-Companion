@@ -23,8 +23,8 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
@@ -40,7 +40,8 @@ internal data class BookMapConsent(
     val chapters: List<ChapterEntity>,
     val revision: String,
     val cachedCompleteChapters: Set<Int> = emptySet(),
-    val routes: List<Pair<String, String>> = emptyList()
+    val routes: List<Pair<String, String>> = emptyList(),
+    val policy: MapBatchPolicy = MapBatchPolicy()
 )
 
 internal class BookMapConsentChanged : IllegalStateException("正文已变化，请重新确认处理范围")
@@ -55,30 +56,70 @@ internal object BookMapPass {
         val parts=record.orEmpty().split(':',limit=2)
         return if(parts.firstOrNull()==identity) parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0,total) ?: 0 else 0
     }
-    suspend fun run(total:Int,start:Int,progress:suspend(Int)->Unit,step:suspend(Int)->Unit,
-        save:(Int)->Unit,shouldYield:()->Boolean, window:()->Int = { 1 }):Outcome {
-        var i = start
-        while (i < total) {
-            currentCoroutineContext().ensureActive()
-            progress(i)
-            val end = minOf(total, i + window().coerceIn(1, com.mozhi.reader.ai.client.AiTask.MAP_MAX))
-            // Each request sees just one chapter. Advance only across a contiguous committed prefix.
-            val results = coroutineScope {
-                (i until end).map { index -> async {
-                    try { step(index); null }
-                    catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { e }
-                } }.awaitAll()
+    class Work(val end: Int, val process: suspend (suspend (Int) -> Unit) -> Unit)
+    private data class Event(val row: Int? = null, val error: Exception? = null)
+
+    /** Only the coordinator writes the cursor. Display all commits, resume at the first gap. */
+    suspend fun dispatch(total: Int, start: Int, progress: suspend (Int) -> Unit, save: (Int) -> Unit,
+        shouldYield: () -> Boolean, window: () -> Int, next: suspend (Int) -> Work): Outcome = coroutineScope {
+        val events = Channel<Event>(32)
+        val done = BooleanArray(total)
+        var prefix = start
+        var completed = start
+        var queued = start
+        var active = 0
+        var draining = false
+        var failure: Exception? = null
+        progress(completed)
+        while (true) {
+            while (!draining && queued < total && active < window().coerceIn(1, com.mozhi.reader.ai.client.AiTask.MAP_MAX)) {
+                ensureActive()
+                val begin = queued
+                val work = next(begin)
+                check(work.end in (begin + 1)..total)
+                queued = work.end
+                active++
+                launch {
+                    try {
+                        work.process { row ->
+                            check(row in begin until work.end)
+                            events.send(Event(row))
+                        }
+                        events.send(Event())
+                    } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        events.send(Event(error = e))
+                    }
+                }
             }
-            val failedAt = results.indexOfFirst { it != null }
-            i += if (failedAt < 0) results.size else failedAt
-            // Persist the completed prefix and attempt statistics even if this window failed.
-            // Chapters after a hole remain stored individually and are rechecked on resume.
-            save(i)
-            if (failedAt >= 0) throw checkNotNull(results[failedAt])
-            if(i<total && shouldYield()) return Outcome.Yield
+            if (active == 0) break
+            val event = events.receive()
+            val row = event.row
+            if (row != null) {
+                if (done[row]) continue
+                done[row] = true
+                completed++
+                val old = prefix
+                while (prefix < total && done[prefix]) prefix++
+                if (prefix > old) save(prefix)
+                progress(completed)
+            } else {
+                active--
+                val e = event.error
+                if (e != null) {
+                    if (e is CancellationException) throw e
+                    save(prefix)
+                    if (e is BookMapConsentChanged || e is MapRouteChanged ||
+                        e is com.mozhi.reader.ai.client.AiClientException || e is java.io.IOException) throw e
+                    if (failure == null) failure = e
+                    draining = true
+                }
+            }
+            if (shouldYield()) draining = true
         }
-        return Outcome.Done
+        failure?.let { throw it }
+        check(prefix == queued)
+        if (prefix < total) Outcome.Yield else Outcome.Done
     }
 }
 
@@ -95,6 +136,10 @@ class BookMapWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         val all = inputData.getBoolean("whole", false)
         val stop = inputData.getInt("last", -1)
         val end = inputData.getInt("end", 0)
+        // Jobs confirmed on earlier versions retain the original isolated request contract.
+        val policy = MapBatchPolicy(inputData.getInt("batch", 1), inputData.getInt("chars", 32_000),
+            inputData.getInt("output", 8192), inputData.getBoolean("thinking", false))
+        val bands = inputData.getBoolean("bands", true)
         var n = 0
         val startedAt = android.os.SystemClock.elapsedRealtime()
         val checkpoints = applicationContext.getSharedPreferences(CURSOR_PREFS, Context.MODE_PRIVATE)
@@ -115,7 +160,7 @@ class BookMapWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             total = chapters.size
             // A freshly confirmed run rechecks saved rows from the beginning (including deleted
             // or legacy entries); only automatic retries of the same WorkRequest reuse its cursor.
-            val identity = ChapterKnowledgeCodec.hash("$id|${this.id}|$revision|$all|$stop|$end|" + ChapterKnowledgeCodec.PROMPT_VERSION)
+            val identity = ChapterKnowledgeCodec.hash("$id|${this.id}|$revision|$all|$stop|$end|$policy|$bands|" + ChapterKnowledgeCodec.PROMPT_VERSION)
             val record = checkpoints.getString(cursorKey,null)
             n = BookMapPass.cursor(record,identity,total)
             val resumed = record?.startsWith("$identity:") == true
@@ -137,19 +182,38 @@ class BookMapWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 }
                 check(edit.commit()) { "断点保存失败" }
             }
-            val result = withContext(stats) { BookMapPass.run(total,n,
-                progress={setProgress(stats.data(it,total,elapsed()))},step={i ->
-                    val chapter=chapters[i]
-                    val plan=repository.previewForMap(book.id,chapter.chapterIndex,all,stop,end,revision)
-                    if(plan!=null) repository.generate(plan)
-                    else synchronized(stats) { stats.reused++ }
-                },save={next ->
-                    n=next
-                    checkpoint()
-                },shouldYield=::yieldSoon, window={stats.parallelism}) }
+            val result = withContext(stats) {
+                BookMapPass.dispatch(total, n, progress = { setProgress(stats.data(it,total,elapsed())) },
+                    save = { n = it; checkpoint() }, shouldYield = ::yieldSoon, window = { stats.parallelism }) { begin ->
+                    val until = policy.end(begin, total, stats.batchCap) { index ->
+                        val ch = chapters[index]
+                        if (!all && ch.chapterIndex == stop) minOf(ch.charCount, end) else ch.charCount
+                    }
+                    BookMapPass.Work(until) { done ->
+                        val plans = mutableListOf<KnowledgeGenerationPlan>()
+                        val positions = mutableMapOf<Int, Int>()
+                        for (i in begin until until) {
+                            val index = chapters[i].chapterIndex
+                            val plan = repository.previewForMap(book.id,index,all,stop,end,revision)
+                            if (plan == null) {
+                                synchronized(stats) { stats.reused++ }
+                                done(i)
+                            } else if (plan.localSource != null) {
+                                repository.generate(plan)
+                                done(i)
+                            } else {
+                                positions[index] = i
+                                plans += plan
+                            }
+                        }
+                        repository.generateMapBatch(plans) { done(positions.getValue(it)) }
+                    }
+                }
+            }
+            checkpoint()
             if(result==BookMapPass.Outcome.Yield) return Result.retry()
             // Summaries never block a reader request or delay extracting the next chapter.
-            if (total >= 8 && repository.needsBands(id,stop,end,all,revision)) {
+            if (bands && total >= 8 && repository.needsBands(id,stop,end,all,revision)) {
                 val boundaries = chapters.filter { (it.chapterIndex + 1) % 8 == 0 }
                 while (bandIndex < boundaries.size) {
                     if (yieldSoon()) return Result.retry()
@@ -194,16 +258,19 @@ class BookMapWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 } catch (_: Exception) {
                     emptySet()
                 }
-                BookMapConsent(book, chapters, revision, cached, entry.chapterKnowledge().mapRoutes())
+                BookMapConsent(book, chapters, revision, cached, entry.chapterKnowledge().mapRoutes(),
+                    entry.chapterKnowledge().mapPolicy())
             }
 
-        fun start(context: Context, bookId: Long, all: Boolean, last: Int, end: Int, revision: String, routes: List<String>) {
+        internal fun start(context: Context, bookId: Long, all: Boolean, last: Int, end: Int, revision: String,
+            routes: List<String>, policy: MapBatchPolicy, bands: Boolean) {
             if (bookId <= 0 || last < 0 || revision.isBlank()) return
             val request = OneTimeWorkRequestBuilder<BookMapWorker>()
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS)
                 .setInputData(workDataOf("book" to bookId, "whole" to all, "last" to last, "end" to end,
-                    "revision" to revision, "routes" to routes.toTypedArray()))
+                    "revision" to revision, "routes" to routes.toTypedArray(), "batch" to policy.chapters,
+                    "chars" to policy.chars, "output" to policy.outputTokens, "thinking" to policy.thinking, "bands" to bands))
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(name(bookId), ExistingWorkPolicy.KEEP, request)
         }

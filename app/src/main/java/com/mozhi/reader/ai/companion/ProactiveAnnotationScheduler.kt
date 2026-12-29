@@ -1,5 +1,7 @@
 package com.mozhi.reader.ai.companion
 
+import com.mozhi.reader.core.datastore.todayCap
+
 import com.mozhi.reader.ai.persona.PersonaRepository
 import com.mozhi.reader.core.database.MoReadDatabase
 import com.mozhi.reader.core.database.entity.ProactiveAnnotationJobEntity
@@ -80,10 +82,10 @@ internal data class ProactiveBookPolicy(
 )
 
 internal fun CompanionAutonomySettings.policyFor(bookId: Long, personaId: Long?) = ProactiveBookPolicy(
-    annotationEnabledFor(bookId), annotationPersonasFor(personaId), annotationLimitsFor(bookId).normalized(),
+    annotationEnabledFor(bookId), annotationPersonasFor(personaId), annotationLimitsFor(bookId).copy(dailyMax = todayCap(bookId, false)).normalized(),
     annotationVoiceFor(bookId), annotationImageFor(bookId), annotationPrompts.filter { it.enabled },
     annotationInterplay && annotationPersonasFor(personaId).size > 1,
-    annotationDwell && annotationLiveDecision && noticeActiveFor(bookId), liveCadence, decisionCap, decisionPause
+    annotationDwell && annotationLiveDecision && noticeActiveFor(bookId), liveCadence, todayCap(bookId, true), decisionPause
 )
 
 /** One worker for the entire process. Queue is bounded to six chapters of the visible book. */
@@ -532,7 +534,7 @@ class ProactiveAnnotationScheduler @Inject constructor(
                     claimLive = target?.let { candidate -> suspend {
                         valid() && settings.claimLiveDecision(trigger.bookId,
                             "$revision:${trigger.chapterIndex}:${candidate.start}:${candidate.end}",
-                            if (limits.dailyUnlimited) initial.decisionCap else minOf(initial.decisionCap, limits.dailyMax),
+                            initial.decisionCap,
                             System.currentTimeMillis(), initial.decisionPause) && readerContextValid()
                     } }),
                 allowance = { allowance() },
@@ -565,7 +567,7 @@ class ProactiveAnnotationScheduler @Inject constructor(
                     if (end in done || allowance(preferCurrent = false) == null) false
                     else {
                         val updated = job.copy(doneParagraphEnds = Json.encodeToString((done + end).sorted()), updatedAt = System.currentTimeMillis())
-                        val committed = commits.commitReply(peer, text, updated, System.currentTimeMillis(), ::readerContextValid)
+                        val committed = commits.commitReply(peer, text, updated, System.currentTimeMillis(), end, ::readerContextValid)
                         if (committed == null) false else {
                             if (committed.annotationId !in ids) ids += committed.annotationId
                             if (committed.annotationId !in round.annotationIds) round.annotationIds += committed.annotationId

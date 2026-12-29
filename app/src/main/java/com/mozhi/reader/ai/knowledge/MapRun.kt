@@ -32,6 +32,12 @@ internal class MapRun(saved: Data = Data.EMPTY, private val limit: Int = 3) : Ab
     @Volatile var parallelism = saved.getInt("parallel", 2).coerceIn(1, limit)
         private set
     private var successes = 0
+    @Volatile var batchCap = Int.MAX_VALUE
+        private set
+
+    @Synchronized fun shrink(size: Int) {
+        batchCap = minOf(batchCap, maxOf(1, size / 2))
+    }
     private fun sum(old: Long, value: Long?) = if (value == null) old else old.coerceAtLeast(0) + value
 
     @Synchronized fun record(usage: ChatUsageAccumulator, success: Boolean) {

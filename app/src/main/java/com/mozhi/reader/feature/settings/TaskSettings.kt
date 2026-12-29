@@ -98,6 +98,7 @@ internal fun TaskSettings(state: SettingsUiState) {
         var id by remember(task) { mutableStateOf(task.modelId(context)) }
         var effort by remember(task) { mutableStateOf(task.effort(context)) }
         var limit by remember(task) { mutableIntStateOf(AiTask.mapLimit(context)) }
+        var batch by remember(task) { mutableStateOf(AiTask.mapBatch(context)) }
         val m = model(id ?: fallback(task))
         val responses = m?.let { providers[it.providerId]?.let { p ->
             (ProviderProtocolPolicy.route(p, it) as? com.mozhi.reader.ai.provider.ModelProtocolRoute.Chat)?.dialect
@@ -111,15 +112,27 @@ internal fun TaskSettings(state: SettingsUiState) {
                             SettingChoice(it.id.toString(), it.modelName, providers[it.providerId]?.name.orEmpty())
                         }, { id = it.toLongOrNull() })
                     EffortField(effort, stringResource(R.string.ai_follow, effortName(inherited(m))), responses) { effort = it }
-                    if (task == AiTask.MAP) com.mozhi.reader.ui.components.MoReadNumberRow(
-                        title = stringResource(R.string.map_parallel), subtitle = stringResource(R.string.map_parallel_hint),
-                        value = limit, range = 1..AiTask.MAP_MAX, onValueChange = { it?.let { n -> limit = n } })
+                    if (task == AiTask.MAP) {
+                        com.mozhi.reader.ui.components.MoReadNumberRow(
+                            title = stringResource(R.string.map_parallel), subtitle = stringResource(R.string.map_parallel_hint),
+                            value = limit, range = 1..AiTask.MAP_MAX, onValueChange = { it?.let { n -> limit = n } })
+                        com.mozhi.reader.ui.components.MoReadNumberRow(
+                            title = stringResource(R.string.map_chapter_limit), value = batch.chapters, range = AiTask.MAP_CHAPTERS,
+                            onValueChange = { it?.let { n -> batch = batch.copy(chapters = n) } })
+                        com.mozhi.reader.ui.components.MoReadNumberRow(
+                            title = stringResource(R.string.map_char_limit), value = batch.chars, range = AiTask.MAP_CHARS,
+                            step = 1000, onValueChange = { it?.let { n -> batch = batch.copy(chars = n) } })
+                        Text(stringResource(R.string.map_batch_budget), style = MaterialTheme.typography.bodySmall)
+                    }
                     Text(stringResource(R.string.ai_task_hint), style = MaterialTheme.typography.bodySmall)
                 }
             }, confirmButton = {
                 TextButton(enabled = effort != "none" || responses, onClick = {
                     task.save(context, id, effort)
-                    if (task == AiTask.MAP) AiTask.setMapLimit(context, limit)
+                    if (task == AiTask.MAP) {
+                        AiTask.setMapLimit(context, limit)
+                        AiTask.setMapBatch(context, batch.chapters, batch.chars)
+                    }
                     editing = null
                 }) { Text(stringResource(android.R.string.ok)) }
             }, dismissButton = {

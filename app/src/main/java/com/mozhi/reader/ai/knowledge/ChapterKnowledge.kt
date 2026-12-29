@@ -30,11 +30,24 @@ data class KnowledgeCharacterRelationship(val target: String, val relation: Stri
 data class StoryBand(val first: Int, val last: Int, val fingerprint: String, val overview: String)
 
 @Serializable
-data class ChapterKnowledge(val summary: List<KnowledgeFact>, val characters: List<KnowledgeCharacter> = emptyList(), val outline: String = "", val indexTerms: List<String> = emptyList(), val bands: List<StoryBand> = emptyList(), val localSourceOnly: Boolean = false, val userEdited: Boolean = false) {
+data class ChapterKnowledge(val summary: List<KnowledgeFact>, val characters: List<KnowledgeCharacter> = emptyList(), val outline: String = "", val indexTerms: List<String> = emptyList(), val bands: List<StoryBand> = emptyList(), val localSourceOnly: Boolean = false, val userEdited: Boolean = false,
+    val batchEnd: Int? = null, val batchOffset: Int = 0) {
     val readableOutline: String get() = outline.ifBlank { summary.joinToString("\n\n") { it.text } }
 }
 
-data class VisibleChapterKnowledge(val entry: ChapterKnowledgeEntity, val content: ChapterKnowledge)
+data class VisibleChapterKnowledge(val entry: ChapterKnowledgeEntity, val content: ChapterKnowledge,
+    val excerptsOnly: Boolean = false) {
+    /** A chapter's quotes are local. Its generated prose and labels saw the entire request. */
+    fun within(scope: ReadingScope): VisibleChapterKnowledge? {
+        if (!ChapterKnowledgeCodec.allowsSource(scope, entry.chapterIndex, entry.sourceEnd)) return null
+        val last = content.batchEnd ?: return this
+        if (last < entry.chapterIndex || content.batchOffset <= 0) return null
+        if (scope.allowsPosition(last, content.batchOffset)) return this
+        val quotes = content.summary.sortedBy { it.start }.map { it.copy(text = it.quote) }
+        return copy(content = ChapterKnowledge(quotes, outline = quotes.joinToString("\n") { "「${it.quote}」" }),
+            excerptsOnly = true)
+    }
+}
 
 internal data class KnowledgePart(val start: Int, val text: String)
 
@@ -78,6 +91,22 @@ internal object ChapterKnowledgeCodec {
             catch (_: Exception) { throw IllegalArgumentException("整理结果格式不完整，请重试") }
         require(draft.summary.size in 1..8 && draft.characters.size <= 16) { "整理结果条目过多或缺少摘要" }
         return ChapterKnowledge(draft.summary.map { verify(it, part) }, verifyCharacters(draft.characters, part), validateOutline(draft.outline, maxOutlineChars), draft.indexTerms.asSequence().map { it.trim() }.filter { it.length in 1..40 && part.text.contains(it) }.distinct().take(18).toList())
+    }
+
+    /** Keep good, uniquely located evidence even if another item in the same row is malformed. */
+    fun parseBatch(row: JsonObject, part: KnowledgePart): ChapterKnowledge {
+        fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val outline = validateOutline(requireNotNull(row.string("outline")))
+        val facts = requireNotNull(row["summary"] as? JsonArray).take(8).mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            val fact = DraftFact(obj.string("text") ?: return@mapNotNull null, obj.string("quote") ?: return@mapNotNull null)
+            try { verify(fact, part) } catch (_: IllegalArgumentException) { null }
+        }.distinctBy { it.start to it.end }
+        require(facts.isNotEmpty())
+        val terms = (row["indexTerms"] as? JsonArray).orEmpty().mapNotNull {
+            (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim()
+        }.filter { it.length in 1..40 && part.text.contains(it) }.distinct().take(18)
+        return ChapterKnowledge(facts, outline = outline, indexTerms = terms)
     }
 
     fun parseCharacters(raw: String, part: KnowledgePart): List<KnowledgeCharacter> {
@@ -267,7 +296,7 @@ internal object ChapterKnowledgeCodec {
         if (!content.userEdited && entry.sourceEnd == 0) return null
         val facts = content.summary + content.characters.flatMap { it.facts }
         if ((!content.userEdited && facts.isEmpty()) || facts.any { it.start < 0 || it.end <= it.start || it.end > entry.sourceEnd || it.end - it.start != it.quote.length }) return null
-        return VisibleChapterKnowledge(entry, content)
+        return VisibleChapterKnowledge(entry, content).within(scope)
     }
 
     fun hash(text: String): String = MessageDigest.getInstance("SHA-256")

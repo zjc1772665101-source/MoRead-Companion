@@ -22,6 +22,7 @@ internal class ProactiveAnnotationCommitStore(private val database: MoReadDataba
         text: String,
         updatedJob: ProactiveAnnotationJobEntity,
         now: Long,
+        sourceEnd: Int = peer.sourceEnd,
         contextValid: () -> Boolean
     ): ProactiveAnnotationCommit? = withContext(NonCancellable) {
         try {
@@ -36,7 +37,10 @@ internal class ProactiveAnnotationCommitStore(private val database: MoReadDataba
                         updatedJob.sourceRevision)?.id != updatedJob.id) return@withTransaction null
                 dao.insertReply(AnnotationReplyEntity(
                     annotationId = peer.annotationId, personaId = updatedJob.personaId, replyToId = null,
-                    contentMarkdown = text, createdAt = now
+                    contentMarkdown = text, createdAt = now,
+                    mediaJson = com.mozhi.reader.ai.agent.discussionReplyProvenance(
+                        com.mozhi.reader.core.retrieval.ReadingScope.upto(updatedJob.chapterIndex,
+                            maxOf(sourceEnd, peer.sourceEnd, peer.end)))
                 ))
                 jobs.update(updatedJob)
                 if (!contextValid()) throw ContextExpired()

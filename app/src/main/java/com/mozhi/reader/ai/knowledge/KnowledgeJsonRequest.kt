@@ -101,7 +101,7 @@ class KnowledgeJsonRequest @Inject constructor(private val limiter: KnowledgeReq
          * 按「有没有在出字」限时地收完一次流：首个增量 [FIRST_DELTA_MS]、相邻增量 [IDLE_MS]、总共 [ROUND_MS]。
          * [onDelta] 在调用方协程里执行，可以安全地改局部状态；不要在里面 emit 到外层 Flow。
          */
-        suspend fun collectWatched(stream: Flow<ChatDelta>, onDelta: (ChatDelta) -> Unit) {
+        suspend fun collectWatched(stream: Flow<ChatDelta>, onDelta: suspend (ChatDelta) -> Unit) {
             val run = kotlinx.coroutines.currentCoroutineContext()[MapRun]
             val usage = com.mozhi.reader.ai.client.ChatUsageAccumulator()
             var success = false
@@ -116,10 +116,14 @@ class KnowledgeJsonRequest @Inject constructor(private val limiter: KnowledgeReq
             }
         }
 
-        private suspend fun collectStream(stream: Flow<ChatDelta>, onDelta: (ChatDelta) -> Unit) {
+        private suspend fun collectStream(stream: Flow<ChatDelta>, onDelta: suspend (ChatDelta) -> Unit) {
             val finished = withTimeoutOrNull(ROUND_MS) {
                 coroutineScope {
-                    val deltas = produce { stream.collect { send(it) } }
+                    // Drain completed rows before propagating a terminal transport error.
+                    val deltas = produce(capacity = 256) {
+                        try { stream.collect { send(it) } }
+                        catch (e: Exception) { channel.close(e) }
+                    }
                     var first = true
                     while (true) {
                         val next = withTimeoutOrNull(if (first) FIRST_DELTA_MS else IDLE_MS) { deltas.receiveCatching() }

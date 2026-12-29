@@ -63,6 +63,12 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import javax.inject.Inject
+import com.mozhi.reader.core.library.ChapterRelocation
+import com.mozhi.reader.core.library.indexedTxtSource
+import com.mozhi.reader.feature.importer.AiChapterRuleAgent
+import kotlinx.coroutines.cancelAndJoin
+import com.mozhi.reader.core.datastore.todayCap
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -71,6 +77,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.combine
+import com.mozhi.reader.core.datastore.ReaderAnnotationBudget
+import com.mozhi.reader.core.datastore.readerBudget
+import com.mozhi.reader.core.datastore.readingDays
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -79,7 +90,6 @@ import com.mozhi.reader.core.dictionary.*
 import com.mozhi.reader.ai.client.*
 import com.mozhi.reader.core.database.entity.ModelRole
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ensureActive
 
 @HiltViewModel
 class ReaderViewModel @Inject constructor(
@@ -103,6 +113,25 @@ class ReaderViewModel @Inject constructor(
     private val translationClients: AiClientFactory
 ) : ViewModel(), ReaderContentController.Listener {
     private val bookId: Long = savedStateHandle.requireBookId()
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    internal val readerBudget by lazy {
+        readingDays().flatMapLatest { date ->
+            val since = date.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            combine(settingsRepository.companionAutonomySettings, settingsRepository.dailyCounts(date.toEpochDay()),
+                annotationRepository.observeProactiveCreatedSince(since)) { policy, counts, rows ->
+                policy.readerBudget(bookId, date.toEpochDay(), maxOf(counts.first, rows), counts.second)
+            }
+        }
+    }
+
+    internal fun raiseToday(request: ReaderAnnotationBudget, extra: Int) {
+        viewModelScope.launch {
+            try { settingsRepository.raiseToday(request, extra) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { eventChannel.send(ReaderEvent.ShowLocalizedMessage(UiText.of(R.string.budget_save_failed))) }
+        }
+    }
 
     // 首帧就用热缓存里的真实设置：默认值画一帧再换纸色，进场会可见地跳一下。
     private val mutableState = MutableStateFlow(
@@ -216,7 +245,9 @@ class ReaderViewModel @Inject constructor(
     private fun observeAnnotationNotices() {
         viewModelScope.launch {
             settingsRepository.companionAutonomySettings.collect { autonomy ->
-                if (!autonomy.noticeActiveFor(bookId)) dismissAnnotationNotice()
+                if (autonomy.annotationNotice == com.mozhi.reader.core.datastore.ProactiveAnnotationNotice.OFF ||
+                    !autonomy.annotationDwell && mutableState.value.annotationNotice?.anchoredAnnotationId != null)
+                    dismissAnnotationNotice()
             }
         }
         viewModelScope.launch {
@@ -227,7 +258,7 @@ class ReaderViewModel @Inject constructor(
                 if (result.personaId !in autonomy.annotationPersonasFor(annotationScheduler.currentReadingPersona())) return@collect
                 val text = if (result.dailyBudgetExhausted) {
                     if (!readerVisible || !autonomy.noticeActiveFor(bookId)) return@collect
-                    dailyAnnotationBudgetNotice(autonomy.annotationLimitsFor(bookId).dailyMax)
+                    dailyAnnotationBudgetNotice(autonomy.todayCap(bookId, false))
                 } else {
                     if (autonomy.annotationDwell) return@collect
                     if (!annotationNoticeEligible(autonomy, result.createdCount, readerVisible, bookId)) return@collect
@@ -830,7 +861,7 @@ class ReaderViewModel @Inject constructor(
         snapshot: com.mozhi.reader.feature.reader.engine.ReaderVisibleReadSnapshot,
         isCurrent: () -> Boolean
     ) {
-        if (!readerVisible || !isCurrent()) return
+        if (publishingSplit || !readerVisible || !isCurrent()) return
         val epoch = readerVisibilityEpoch
         val chapterIndex = snapshot.chapterIndex
         val source = snapshot.source
@@ -868,27 +899,29 @@ class ReaderViewModel @Inject constructor(
                 // On a page flip merely track the viewport. Prefer an existing, grounded thought;
                 // only an opted-in, sustained dwell with no such thought may ask the shared worker.
                 val preferences = settingsRepository.companionAutonomySettings.first()
-                if (!preferences.annotationDwell || !preferences.noticeActiveFor(bookId) || !mutableState.value.showAiAnnotations) return@launch
+                if (!preferences.annotationDwell || preferences.annotationNotice == com.mozhi.reader.core.datastore.ProactiveAnnotationNotice.OFF ||
+                    !mutableState.value.showAiAnnotations) return@launch
                 val startPoint = displayStart ?: return@launch
                 val firstAnchor = ReaderTextAnchors.create(body, startPoint, startPoint, mode)
                 val sourceStart = sourceOffsetForCapturedPresentation(displayStart, firstAnchor, source) ?: return@launch
                 mutableState.update { it.copy(visibleSourceStart = sourceStart) }
                 annotationScheduler.noteViewport(bookId,chapterIndex,sourceStart,sourceEnd)
-                delay(4_500)
+                delay(2_500)
                 fun stillHere() = readerVisible && readerVisibilityEpoch == epoch && mode == conversionMode && isCurrent()
                     && mutableState.value.showAiAnnotations
                 if (!stillHere()) return@launch
                 val ids = preferences.annotationPersonasFor(annotationScheduler.currentReadingPersona()).toSet()
                 val shown=settingsRepository.seenDwellNotes(bookId)
                 val existing = StoryDwellGate.choose(uiState.value.annotations,ids,chapterIndex,sourceStart,sourceEnd,shown)
-                if (existing == null && preferences.annotationLiveDecision && stillHere())
+                if (existing == null && preferences.annotationLiveDecision && preferences.noticeActiveFor(bookId) && stillHere())
                     annotationScheduler.requestLiveDecision(bookId,chapterIndex,sourceStart,sourceEnd)
                 val note = existing ?: kotlinx.coroutines.withTimeoutOrNull(if (preferences.annotationLiveDecision) 65_000L else 18_000L) {
                     uiState.first { state -> StoryDwellGate.choose(state.annotations, ids, chapterIndex, sourceStart, sourceEnd, shown) != null }
                         .let { StoryDwellGate.choose(it.annotations, ids, chapterIndex, sourceStart, sourceEnd, shown) }
                 } ?: return@launch
+                if (note.endCharOffset > sourceStart + (sourceEnd - sourceStart) / 2) delay(3_000)
                 val latest = settingsRepository.companionAutonomySettings.first()
-                if (!stillHere() || !latest.annotationDwell || !latest.noticeActiveFor(bookId) ||
+                if (!stillHere() || !latest.annotationDwell || latest.annotationNotice == com.mozhi.reader.core.datastore.ProactiveAnnotationNotice.OFF ||
                     note.personaId !in latest.annotationPersonasFor(annotationScheduler.currentReadingPersona())) return@launch
                 val persona = annotationScheduler.dwellPersona(note.personaId ?: return@launch) ?: return@launch
                 if (!stillHere() || !settingsRepository.claimDwell(bookId, note.id, System.currentTimeMillis()) || !stillHere()) return@launch
@@ -929,6 +962,7 @@ class ReaderViewModel @Inject constructor(
      * later) cannot cancel the final write — otherwise the last page turn would be lost.
      */
     fun flushProgress() {
+        if (publishingSplit) return
         progressSaveJob?.cancel()
         val chapterIndex = contentController.chapterIndex
         val charOffset = contentController.charOffset
@@ -1470,50 +1504,71 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    /** Rebuilds a TXT book's chapter table from the current local text. */
-    fun reidentifyChapters(customRegex: String) {
-        if (!sourceEditAllowed()) return
-        viewModelScope.launch {
-            runCatching {
-                val book = requireNotNull(libraryRepository.getBook(bookId)) { "书籍不存在" }
-                require(book.sourceType == BookSourceType.TXT) { "当前仅支持重新识别 TXT 书籍的章节" }
-                val existing = libraryRepository.getChapters(bookId)
-                val source = com.mozhi.reader.core.library.reconstructTxtSource(existing.map { chapter ->
-                    EditableChapterDraft(chapter.chapterIndex, chapter.title, chapter.href,
-                        libraryRepository.readChapterTextStrict(bookId, chapter))
-                })
-                val split = customRegex.trim().takeIf(String::isNotBlank)
-                    ?.let { regex ->
-                        chapterSplitter.splitWithCustomRegex(source, regex)
-                            ?: error("该表达式没有识别到足够的章节")
-                    }
-                    ?: chapterSplitter.chooseBest(source, tocRuleLoader.rules)
-                require(split.chapters.isNotEmpty()) { "没有识别到可用章节" }
-                libraryRepository.replaceBookChapters(
-                    bookId = bookId,
-                    chapters = split.chapters.mapIndexed { index, chapter ->
-                        EditableChapterDraft(
-                            index = index,
-                            title = chapter.title.ifBlank { "第 ${index + 1} 章" },
-                            href = "reader-reidentified/${index + 1}",
-                            body = chapter.content
-                        )
-                    }
-                )
-                refreshTextWindow(0, 0)
-                split
-            }.onSuccess { split ->
-                eventChannel.send(
-                    ReaderEvent.ShowMessage(
-                        "已重新识别 ${split.chapters.size} 章（${split.rule?.name ?: "自动分节"}）"
-                    )
-                )
-            }.onFailure { error ->
-                eventChannel.send(
-                    ReaderEvent.ShowMessage("重新识别章节失败：${error.message ?: "未知错误"}")
-                )
+    internal data class SplitPreview(
+        val plan: ChapterRelocation, val reason: LibraryRepository.CopyReason?,
+        val regex: String, val explanation: String?, val revision: String
+    )
+
+    internal suspend fun previewChapters(regex: String, ai: Boolean, attempt: (Int) -> Unit): SplitPreview {
+        check(sourceEditAllowed())
+        return withContext(Dispatchers.IO) {
+            val book = requireNotNull(libraryRepository.getBook(bookId))
+            require(book.sourceType == BookSourceType.TXT)
+            val revision = libraryRepository.bookTextRevision(bookId)
+            val before = libraryRepository.getChapters(bookId).mapIndexed { index, row ->
+                ensureActive()
+                check(index == row.chapterIndex)
+                EditableChapterDraft(index, row.title, row.href, libraryRepository.readChapterTextStrict(bookId, row))
             }
+            val source = indexedTxtSource(before)
+            val proposal = if (ai) AiChapterRuleAgent.proposeForReader(translationClients, source.text,
+                before.size, chapterSplitter, attempt) else null
+            val rule = proposal?.regex ?: regex.trim()
+            val split = if (rule.isBlank()) chapterSplitter.indexBest(source.text, tocRuleLoader.rules, { ensureActive() })
+                else requireNotNull(chapterSplitter.indexWithCustomRegex(source.text, rule) { ensureActive() }) {
+                    "该表达式没有识别到足够的章节"
+                }
+            require(split.chapters.isNotEmpty())
+            val after = split.chapters.mapIndexed { index, row ->
+                EditableChapterDraft(index, row.title, "reader-reidentified/${index + 1}",
+                    source.text.substring(row.bodyStart, row.bodyEnd))
+            }
+            val plan = ChapterRelocation(before, source.starts, after, split.chapters.map { it.bodyStart })
+            check(revision == libraryRepository.bookTextRevision(bookId))
+            SplitPreview(plan, libraryRepository.copyReason(bookId, plan), rule,
+                proposal?.reason ?: split.rule?.name, revision)
         }
+    }
+
+    private var publishingSplit = false
+
+    internal suspend fun applySplit(preview: SplitPreview, suffix: String) {
+        check(!publishingSplit && sourceEditAllowed())
+        publishingSplit = true
+        try {
+            if (preview.reason == null) {
+                progressSaveJob?.cancelAndJoin()
+                visibleReadJob?.cancelAndJoin()
+                persistPosition(contentController.chapterIndex, contentController.charOffset)
+            }
+            check(preview.revision == libraryRepository.bookTextRevision(bookId))
+            withContext(kotlinx.coroutines.NonCancellable) {
+                if (preview.reason != null) {
+                    libraryRepository.saveSplitCopy(bookId, preview.plan, suffix)
+                } else {
+                    libraryRepository.replaceBookChapters(bookId, preview.plan)
+                    val book = requireNotNull(libraryRepository.getBook(bookId))
+                    lastMappedBoundary = null
+                    annotationScheduler.noteViewport(bookId, -1, 0, 0)
+                    com.mozhi.reader.core.retrieval.LiveReadingCursor.at(bookId, book.lastReadChapterIndex, 0)
+                    mutableState.update { it.copy(visibleSourceChapter = book.lastReadChapterIndex,
+                        visibleSourceStart = 0, visibleSourceEnd = 0, annotationNotice = null) }
+                    refreshTextWindow(book.lastReadChapterIndex, book.lastReadCharOffset)
+                }
+                eventChannel.send(ReaderEvent.ShowLocalizedMessage(UiText.of(
+                    if (preview.reason == null) R.string.resplit_saved else R.string.resplit_copied)))
+            }
+        } finally { publishingSplit = false }
     }
 
     private fun sourceEditAllowed(): Boolean {

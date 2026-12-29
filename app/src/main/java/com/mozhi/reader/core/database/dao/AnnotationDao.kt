@@ -16,6 +16,12 @@ data class AnnotationVisibleCounts(val total: Int, val currentChapter: Int)
 
 @Dao
 interface AnnotationDao {
+    @androidx.room.Update
+    suspend fun relocateReplies(rows: List<AnnotationReplyEntity>)
+
+    @androidx.room.Update
+    suspend fun relocateAnnotations(rows: List<AnnotationEntity>)
+
     @Query("SELECT * FROM annotations ORDER BY createdAt DESC, id DESC")
     fun observeAll(): Flow<List<AnnotationEntity>>
 

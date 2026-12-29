@@ -112,7 +112,7 @@ feature/reader/ReaderSyntaxHighlightEditor.kt	59
 feature/reader/ReaderSyntaxSheet.kt	3
 feature/reader/ReaderTableOfContents.kt	3
 feature/reader/ReaderTapZonesDialog.kt	13
-feature/reader/ReaderTextTools.kt	35
+feature/reader/ReaderTextTools.kt	28
 feature/reader/ReaderTitleStyleEditor.kt	42
 feature/reader/ReaderTitleStyleSheet.kt	26
 feature/reader/ReaderToolPage.kt	2
@@ -125,7 +125,7 @@ feature/reader/ReaderTypographyMainPanel.kt	19
 feature/reader/ReaderTypographySheet.kt	7
 feature/reader/ReaderTypographyStepper.kt	3
 feature/reader/ReaderTypographyThemePage.kt	25
-feature/reader/ReaderViewModel.kt	63
+feature/reader/ReaderViewModel.kt	53
 feature/reader/ScrollPaneHolder.kt	1
 feature/reader/TextCleanupPreviewDialog.kt	10
 feature/reader/TextReplacementRuleAgent.kt	11

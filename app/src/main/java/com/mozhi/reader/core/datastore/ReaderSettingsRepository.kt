@@ -1248,8 +1248,11 @@ class ReaderSettingsRepository @Inject constructor(
      * 应用替用户花钱这件事必须他先点头。
      */
     val companionAutonomySettings: Flow<CompanionAutonomySettings> =
-        dataStore.data.map { preferences ->
+        dataStore.data.map { preferences -> autonomyFrom(preferences) }
+
+    private fun autonomyFrom(preferences: androidx.datastore.preferences.core.Preferences) =
             CompanionAutonomySettings(
+                dayBoosts = preferences[bonusKey].orEmpty(),
                 voiceRepliesEnabled = preferences[Keys.CompanionVoiceReplies] ?: false,
                 imageRepliesEnabled = preferences[Keys.CompanionImageReplies] ?: false,
                 proactiveAnnotationsEnabled =
@@ -1277,7 +1280,6 @@ class ReaderSettingsRepository @Inject constructor(
                     .mapNotNull { it.toLongOrNull()?.takeIf { id -> id > 0 } }.toSet(),
                 annotationPrompts = ProactiveAnnotationPrompts.decode(preferences[Keys.CompanionAnnotationPrompts])
             )
-        }
 
     suspend fun setCompanionVoiceReplies(value: Boolean) {
         dataStore.edit { it[Keys.CompanionVoiceReplies] = value }
@@ -1322,12 +1324,34 @@ class ReaderSettingsRepository @Inject constructor(
         }
     }
 
+    internal fun dailyCounts(day: Long) = dataStore.data.map { p ->
+        val count = if (p[longPreferencesKey("proactive_annotation_epoch_day")] == day)
+            p[intPreferencesKey("proactive_annotation_daily_count")] ?: 0 else 0
+        count to if (p[liveDay] == day) p[liveCount] ?: 0 else 0
+    }.distinctUntilChanged()
+
+    internal suspend fun raiseToday(request: ReaderAnnotationBudget, extra: Int) {
+        require(extra in 1..(request.maximum - maxOf(request.cap, request.used)))
+        dataStore.edit { p ->
+            check(java.time.LocalDate.now().toEpochDay() == request.day)
+            val settings = autonomyFrom(p)
+            check(settings.annotationEnabledFor(request.bookId))
+            check(settings.todayCap(request.bookId, request.decisions, request.day) == request.cap)
+            val daily = settings.annotationLimitsFor(request.bookId).dailyMax
+            val base = if (request.decisions) minOf(settings.decisionCap, daily.takeIf { it >= 0 } ?: Int.MAX_VALUE) else daily
+            val prefix = "${request.day}:${request.bookId}:${request.decisions}:$base:"
+            val next = maxOf(request.used, request.cap) + extra
+            val records = settings.dayBoosts
+            p[bonusKey] = records.filter { it.startsWith("${request.day}:") && !it.startsWith(prefix) }.toSet() + "$prefix$next"
+        }
+    }
+
     /** Reserve before a paid decision even if it stays quiet. Store only source hashes. */
     suspend fun claimLiveDecision(bookId: Long, identity: String, cap: Int, now: Long, pauseMs: Long = LiveCadence.BALANCED.pauseMs): Boolean {
         val seen=stringPreferencesKey("companion_live_seen_"+bookId)
         val clock=longPreferencesKey("companion_live_last")
-        val dayKey=longPreferencesKey("companion_live_day")
-        val countKey=intPreferencesKey("companion_live_count")
+        val dayKey=liveDay
+        val countKey=liveCount
         val today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay()
         var claimed=false
         dataStore.edit { p ->
@@ -1353,7 +1377,7 @@ class ReaderSettingsRepository @Inject constructor(
         dataStore.edit { pref ->
             val ids = pref[key].orEmpty().split(',').mapNotNull(String::toLongOrNull)
             val previous = pref[time] ?: 0L
-            if (annotationId !in ids && (previous <= 0 || now < previous || now-previous >= 90_000L)) {
+            if (annotationId !in ids && (previous <= 0 || now < previous || now-previous >= 12_000L)) {
                 pref[key] = (ids.takeLast(511) + annotationId).joinToString(",")
                 pref[time] = now
                 claimed = true

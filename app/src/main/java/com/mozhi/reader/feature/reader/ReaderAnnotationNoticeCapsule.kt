@@ -1,6 +1,13 @@
 package com.mozhi.reader.feature.reader
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.res.stringResource
+import com.mozhi.reader.R
+import com.mozhi.reader.core.database.entity.PersonaEntity
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -50,11 +57,32 @@ fun ReaderAnnotationNoticeCapsule(
     val anchorVisible = anchoredAnnotationId == null || (target.value?.id == anchoredAnnotationId && StoryDwellGate.noticeAnchorVisible(
         annotations.firstOrNull { it.id == anchoredAnnotationId }, visibleChapter, visibleStart, visibleEnd
     ))
-    LaunchedEffect(result, anchorVisible) {
-        if (anchorVisible) delay(5_000)
+    val timeout = if (anchoredAnnotationId != null) 8500L else 5000L
+    val accessibleTimeout = androidx.compose.ui.platform.LocalAccessibilityManager.current
+        ?.calculateRecommendedTimeoutMillis(timeout, containsText = true, containsControls = true) ?: timeout
+    LaunchedEffect(result, anchorVisible, anchoredAnnotationId) {
+        if (anchorVisible) delay(accessibleTimeout)
         dismiss.value()
     }
     if (!anchorVisible) return
+    if (anchoredAnnotationId != null) {
+        val note = target.value ?: return
+        Surface(shape = MaterialTheme.shapes.large, color = palette.glassStrong, contentColor = palette.onBackground,
+            border = BorderStroke(1.dp, palette.glassBorder), modifier = modifier.widthIn(max = 420.dp)) {
+            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).clickable(onClickLabel = stringResource(R.string.reader_note_peek)) {
+                    view.value(note); dismiss.value()
+                }.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    PersonaAvatarImage(result.personaName, result.avatarPath, Modifier.size(24.dp))
+                    Text(note.note.trim(), style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+                TextButton(onClick = { dismiss.value() }) { Text(stringResource(R.string.reader_note_close), color = palette.muted) }
+            }
+        }
+        return
+    }
     Surface(
         shape = RoundedCornerShape(50),
         color = palette.glassStrong,
@@ -78,6 +106,31 @@ fun ReaderAnnotationNoticeCapsule(
                 TextButton(onClick = { target.value?.let { view.value(it) }; dismiss.value() }) {
                     Text("查看", color = palette.accent)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ReaderNotePeek(notes: List<AnnotationEntity>, personas: List<PersonaEntity>, palette: ReaderPalette,
+    modifier: Modifier, onDiscuss: () -> Unit, onDismiss: () -> Unit) {
+    androidx.activity.compose.BackHandler(onBack = onDismiss)
+    Surface(modifier.widthIn(max = 420.dp), color = palette.glassStrong, contentColor = palette.onBackground,
+        border = BorderStroke(1.dp, palette.glassBorder), shape = MaterialTheme.shapes.large) {
+        Column(Modifier.heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * .38f).dp)
+            .padding(horizontal = 14.dp)) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                notes.forEach { note ->
+                    personas.firstOrNull { it.id == note.personaId }?.let { persona ->
+                        Text(persona.name, style = MaterialTheme.typography.labelMedium, color = palette.accent)
+                    }
+                    Text(note.note, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.reader_note_close), color = palette.muted) }
+                TextButton(onClick = onDiscuss) { Text(stringResource(R.string.reader_note_discuss), color = palette.accent) }
             }
         }
     }
