@@ -379,6 +379,9 @@
     <string name="process_failed_count">%1$d not completed</string>
     <string name="process_actions_many">%1$s and %2$d actions</string>
     <string name="process_title">Process</string>
+    <string name="story_tool_title">Review earlier events</string>
+    <string name="story_tool_action">Look up chapter summaries</string>
+    <string name="story_tool_description">Find clues in saved chapters and review outlines and source passages</string>
     <string name="settings_chat_display">Chat display</string>
     <string name="settings_chat_display_summary">Process view, suggested replies, bubbles and usage</string>
     <string name="settings_process_section">Tool calls and reasoning</string>

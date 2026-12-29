@@ -374,6 +374,9 @@
     <string name="process_failed_count">%1$d 个未完成</string>
     <string name="process_actions_many">%1$s 等 %2$d 项操作</string>
     <string name="process_title">执行过程</string>
+    <string name="story_tool_title">回查故事前情</string>
+    <string name="story_tool_action">查找章节梗概</string>
+    <string name="story_tool_description">从已整理的章节中查找线索、展开大纲与原文依据</string>
     <string name="settings_chat_display">聊天显示</string>
     <string name="settings_chat_display_summary">过程显示、建议回复、多气泡与用量</string>
     <string name="settings_process_section">工具调用与思考过程</string>

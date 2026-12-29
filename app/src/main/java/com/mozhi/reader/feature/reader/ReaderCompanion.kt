@@ -271,7 +271,7 @@ private fun String.isSuccessfulToolResult(): Boolean {
 internal fun toolDisplayName(name: String): String = when (name) {
     "get_reading_progress" -> "查询阅读进度"
     "search_book" -> "检索书中原文"
-    "read_story_memory" -> "回查故事前情"
+    "read_story_memory" -> com.mozhi.reader.ai.agent.ReadStoryMemoryTool.DISPLAY_NAME
     "read_book_section" -> "读取指定已读章节"
     "recall_memory" -> "回忆过往交流"
     "add_annotation" -> "添加批注"

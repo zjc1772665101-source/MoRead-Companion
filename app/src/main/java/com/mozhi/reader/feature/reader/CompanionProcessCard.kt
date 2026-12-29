@@ -133,9 +133,7 @@ internal fun CompanionProcessCard(
     val failed = steps.any { it.state == AgentStepState.FAILED }
     val headlineTool = steps.lastOrNull { it.state == AgentStepState.RUNNING }
         ?: steps.singleOrNull()
-    val headlinePresentation = headlineTool?.let {
-        companionToolPresentation(it.toolName, it.displayName)
-    }
+    val headlinePresentation = headlineTool?.let { stepPresentation(it) }
 
     Surface(
         color = palette.glass,
@@ -323,9 +321,7 @@ private fun StepRail(steps: List<AgentExecutionStep>, palette: ReaderPalette, di
 
 @Composable
 private fun StepRow(step: AgentExecutionStep, palette: ReaderPalette, display: CompanionProcessDisplay) {
-    val presentation = remember(step.toolName, step.displayName) {
-        companionToolPresentation(step.toolName, step.displayName)
-    }
+    val presentation = stepPresentation(step)
     val summary = remember(step.toolName, step.arguments) {
         ToolCallSummary.summarize(step.toolName, step.arguments)
     }
@@ -428,9 +424,7 @@ private fun DetailedStepList(steps: List<AgentExecutionStep>, palette: ReaderPal
 
 @Composable
 private fun DetailedStepLine(step: AgentExecutionStep, palette: ReaderPalette, display: CompanionProcessDisplay) {
-    val presentation = remember(step.toolName, step.displayName) {
-        companionToolPresentation(step.toolName, step.displayName)
-    }
+    val presentation = stepPresentation(step)
     val summary = remember(step.toolName, step.arguments) {
         ToolCallSummary.summarize(step.toolName, step.arguments)
     }
@@ -531,6 +525,19 @@ internal fun processStepGroups(steps: List<AgentExecutionStep>): List<List<Agent
         it.name in ConcurrencySafeTools.NAMES
     }.map { batch -> batch.map(steps::get) }
 
+@Composable
+private fun stepPresentation(step: AgentExecutionStep): CompanionToolPresentation {
+    if (step.toolName == "read_story_memory") return CompanionToolPresentation(
+        stringResource(R.string.story_tool_title),
+        stringResource(R.string.story_tool_action),
+        stringResource(R.string.story_tool_description),
+        CompanionToolIcon.MEMORY
+    )
+    return remember(step.toolName, step.displayName) {
+        companionToolPresentation(step.toolName, step.displayName)
+    }
+}
+
 /** 折叠态那一行：正在跑时说当下在干什么（并行时说同时在跑几项），跑完了说一共干了什么。 */
 @Composable
 private fun processHeadline(
@@ -539,13 +546,13 @@ private fun processHeadline(
     isLive: Boolean
 ): String {
     val running = steps.filter { it.state == AgentStepState.RUNNING }
-    val runningActions = running.map { companionToolPresentation(it.toolName, it.displayName).action }.distinct()
+    val runningActions = running.map { stepPresentation(it).action }.distinct()
     val runningOne = stringResource(R.string.process_running_one, runningActions.firstOrNull().orEmpty())
     val runningMany = stringResource(R.string.process_running_many, runningActions.take(2).joinToString(" · "), running.size)
     val thinking = stringResource(R.string.process_thinking)
     val failedCount = steps.count { it.state == AgentStepState.FAILED }
     val actions = steps
-        .map { companionToolPresentation(it.toolName, it.displayName).action }
+        .map { stepPresentation(it).action }
         .distinct()
     val thought = stringResource(R.string.process_thought)
     val failedLabel = stringResource(R.string.process_failed_count, failedCount)

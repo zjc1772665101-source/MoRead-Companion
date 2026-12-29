@@ -167,12 +167,12 @@ class BookTextStore @Inject constructor(
 
     private data class CacheKey(val bookId: Long, val byteOffset: Long, val byteLength: Int)
 
-    private companion object {
-        const val BOOKS_DIRECTORY = "book-text"
-        const val TEXT_FILE_NAME = "text.mz"
-        const val DECODED_CACHE_SIZE = 3
+    internal companion object {
+        private const val BOOKS_DIRECTORY = "book-text"
+        private const val TEXT_FILE_NAME = "text.mz"
+        private const val DECODED_CACHE_SIZE = 3
         const val MAX_STRICT_CHAPTER_BYTES = 8 * 1024 * 1024
-        const val MAX_REVISION_BYTES = 128L * 1024 * 1024
+        private const val MAX_REVISION_BYTES = 128L * 1024 * 1024
     }
 }
 

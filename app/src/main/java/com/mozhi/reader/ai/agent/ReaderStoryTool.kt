@@ -20,7 +20,8 @@ internal class ReadStoryMemoryTool(
     private val frozenScope: ReadingScope,
     private val currentScope: suspend () -> ReadingScope
 ) : AgentTool {
-    override val displayName = "回查故事前情"
+    companion object { const val DISPLAY_NAME = "回查故事前情" }
+    override val displayName = DISPLAY_NAME
     override val spec = ToolSpec("read_story_memory",
         "查询已整理的前情，不生成新章纲、不代替原文。overview 返回短摘要、合卷、缺失章节；index 按人物、线索或事件查候选章；detail 展开指定章的详细大纲和原文证据。章号从1开始。索引无命中、缺章或证据冲突时用 search_book 扩大检索 / read_book_section 核对；精确定位或计数用 grep_book。概括已读剧情先 overview，再补齐缺章；不要重复通读已有完整大纲的正文。",
         buildJsonObject {

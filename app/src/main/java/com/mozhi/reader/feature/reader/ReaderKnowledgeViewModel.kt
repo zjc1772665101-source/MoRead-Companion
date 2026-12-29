@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+private const val ACTION_FAILED = "操作失败，请重试"
+
 data class KnowledgeUiState(
     val bookId: Long = 0, val snapshot: KnowledgeSnapshot = KnowledgeSnapshot(), val loading: Boolean = true,
     val characters: BookCharactersSnapshot = BookCharactersSnapshot(),
@@ -146,7 +148,7 @@ class ReaderKnowledgeViewModel @Inject constructor(
                 if (acceptsLocation(event)) locations.send(event)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
-                if (binding == generation) update(book) { it.copy(error = error.message ?: "无法核对原文，请重试") }
+                if (binding == generation) update(book) { it.copy(error = error.message ?: ACTION_FAILED) }
             }
         }
     }
@@ -158,7 +160,7 @@ class ReaderKnowledgeViewModel @Inject constructor(
         viewModelScope.launch {
             try { block(book) }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { if (binding == generation) update(book) { it.copy(error = error.message ?: "操作失败，请重试") } }
+            catch (error: Exception) { if (binding == generation) update(book) { it.copy(error = error.message ?: ACTION_FAILED) } }
         }
     }
 

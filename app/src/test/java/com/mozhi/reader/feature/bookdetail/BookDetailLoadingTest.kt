@@ -26,7 +26,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
@@ -86,8 +88,14 @@ class BookDetailLoadingTest {
     }
 
     @After fun cleanup() {
-        model?.viewModelScope?.cancel()
-        Dispatchers.resetMain()
+        try {
+            // Flow producers on Default may resume their parent on Main during cancellation.
+            model?.viewModelScope?.coroutineContext?.job?.let { job ->
+                runBlocking { withTimeout(5_000) { job.cancelAndJoin() } }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     private fun model() = BookDetailViewModel(SavedStateHandle(mapOf("bookId" to 1L)),

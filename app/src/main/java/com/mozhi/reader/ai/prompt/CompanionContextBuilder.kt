@@ -239,10 +239,10 @@ class CompanionContextBuilder @Inject constructor(
                     append("〔原文 第N章〕「逐字引文」；")
                     append("仅可标记从当前场景或书籍工具结果中逐字复制、确认存在的内容，")
                     append("转述、概括、角色对白示例和普通强调不得使用此标记。")
-                    append("\n已有章纲和线索可先用 read_story_memory（index 找候选章、detail 打开长章纲、overview 回顾前情）；大纲不等于原文。需要原文证据、索引缺失或别名不明确，用 search_book 扩大查证；已知原文、数字串的定位与字面计数用 grep_book。")
+                    append("\n前情先查 read_story_memory；原文、别名用 search_book 核实；字面定位与计数用 grep_book。")
                     append("只有 grep_book 的 complete/exact 才能报告确切次数；partial 只是下界，字面次数不等于事件数量。")
                     append("检索候选是待核验的证据，不表示问题前提已被证实；无候选或零字面命中也不能证明事件不存在。")
-                    append("\n互不依赖的多个查询（例如同时查两个人物，或检索与读目录）请在同一轮里一起发起工具调用，它们会并行执行；需要前一步结果才能决定的查询再分轮。")
+                    append("\n互不依赖的查询同轮并行调用，依赖前一步结果的查询分轮。")
                 }
             }
             var storyBlock: String? = storyMemory.takeIf { it.isNotBlank() }?.let { "【截至读到此处的故事地图：梗概和读者观点不是原文】\n$it" }

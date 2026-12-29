@@ -62,7 +62,10 @@ class StoryMapResumeTest {
                 completed += chapter
             }, { saved += it }, { true }, { 3 })
         }
-        assertSame(failure, result.exceptionOrNull())
+        // Coroutine stack-trace recovery may copy the exception and retain the original as cause.
+        val thrown = requireNotNull(result.exceptionOrNull())
+        assertEquals(failure.javaClass, thrown.javaClass)
+        assertSame(failure, thrown.cause ?: thrown)
         assertEquals(listOf(0), saved)
         assertEquals(setOf(1, 2), completed)
     }

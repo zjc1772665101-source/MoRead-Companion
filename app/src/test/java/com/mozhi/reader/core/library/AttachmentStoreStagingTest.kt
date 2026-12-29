@@ -26,7 +26,8 @@ class AttachmentStoreStagingTest {
         }
         val store = AttachmentStore(context)
         val source = temporary.newFile("selection.txt")
-        val bytes = ByteArray(AttachmentStore.MAX_TEXT_FILE_BYTES) { (it % 251).toByte() }
+        // Pin the documented 200 KiB boundary independently of the implementation.
+        val bytes = ByteArray(200 * 1024) { (it % 251).toByte() }
         source.writeBytes(bytes)
         val previous = requireNotNull(store.saveTextFile(7, Uri.fromFile(source), "previous.txt"))
         val otherChat = requireNotNull(store.saveTextFile(8, Uri.fromFile(source), "other.txt"))

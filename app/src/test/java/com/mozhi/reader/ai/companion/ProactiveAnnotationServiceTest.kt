@@ -329,7 +329,8 @@ class ProactiveAnnotationServiceTest {
         assertTrue(system.contains(roleplay.personality))
         assertTrue(system.contains(roleplay.speakingStyle))
         assertTrue(system.contains("先读到第三章再问我。"))
-        assertTrue(system.contains("用你自己的口吻和性格写"))
+        assertTrue(system.contains("像和熟人挨着读书"))
+        assertTrue(system.contains("让你的性格藏在你留意到的地方"))
         assertFalse(system.contains("你是随读段评编辑"))
         // 写作规则仍然完整：样式语义、防剧透与 JSON 契约一个都不能丢。
         assertTrue(system.contains("HIGHLIGHT（荧光）：金句"))

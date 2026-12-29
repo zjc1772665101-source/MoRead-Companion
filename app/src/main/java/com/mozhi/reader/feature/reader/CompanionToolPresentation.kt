@@ -50,12 +50,6 @@ internal fun companionToolPresentation(
         description = "查找已保存内容并按需续读",
         icon = CompanionToolIcon.NOTE
     )
-    "read_story_memory" -> CompanionToolPresentation(
-        title = "回查故事前情",
-        action = "查找章节梗概",
-        description = "从已整理的章节中查找线索、展开大纲与原文依据",
-        icon = CompanionToolIcon.MEMORY
-    )
     "read_book_section" -> CompanionToolPresentation(
         title = "读取章节正文",
         action = "读取命中段落",
