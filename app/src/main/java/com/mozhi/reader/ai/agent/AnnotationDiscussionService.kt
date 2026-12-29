@@ -285,7 +285,7 @@ internal fun buildDiscussionSystemPrompt(
     if (roundtable) {
         append("\n- 这是几个人轮流各说一句的闲聊：只说一个观点，两三句话，不超过 80 字；讨论串里别人的发言是别人说的，不要当成你自己的话")
     } else {
-        append("\n- 这是段落旁的讨论区，回复要短小、口语化、直接说观点，一般不超过 150 字")
+        append("\n- 先接住读者刚说的那一点。像朋友一起读书，语气自然，简单的回应可以很短，碰到微妙之处可以多聊几句，说清是哪个细节让你这样想。别写成点评或例行追问。")
     }
     append("\n- 不用 Markdown 标题和列表，像聊天一样自然")
     if (!readingScope.isWholeBook) {

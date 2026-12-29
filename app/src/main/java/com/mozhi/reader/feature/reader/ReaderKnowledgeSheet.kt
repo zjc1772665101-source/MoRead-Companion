@@ -342,9 +342,9 @@ internal fun ChapterKnowledgePanel(
             (chapter.chapterIndex < scope.maxChapterIndex || scope.maxCharOffset > 0)
     } }
     val current = eligible.firstOrNull { it.chapterIndex == currentChapterIndex } ?: eligible.lastOrNull()
-    val savedByChapter = remember(snapshot.chapters, scope) { snapshot.chapters.filter {
-        scope != null && ChapterKnowledgeCodec.allowsSource(scope, it.entry.chapterIndex, it.entry.sourceEnd)
-    }.associateBy { it.entry.chapterIndex } }
+    val savedByChapter = remember(snapshot.chapters, scope) {
+        snapshot.chapters.mapNotNull { row -> scope?.let(row::within) }.associateBy { it.entry.chapterIndex }
+    }
     var editing by remember(scope, state.bookId) { mutableStateOf<Int?>(null) }
     var overwrite by remember(scope, state.bookId) { mutableStateOf<Int?>(null) }
     fun preview(index: Int) {
@@ -435,6 +435,8 @@ internal fun ChapterKnowledgePanel(
                             }
                         }
                         if (saved != null) {
+                            if (saved.excerptsOnly) Text(stringResource(R.string.map_excerpts),
+                                style = MaterialTheme.typography.bodySmall, color = palette.muted)
                             Text(saved.content.readableOutline, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 29.sp),
                                 color = palette.onBackground)
                             var evidence by rememberSaveable(chapter.chapterIndex) { mutableStateOf(false) }

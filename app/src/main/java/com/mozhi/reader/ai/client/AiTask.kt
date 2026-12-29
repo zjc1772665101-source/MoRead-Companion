@@ -2,6 +2,7 @@ package com.mozhi.reader.ai.client
 
 import android.content.Context
 import com.mozhi.reader.R
+import com.mozhi.reader.ai.knowledge.MapBatchPolicy
 import com.mozhi.reader.core.database.entity.ModelRole
 import kotlinx.serialization.json.*
 
@@ -53,6 +54,8 @@ enum class AiTask(val role: ModelRole, val title: Int) {
         /** Only export task routing fields: never serialize an entire preferences directory. */
         internal fun backupSettings(context: Context): JsonObject = buildJsonObject {
             put("mapLimit", mapLimit(context))
+            put("mapChapters", mapBatch(context).chapters)
+            put("mapChars", mapBatch(context).chars)
             entries.forEach { task ->
                 task.modelId(context)?.let { put("${task.name}.model", it) }
                 task.effort(context)?.let { put("${task.name}.effort", it) }
@@ -75,10 +78,25 @@ enum class AiTask(val role: ModelRole, val title: Int) {
                 }
             }
             if (data != null) edit.putInt("mapLimit", (data["mapLimit"]?.jsonPrimitive?.int ?: 3).coerceIn(1, MAP_MAX))
+            val defaults = MapBatchPolicy()
+            edit.putInt("mapChapters", (data?.get("mapChapters")?.jsonPrimitive?.int ?: defaults.chapters).coerceIn(MAP_CHAPTERS))
+            edit.putInt("mapChars", (data?.get("mapChars")?.jsonPrimitive?.int ?: defaults.chars).coerceIn(MAP_CHARS))
             check(edit.commit()) { "无法还原 AI 任务设置" }
         }
 
         const val MAP_MAX = 8
+        internal val MAP_CHAPTERS = 2..4096
+        internal val MAP_CHARS = 1000..2_000_000
+        internal fun mapBatch(context: Context): MapBatchPolicy {
+            val prefs = MAP.preferences(context)
+            val defaults = MapBatchPolicy()
+            return MapBatchPolicy(prefs.getInt("mapChapters", defaults.chapters).coerceIn(MAP_CHAPTERS),
+                prefs.getInt("mapChars", defaults.chars).coerceIn(MAP_CHARS))
+        }
+        internal fun setMapBatch(context: Context, chapters: Int, chars: Int) {
+            MAP.preferences(context).edit().putInt("mapChapters", chapters.coerceIn(MAP_CHAPTERS))
+                .putInt("mapChars", chars.coerceIn(MAP_CHARS)).apply()
+        }
         fun mapLimit(context: Context) = MAP.preferences(context).getInt("mapLimit", 3).coerceIn(1,MAP_MAX)
         fun setMapLimit(context: Context, value: Int) {
             MAP.preferences(context).edit().putInt("mapLimit", value.coerceIn(1,MAP_MAX)).apply()

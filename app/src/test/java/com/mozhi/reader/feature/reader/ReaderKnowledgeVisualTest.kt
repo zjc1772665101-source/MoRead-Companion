@@ -91,7 +91,7 @@ class ReaderKnowledgeVisualTest {
             MoReadTheme { BookMapPanel(source,chapters,readerControlsPalette(readerPalette(ReaderSettings(),false)),
                 if(active.value) "正在整理 · 2 / 40 章" else "陪读前情与原文索引",active.value,true,"",
                 pause={pauses++; active.value=false},prepare={BookMapConsent(source,chapters,currentRevision)},
-                start={w,l,e,r->started=Triple(w,l,e);chosenRevision=r;active.value=true}) }
+                start={w,l,e,r,_,_->started=Triple(w,l,e);chosenRevision=r;active.value=true}) }
         }
         compose.onNodeWithText("预处理").performClick()
         compose.onNodeWithText("只整理已读").assertIsSelected()

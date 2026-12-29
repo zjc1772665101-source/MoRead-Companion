@@ -6,6 +6,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StoryMapResumeTest {
+    private suspend fun BookMapPass.run(total: Int, start: Int, progress: suspend (Int) -> Unit,
+        step: suspend (Int) -> Unit, save: (Int) -> Unit, shouldYield: () -> Boolean, window: () -> Int = { 1 }) =
+        dispatch(total, start, progress, save, shouldYield, window) { i ->
+            BookMapPass.Work(i + 1) { done -> step(i); done(i) }
+        }
+
+    @Test fun availableSlotStartsNextChapterBeforeTheSlowestFinishes() = runTest {
+        val starts = mutableMapOf<Int, Long>()
+        var cursor = 0
+        BookMapPass.run(4, 0, {}, { i ->
+            starts[i] = testScheduler.currentTime
+            kotlinx.coroutines.delay(if (i == 0) 1000L else 50L)
+        }, { cursor = it }, { false }, { 2 })
+        assertEquals(50L, starts[2])
+        assertEquals(100L, starts[3])
+        assertEquals(4, cursor)
+    }
+
     @Test fun simultaneousChaptersNeverSkipAHoleAndResumeFromStoredResults() = runTest {
         val saved = mutableSetOf<Int>()
         val billed = mutableListOf<Int>()

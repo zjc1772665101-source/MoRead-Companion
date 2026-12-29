@@ -76,8 +76,8 @@ data class ProactiveAnnotationLimits(
     companion object {
         const val UNLIMITED = -1
         // 设置页改为直接填数字后放宽：旧上界 10/50 是滑条格数的妥协，不是成本上的硬约束。
-        const val MAX_PER_CHAPTER = 99
-        const val MAX_DAILY = 999
+        const val MAX_PER_CHAPTER = 999
+        const val MAX_DAILY = 99_999
         /** 一章里图太多就不是「配图」而是画册了，也是最容易失控的一项花费。 */
         const val MAX_IMAGES_PER_CHAPTER = 6
         const val MAX_AHEAD_CHAPTERS = 5

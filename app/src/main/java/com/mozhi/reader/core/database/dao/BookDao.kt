@@ -25,6 +25,26 @@ data class BookReadSpanRow(
 
 @Dao
 interface BookDao {
+    @androidx.room.Update
+    suspend fun relocateBookmarks(rows: List<BookmarkEntity>)
+
+    @Query("""
+        SELECT EXISTS(SELECT 1 FROM notes WHERE bookId=:id AND (relatedChapterIndex IS NOT NULL OR sourceScopeChapterIndex IS NOT NULL))
+        OR EXISTS(SELECT 1 FROM illustrations WHERE bookId=:id AND chapterIndex IS NOT NULL)
+        OR EXISTS(SELECT 1 FROM ai_creations WHERE bookId=:id)
+        OR EXISTS(SELECT 1 FROM conversations c JOIN messages m ON c.id=m.conversationId WHERE c.bookId=:id)
+        OR EXISTS(SELECT 1 FROM chapter_knowledge WHERE bookId=:id)
+        OR EXISTS(SELECT 1 FROM book_character_parts WHERE bookId=:id)
+        OR EXISTS(SELECT 1 FROM book_character_guides WHERE bookId=:id)
+        OR EXISTS(SELECT 1 FROM book_character_dossiers WHERE bookId=:id)
+        OR EXISTS(SELECT 1 FROM character_looks WHERE bookId=:id)
+        OR EXISTS(SELECT 1 FROM illustration_queue WHERE bookId=:id)
+        OR EXISTS(SELECT 1 FROM audiobook_segments WHERE bookId=:id)
+        OR EXISTS(SELECT 1 FROM audiobook_chapters WHERE bookId=:id)
+        OR EXISTS(SELECT 1 FROM proactive_annotation_jobs WHERE bookId=:id)
+    """)
+    suspend fun hasDependentChapterRecords(id: Long): Boolean
+
     @Query(
         """
         SELECT * FROM books WHERE removedAt = 0

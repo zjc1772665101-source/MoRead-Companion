@@ -1,6 +1,7 @@
 package com.mozhi.reader.feature.settings
 
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mozhi.reader.ai.embedding.EmbeddingProgressTracker
@@ -88,10 +89,13 @@ class SettingsViewModel @Inject constructor(
      * 今日随读段评用量。额度用完时页面必须自己说清楚，否则用户只会看到「怎么突然不段评了」——
      * 预生成（提前 N 章）会把额度花在还没读到的章节上，更难自己对上号。
      */
-    val todayAnnotationCount: StateFlow<Int> = annotationRepository
-        .observeProactiveCreatedSince(
-            java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-        )
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val todayAnnotationCount: StateFlow<Int> = com.mozhi.reader.core.datastore.readingDays().flatMapLatest { day ->
+        kotlinx.coroutines.flow.combine(annotationRepository.observeProactiveCreatedSince(
+            day.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()), annotationQuota.observe()) { count, usage ->
+            maxOf(count, usage.annotationCount)
+        }
+    }
         .stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     /** 今日段评语音与插图的用量（含没画出来的次数）；额度按请求扣，失败必须让用户看得见。 */

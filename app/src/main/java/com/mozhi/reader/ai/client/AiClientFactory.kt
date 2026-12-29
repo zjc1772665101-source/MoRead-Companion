@@ -58,6 +58,13 @@ class AiClientFactory @Inject constructor(
         ?: if (task == AiTask.BAND) AiTask.MAP.modelId(context) else null)
 
     /** No key lookup or client construction while previewing a background job. */
+    internal suspend fun mapBudget(): Pair<Int?, Boolean> {
+        val (provider, model) = taskRoute(AiTask.MAP.role, AiTask.MAP)
+        val options = ChatOptions.fromExtraJson(mergeExtraJson(provider.extraJson, model.extraJson))
+        val effort = AiTask.MAP.effort(context) ?: configuredEffort(model.extraJson) ?: configuredEffort(provider.extraJson)
+        return options.maxTokens to (ReasoningEffort.fromWire(effort) != null)
+    }
+
     internal suspend fun routeInfo(task: AiTask): Pair<String, String> {
         val (provider, model) = taskRoute(task.role, task)
         return "${provider.name} · ${model.modelName}" to routeKey(provider, model, task.effort(context))

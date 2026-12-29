@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +27,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.res.stringResource
+import com.mozhi.reader.R
+import com.mozhi.reader.core.library.LibraryRepository.CopyReason
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,43 +44,92 @@ import com.mozhi.reader.core.datastore.ReaderTextReplacementRule
 import com.mozhi.reader.core.datastore.validationError
 
 @Composable
-fun ReidentifyChaptersSheet(
-    palette: ReaderPalette,
-    onApply: (String) -> Unit
+internal fun ReidentifyChaptersSheet(
+    palette: ReaderPalette, viewModel: ReaderViewModel, txt: Boolean,
+    onSaving: (Boolean) -> Unit, onDone: () -> Unit
 ) {
-    var customRegex by remember { mutableStateOf("") }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text("重新识别章节", style = MaterialTheme.typography.titleLarge)
-        Text(
-            "根据当前本地正文重新拆分 TXT 章节。留空会使用内置规则自动识别；填写正则后按自定义规则拆分。",
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.muted
-        )
-        OutlinedTextField(
-            value = customRegex,
-            onValueChange = { customRegex = it.take(1_000) },
-            label = { Text("自定义章节标题正则（可选）") },
-            placeholder = { Text("例如：^第[零一二三四五六七八九十百千万\\d]+[章节卷].*$") },
-            minLines = 3,
-            maxLines = 6,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Text(
-            "重新拆分后会回到第一章；原 EPUB 文件不会改写，阅读页使用新的本地章节结构。",
-            style = MaterialTheme.typography.labelSmall,
-            color = palette.muted
-        )
-        Button(
-            onClick = { onApply(customRegex) },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(if (customRegex.isBlank()) "自动重新识别" else "按自定义规则识别")
+    val scope = rememberCoroutineScope()
+    val suffix = stringResource(R.string.resplit_suffix)
+    var regex by remember { mutableStateOf("") }
+    var preview by remember { mutableStateOf<ReaderViewModel.SplitPreview?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var attempt by remember { mutableStateOf(0) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    val fallback = stringResource(R.string.resplit_error)
+    fun runAction(ai: Boolean, save: ReaderViewModel.SplitPreview? = null) {
+        if (busy) return
+        busy = true
+        attempt = 0
+        failure = null
+        preview = null
+        onSaving(save != null)
+        scope.launch {
+            try {
+                if (save != null) {
+                    viewModel.applySplit(save, suffix)
+                    onDone()
+                } else {
+                    val result = viewModel.previewChapters(regex, ai) { attempt = it }
+                    regex = result.regex
+                    preview = result
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failure = if (save != null || e is IllegalStateException && e.message == "Check failed.") fallback
+                    else e.message?.take(220) ?: fallback
+            } finally {
+                busy = false
+                onSaving(false)
+            }
+        }
+    }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+        .padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(stringResource(R.string.reader_menu_reidentify), style = MaterialTheme.typography.titleLarge)
+        if (!txt) {
+            Text(stringResource(R.string.resplit_txt))
+            return@Column
+        }
+        Text(stringResource(R.string.resplit_help), style = MaterialTheme.typography.bodySmall, color = palette.muted)
+        OutlinedTextField(value = regex, enabled = !busy, onValueChange = {
+            regex = it.take(1000)
+            preview = null
+            failure = null
+        }, label = { Text(stringResource(R.string.resplit_regex)) }, maxLines = 4, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(enabled = !busy, onClick = { runAction(false) }) {
+                Text(stringResource(if (regex.isBlank()) R.string.resplit_local else R.string.resplit_check))
+            }
+            TextButton(enabled = !busy, onClick = { runAction(true) }) {
+                Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(18.dp))
+                Text(stringResource(R.string.resplit_ai))
+            }
+        }
+        if (busy) Text(if (attempt > 0) stringResource(R.string.resplit_attempt, attempt)
+            else stringResource(R.string.resplit_busy))
+        failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        preview?.let { result ->
+            val chapters = result.plan.chapters
+            Text(stringResource(R.string.resplit_count, result.plan.original.size, chapters.size),
+                style = MaterialTheme.typography.titleMedium)
+            result.explanation?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max = 180.dp)) {
+                items(chapters.size) { index ->
+                    Text("${index + 1}  ${chapters[index].title}", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Text(stringResource(when (result.reason) {
+                null -> R.string.resplit_keep
+                CopyReason.DEPENDENCIES -> R.string.resplit_dependencies
+                CopyReason.POSITION -> R.string.resplit_position
+                CopyReason.BOOKMARK -> R.string.resplit_bookmark
+                CopyReason.ANNOTATION -> R.string.resplit_annotation
+            }), style = MaterialTheme.typography.bodySmall)
+            if (result.reason != null) Text(stringResource(R.string.resplit_copy_help))
+            Button(onClick = { runAction(false, result) }, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(if (result.reason == null) R.string.resplit_apply else R.string.resplit_copy))
+            }
         }
     }
 }
