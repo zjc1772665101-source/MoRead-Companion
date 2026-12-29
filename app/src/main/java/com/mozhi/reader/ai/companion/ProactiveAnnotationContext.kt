@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import com.mozhi.reader.core.database.dao.StoryIndexRevision
 
 /** Only prior chapters are cached, for the lifetime of one chapter job. No paid embedding calls. */
 @Singleton
@@ -34,35 +35,33 @@ class ProactiveAnnotationContextRepository @Inject constructor(
         val revision = library.bookTextRevision(bookId)
         if (chapterIndex <= 0) return@withContext PreparedAnnotationContext(revision)
         val scope = ReadingScope.upto(chapterIndex - 1, Int.MAX_VALUE)
-        val entries = database.chapterKnowledgeDao().getBefore(bookId, chapterIndex)
-        val stamp = (entries.maxOfOrNull { it.createdAt } ?: 0L) + entries.size
+        val stamp = StoryIndexRevision.current(bookId,chapterIndex-1)
+        val projection = shelf.index(bookId,revision,chapterIndex-1)
+        val leaves = projection.leaves(scope).map { AnnotationOutline(it.chapter,it.outline,it) }
         val titles = mutableMapOf<Int, String>()
         // Once a continuous map exists, don't re-chunk an entire novel on every new chapter.
         // Verify the stored evidence; load raw candidates only after the current sentence is known.
-        if (entries.size == chapterIndex && chapterIndex >= 8) {
-            val leaves = entries.mapNotNull { row ->
-                val v=ChapterKnowledgeCodec.visible(row,scope,revision) ?: return@mapNotNull null
-                if (shelf.isVerified(v,scope)) AnnotationOutline(row.chapterIndex,v.content.readableOutline,StoryMap.from(v)) else null
-            }
-            if (leaves.size==chapterIndex) {
-                library.getChapters(bookId).filter { it.chapterIndex < chapterIndex }.forEach { titles[it.chapterIndex]=it.title }
-                check(isCurrent(bookId,revision)) { "正文已变化" }
-                return@withContext PreparedAnnotationContext(revision, emptyList(), leaves, titles, false, stamp) { selected, query ->
-                    withContext(Dispatchers.IO) {
-                        selected.flatMap { i ->
-                            currentCoroutineContext().ensureActive()
-                            if (i !in 0 until chapterIndex) return@flatMap emptyList()
-                            val ch=library.getChapter(bookId,i) ?: return@flatMap emptyList()
-                            val raw=library.readChapterTextStrict(bookId,ch)
-                            // Normal chapters are complete. For very long single chapters, exact indexed
-                            // evidence is included independently, not only the opening slice.
-                            val leaf=leaves.first { it.chapterIndex==i }.leaf
-                            val evidence=leaf.facts.filter { f -> f.start>=0 && f.end<=raw.length && f.end>f.start &&
-                                raw.substring(f.start,f.end)==f.quote }.take(48).mapIndexed { j,f ->
-                                RetrievalCandidate(bookId,i,-(j+1),f.quote,f.start,f.end) }
-                            evidence + StoryMap.sourceCandidates(bookId,i,raw,query)
-                        }
-                    }
+        if (leaves.size == chapterIndex && chapterIndex >= 8) {
+            val metadata = library.getChapters(bookId).filter { it.chapterIndex < chapterIndex }
+            val ends = projection.coveredEnds(scope)
+            if (metadata.size == chapterIndex && metadata.all { it.charCount == 0 || (ends[it.chapterIndex] ?: 0) >= it.charCount }) {
+                metadata.forEach { titles[it.chapterIndex] = it.title }
+                check(shelf.isSourceCurrent(bookId,revision,stamp,chapterIndex-1)) { "正文或前情已变化" }
+                val lookup = leaves.associateBy { it.chapterIndex }
+                return@withContext PreparedAnnotationContext(revision, emptyList(), leaves, titles, false, stamp,
+                    selectChapters = { query -> projection.route(scope,query).map { it.chapter } }) { selected, query ->
+                    val routed = if (selected.isEmpty()) null else
+                        shelf.sourcePassages(bookId,scope,selected.mapNotNull { lookup[it]?.leaf },query)
+                    val candidates = if (routed == null || routed.unavailable.isNotEmpty()) {
+                        // A local index miss is not evidence of absence. Keep the complete,
+                        // bounded lexical fallback, without sending the whole corpus to a model.
+                        loadReadableCorpus(bookId,maxOf(book.totalChapters,chapterIndex),scope,
+                            loadChapter = { i -> library.getChapter(bookId,i)?.let { ch ->
+                                ChapterDocument(i,ch.title,library.readChapterTextStrict(bookId,ch))
+                            } }, loadChaptersThrough = { emptyList() }).candidates
+                    } else routed.rows
+                    check(shelf.isSourceCurrent(bookId,revision,stamp,chapterIndex-1)) { "正文或前情已变化" }
+                    candidates
                 }
             }
         }
@@ -72,19 +71,14 @@ class ProactiveAnnotationContextRepository @Inject constructor(
                 titles[index] = chapter.title
                 ChapterDocument(index, chapter.title, library.readChapterTextStrict(bookId, chapter))
             } }, loadChaptersThrough = { emptyList() })
-        val outlines = entries.mapNotNull { entry ->
-            currentCoroutineContext().ensureActive()
-            val body = corpus.bodies[entry.chapterIndex]
-            if (body != null) validatedAnnotationOutline(entry, scope, revision, body)
-            else ChapterKnowledgeCodec.visible(entry,scope,revision)?.takeIf { shelf.isVerified(it,scope) }
-                ?.let { AnnotationOutline(entry.chapterIndex,it.content.readableOutline,StoryMap.from(it)) }
-        }
-        check(isCurrent(bookId, revision)) { "正文已变化，请重新准备段评上下文" }
-        PreparedAnnotationContext(revision, corpus.candidates, outlines, titles, !corpus.complete, (entries.maxOfOrNull { it.createdAt } ?: 0L) + entries.size)
+        check(shelf.isSourceCurrent(bookId,revision,stamp,chapterIndex-1)) { "正文或前情已变化，请重新准备段评上下文" }
+        PreparedAnnotationContext(revision, corpus.candidates, leaves, titles, !corpus.complete, stamp,
+            cacheable = projection.retryableMisses.isEmpty() && corpus.failureCount == 0,
+            selectChapters = { query -> projection.route(scope,query).map { it.chapter } })
     }
 
     internal suspend fun mapStamp(bookId: Long, chapter: Int): Long =
-        if (chapter <= 0) 0 else database.chapterKnowledgeDao().mapStamp(bookId, chapter)
+        if (chapter <= 0) 0 else StoryIndexRevision.current(bookId,chapter-1)
 
     internal suspend fun isCurrent(bookId: Long, revision: String): Boolean = try {
         library.getBook(bookId)?.removedAt == 0L && library.bookTextRevision(bookId) == revision
@@ -116,6 +110,8 @@ internal class PreparedAnnotationContext(
     private val titles: Map<Int, String> = emptyMap(),
     private val partial: Boolean = false,
     val mapStamp: Long = 0,
+    val cacheable: Boolean = true,
+    private val selectChapters: (suspend (String) -> List<Int>)? = null,
     private val loadRouted: (suspend (List<Int>, String) -> List<RetrievalCandidate>)? = null
 ) {
     suspend fun forParagraph(body: String, paragraph: ProactiveAnnotationParagraph, budgetChars: Int): AnnotationReadingContext =
@@ -127,15 +123,20 @@ internal class PreparedAnnotationContext(
             val backgroundBudget = ((budget - target.length * 2).coerceAtLeast(0) * 0.45).toInt()
             val query = ProactiveAnnotationParagraphs.prefix(body, paragraph, target.length + 400)
             val leaves = outlines.map { it.leaf }
-            val routed = StoryMap.route(leaves, query).toSet()
+            val routed = (selectChapters?.invoke(query) ?: StoryMap.route(leaves, query)).toSet()
             // Also search unindexed chapters; the absence of a chapter abstract isn't evidence.
             val indexed = leaves.mapTo(hashSetOf()) { it.chapter }
             val focus = if (loadRouted != null)
-                loadRouted.invoke(routed.ifEmpty { leaves.takeLast(2).map { it.chapter }.toSet() }.toList(),query)
+                loadRouted.invoke(routed.toList(),query)
                 else if (routed.isEmpty()) candidates else candidates.filter { it.chapterIndex in routed || it.chapterIndex !in indexed }
             val routeHits = Bm25LexicalRecall.rank(focus, query, 48) { context.ensureActive() }
-            val ranked = if (routeHits.isEmpty() && focus.size<candidates.size)
-                Bm25LexicalRecall.rank(candidates, query, 48) { context.ensureActive() } else routeHits
+            val ranked = when {
+                routeHits.isEmpty() && loadRouted != null && routed.isNotEmpty() ->
+                    Bm25LexicalRecall.rank(loadRouted.invoke(emptyList(),query),query,48) { context.ensureActive() }
+                routeHits.isEmpty() && focus.size<candidates.size ->
+                    Bm25LexicalRecall.rank(candidates, query, 48) { context.ensureActive() }
+                else -> routeHits
+            }
             val best = ranked.firstOrNull()?.lexicalScore ?: 0.0
             val hits = RetrievalSelection.select(
                 ranked.filter { (it.lexicalScore ?: 0.0) >= best * 0.35 },
@@ -148,7 +149,8 @@ internal class PreparedAnnotationContext(
             val snippets = packAnnotationBackground(hits.map {
                 chapterLabel(it.chapterIndex) + "原文（偏移 ${it.startCharOffset}）：\n" + it.text
             }, (backgroundBudget - summaries.length - 2).coerceAtLeast(0))
-            val warning = if (partial) "前文检索只覆盖部分正文；未命中不代表书中没有。" else ""
+            val warning = if (partial) "前文检索只覆盖部分正文；未命中不代表书中没有。"
+                else if (loadRouted != null) "前文原文按相关线索选取；未命中不代表书中没有。" else ""
             val background = packAnnotationBackground(listOf(warning, summaries, snippets), backgroundBudget)
             val prefix = ProactiveAnnotationParagraphs.prefix(body, paragraph, budget - target.length - background.length)
             AnnotationReadingContext(prefix, target, background)

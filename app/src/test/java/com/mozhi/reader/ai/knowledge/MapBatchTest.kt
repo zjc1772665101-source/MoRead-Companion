@@ -18,7 +18,7 @@ class MapBatchTest {
 
     @Test fun packingHonoursBothBudgetsAndIsolatesLongChapters() {
         val policy = MapBatchPolicy(chars = 16000, outputTokens = 2400)
-        assertEquals(3, policy.end(0, 20) { 4000 })
+        assertEquals(2, policy.end(0, 20) { 4000 })
         assertEquals(2, policy.end(0, 20) { 7000 })
         assertEquals(1, policy.end(0, 20) { 10001 })
         assertEquals(1, policy.copy(chapters = 1).end(0, 20) { 4000 })

@@ -42,6 +42,16 @@ class StoryMapTest {
         assertEquals("",StoryMap.spine(rows,-1,800))
         assertEquals("甲",StoryMap.clip("甲😀乙",2))
     }
+    @Test fun overviewSeparatesCompleteBriefsFromEvenlySampledLargeBook() {
+        val rows = (0 until 1000).map(::leaf)
+        assertEquals(StoryOverviewMode.SELECTION,StoryMap.overview(rows,999,9600).mode)
+        val shortRange = StoryMap.overview(rows,19,9600,8)
+        assertEquals(StoryOverviewMode.BRIEFS,shortRange.mode)
+        assertTrue(shortRange.text.contains("〔9〕"))
+        assertFalse(shortRange.text.contains("〔8〕"))
+        assertTrue(shortRange.text.contains("〔20〕"))
+    }
+
     @Test fun uniqueAnchoringDoesNotGuessWhichOccurrenceOrDriftThroughParaphrase() {
         val q="她把蓝绳打成双结。"
         val text="灯灭了。"+q+"门锁了。"

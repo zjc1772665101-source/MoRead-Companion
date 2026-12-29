@@ -89,6 +89,59 @@ class ChapterKnowledgeRepositoryTest {
         assertNotNull(database.chapterKnowledgeDao().get(1,0))
     }
 
+    @Test fun hiddenPreparedChapterShowsOnlyLockAndCannotBeOverwrittenOrDeleted() = runBlocking {
+        val full = ChapterKnowledge(listOf(KnowledgeFact(sourceText,sourceText,0,sourceText.length)),outline=sourceText)
+        val saved = ChapterKnowledgeEntity(1,0,revision,sourceText.length,ChapterKnowledgeCodec.hash(sourceText),
+            "m","m",ChapterKnowledgeCodec.PROMPT_VERSION,ChapterKnowledgeCodec.encode(full),3)
+        database.chapterKnowledgeDao().save(saved)
+        val snap = repository.observe(1).first()
+        val scope = com.mozhi.reader.core.retrieval.ReadingScope.upto(0,readText.length)
+        assertTrue(snap.chapters.isEmpty())
+        assertEquals(setOf(0),snap.lockedRecaps(scope))
+        assertTrue(runCatching { repository.preview(1,0) }.exceptionOrNull() is OutlineAheadOfCursor)
+        assertTrue(runCatching { repository.saveManualOutline(1,0,"前情") }.exceptionOrNull() is OutlineAheadOfCursor)
+        assertTrue(runCatching { repository.delete(1,0) }.exceptionOrNull() is OutlineAheadOfCursor)
+        assertEquals(saved,database.chapterKnowledgeDao().get(1,0))
+        assertEquals(0,client.requests)
+    }
+
+    @Test fun earlierChapterWithLaterBatchInterpretationCannotBeSilentlyReplaced() = runBlocking {
+        book = book.copy(totalChapters=2,lastReadChapterIndex=0,lastReadCharOffset=sourceText.length,
+            maxReachedChapterIndex=1,maxReachedCharOffset=20)
+        val payload = ChapterKnowledge(listOf(KnowledgeFact(readText,readText,0,readText.length)),
+            outline="未读后文的解释",batchEnd=1,batchOffset=20)
+        val saved = ChapterKnowledgeEntity(1,0,revision,sourceText.length,ChapterKnowledgeCodec.hash(sourceText),
+            "m","m",ChapterKnowledgeCodec.PROMPT_VERSION,ChapterKnowledgeCodec.encode(payload),3)
+        database.chapterKnowledgeDao().save(saved)
+        val scope = com.mozhi.reader.core.retrieval.ReadingScope.upto(0,sourceText.length)
+        val snap = repository.observe(1).first()
+        assertEquals(setOf(0),snap.lockedRecaps(scope))
+        assertTrue(runCatching { repository.preview(1,0) }.exceptionOrNull() is OutlineAheadOfCursor)
+        assertTrue(runCatching { repository.saveManualOutline(1,0,"新前情") }.exceptionOrNull() is OutlineAheadOfCursor)
+        assertTrue(runCatching { repository.delete(1,0) }.exceptionOrNull() is OutlineAheadOfCursor)
+        assertEquals(saved,database.chapterKnowledgeDao().get(1,0))
+        assertEquals(0,client.requests)
+    }
+
+    @Test fun transientSourceFailureIsRetriedWithoutChangingRevisionOrIndexStamp() = runBlocking {
+        val content = ChapterKnowledge(listOf(KnowledgeFact(readText,readText,0,readText.length)),outline=readText)
+        database.chapterKnowledgeDao().save(ChapterKnowledgeEntity(1,0,revision,readText.length,
+            ChapterKnowledgeCodec.hash(readText),"m","m",ChapterKnowledgeCodec.PROMPT_VERSION,ChapterKnowledgeCodec.encode(content),3))
+        var reads = 0
+        coEvery { library.readChapterTextStrict(1,chapter) } answers {
+            if (++reads == 1) throw java.io.IOException("temporarily inaccessible") else sourceText
+        }
+        val shelf = StoryMemoryShelf(library,database)
+        val first = shelf.index(1,revision,0)
+        assertEquals(setOf(0),first.retryableMisses)
+        assertTrue(first.chapters.isEmpty())
+        val second = shelf.index(1,revision,0)
+        assertEquals(first.stamp,second.stamp)
+        assertTrue(second.retryableMisses.isEmpty())
+        assertEquals(1,second.chapters.size)
+        assertEquals(0,client.requests)
+    }
+
     @Test fun repeatedMapPlanDoesNotBillAgainOrReplaceAheadOfReaderWithPartial() = runBlocking {
         val plan = repository.previewForMap(1,0,true,0,Int.MAX_VALUE,revision)!!
         val saved = repository.generate(plan)
@@ -288,6 +341,114 @@ class ChapterKnowledgeRepositoryTest {
         assertEquals(0, client.requests)
     }
 
+    @Test fun rewindingCannotReplaceLongerPersonalOutlineAndReturningUnlocksIt() = runBlocking {
+        val cursor = com.mozhi.reader.core.retrieval.LiveReadingCursor
+        val stored = repository.saveManualOutline(1, 0, "My longer recap")
+        try {
+            cursor.at(1, 0, 1)
+            assertTrue(repository.visibleRecap(1).chapters.isEmpty())
+            val failure = runCatching { repository.saveManualOutline(1, 0, "Short replacement") }.exceptionOrNull()
+            assertTrue(failure is OutlineAheadOfCursor)
+            assertEquals(stored, database.chapterKnowledgeDao().get(1, 0))
+            cursor.at(1, 0, readText.length)
+            repository.saveManualOutline(1, 0, "Updated after reread")
+            assertEquals("Updated after reread", repository.visibleRecap(1).chapters.single().content.outline)
+            assertEquals(0, client.requests)
+        } finally { cursor.leave(1) }
+    }
+
+    @Test fun changedSourceDoesNotLockAnObsoleteLongerOutline() = runBlocking {
+        val cursor = com.mozhi.reader.core.retrieval.LiveReadingCursor
+        repository.saveManualOutline(1, 0, "Original")
+        try {
+            coEvery { library.readChapterTextStrict(1, chapter) } returns "新".repeat(sourceText.length)
+            cursor.at(1, 0, 1)
+            assertEquals(1, repository.saveManualOutline(1, 0, "Different text").sourceEnd)
+            assertEquals(0, client.requests)
+        } finally { cursor.leave(1) }
+    }
+
+    @Test fun evidenceJumpHonoursCurrentViewportEvenWhenItChangesDuringDiskRead() = runBlocking {
+        val cursor = com.mozhi.reader.core.retrieval.LiveReadingCursor
+        val fact = KnowledgeFact("原文", readText, 0, readText.length)
+        val entry = ChapterKnowledgeEntity(1, 0, revision, readText.length, ChapterKnowledgeCodec.hash(readText),
+            "m", "m", ChapterKnowledgeCodec.PROMPT_VERSION, ChapterKnowledgeCodec.encode(ChapterKnowledge(listOf(fact))), 3)
+        try {
+            cursor.at(1, 0, readText.length)
+            assertEquals(0 to 0, repository.locate(entry, fact))
+            cursor.at(1, 0, 1)
+            assertTrue(runCatching { repository.locate(entry, fact) }.isFailure)
+            cursor.at(1, 0, readText.length)
+            coEvery { library.readChapterTextStrict(1, chapter) } answers { cursor.at(1, 0, 1); sourceText }
+            assertTrue(runCatching { repository.locate(entry, fact) }.isFailure)
+            assertEquals(0, client.requests)
+        } finally { cursor.leave(1) }
+    }
+
+    @Test fun shortContextOpensLongRecapOnDemandAndInvalidatesSameTimestampEdits() = runBlocking {
+        coEvery { library.getChapters(1) } returns listOf(chapter)
+        val scope = com.mozhi.reader.core.retrieval.ReadingScope.uptoProgress(book)
+        val content = ChapterKnowledge(listOf(KnowledgeFact("小满送信",readText,0,readText.length)),
+            outline = "详细的章节前情。".repeat(70) + "长稿独有的字句。",
+            indexTerms = listOf("灯塔"), brief = "灯塔来信")
+        val dao = database.chapterKnowledgeDao()
+        val stored = ChapterKnowledgeEntity(1,0,revision,readText.length,ChapterKnowledgeCodec.hash(readText),
+            "m","m",3,ChapterKnowledgeCodec.encode(content),7)
+        dao.save(stored)
+        val shelf = StoryMemoryShelf(library,database)
+        val cold = shelf.index(1,revision)
+        assertSame(cold,shelf.index(1,revision))
+        coVerify(exactly = 1) { library.readChapterTextStrict(1,chapter) }
+        val prompt = shelf.forChat(1,scope,"灯塔",4000)
+        assertTrue(prompt.contains("灯塔来信"))
+        assertFalse(prompt.contains("长稿独有的字句"))
+        val cursor = com.mozhi.reader.core.retrieval.LiveReadingCursor
+        val tool = com.mozhi.reader.ai.agent.ReadStoryMemoryTool(1,library,shelf,scope) { cursor.scope(book) }
+        val query = kotlinx.serialization.json.buildJsonObject {
+            put("mode",kotlinx.serialization.json.JsonPrimitive("detail"))
+            put("from_chapter",kotlinx.serialization.json.JsonPrimitive(1))
+        }
+        try {
+            cursor.at(1,0,readText.length)
+            assertTrue(tool.execute(query).toString().contains("长稿独有的字句"))
+            assertTrue(shelf.quickSearch(1,scope,"灯塔",0,4).isNotEmpty())
+            assertTrue(shelf.quickSearch(1,scope,"不存在的线索",0,4).isEmpty())
+            cursor.at(1,0,1)
+            assertFalse(tool.execute(query).toString().contains("长稿独有的字句"))
+            cursor.at(1,0,readText.length)
+            dao.save(stored.copy(contentJson=ChapterKnowledgeCodec.encode(content.copy(brief="修订后摘要"))))
+            val changed = shelf.index(1,revision)
+            assertNotSame(cold,changed)
+            assertEquals("修订后摘要",changed.leaves(scope).single().outline)
+            // A superficially valid restored row with a real source hash but fabricated
+            // evidence is not a trustworthy index or detail entry.
+            val unjustified = content.copy(summary=listOf(KnowledgeFact("假依据","新".repeat(readText.length),0,readText.length)))
+            dao.save(stored.copy(contentJson=ChapterKnowledgeCodec.encode(unjustified)))
+            assertTrue(shelf.index(1,revision).leaves(scope).isEmpty())
+            assertFalse(tool.execute(query).toString().contains("假依据"))
+            dao.delete(1,0)
+            assertTrue(shelf.index(1,revision).leaves(scope).isEmpty())
+            assertEquals(0,client.requests)
+        } finally { cursor.leave(1) }
+    }
+
+    @Test fun incompleteMapFallsBackAndReportsCoverageGapsRatherThanPretendingToKnowEverything() = runBlocking {
+        val second = chapter.copy(id=2,chapterIndex=1,title="第二章",charCount=readText.length)
+        book = book.copy(totalChapters=2,lastReadChapterIndex=1,lastReadCharOffset=readText.length,
+            maxReachedChapterIndex=1,maxReachedCharOffset=readText.length)
+        coEvery { library.getChapters(1) } returns listOf(chapter,second)
+        repository.saveManualOutline(1,0,"第一章的前情")
+        val scope = com.mozhi.reader.core.retrieval.ReadingScope.uptoProgress(book)
+        val shelf = StoryMemoryShelf(library,database)
+        assertTrue(shelf.quickSearch(1,scope,"灯塔",0,4).isEmpty())
+        val tool = com.mozhi.reader.ai.agent.ReadStoryMemoryTool(1,library,shelf,scope) { scope }
+        val result = tool.execute(kotlinx.serialization.json.buildJsonObject {
+            put("mode",kotlinx.serialization.json.JsonPrimitive("overview"))
+        })
+        assertTrue(result.toString().contains("需读取原文补齐的章：2"))
+        assertEquals(0,client.requests)
+    }
+
     @Test fun markdownOmitsRecapAndChapterHeadingAfterRewind() = runBlocking {
         repository.saveManualOutline(1, 0, "Private recap")
         fun markdown(snapshot: KnowledgeSnapshot) = com.mozhi.reader.feature.reader.recapMarkdown(
@@ -303,6 +464,40 @@ class ChapterKnowledgeRepositoryTest {
             assertFalse(hidden.contains(chapter.title))
             assertFalse(hidden.contains("Private recap"))
         } finally { cursor.leave(1) }
+    }
+
+    @Test fun optedInIntervalCanUseVerifiedQuotesWithoutSendingOrUnmaskingLaterInterpretations() = runBlocking {
+        val dao = database.chapterKnowledgeDao()
+        val texts = (0 until 8).map { "第${it+1}段的原文线索在这里。" }
+        for ((i, text) in texts.withIndex()) {
+            val ch = chapter.copy(id = i+1L, chapterIndex = i, charCount = text.length)
+            coEvery { library.getChapter(1,i) } returns ch
+            coEvery { library.readChapterTextStrict(1,ch) } returns text
+            val content = ChapterKnowledge(listOf(KnowledgeFact("第九章秘密",text,0,text.length)),
+                outline = "第九章秘密", batchEnd = 9, batchOffset = 40)
+            dao.save(ChapterKnowledgeEntity(1,i,revision,text.length,ChapterKnowledgeCodec.hash(text),"m","m",
+                ChapterKnowledgeCodec.PROMPT_VERSION,ChapterKnowledgeCodec.encode(content),3))
+        }
+        book = book.copy(totalChapters = 10,lastReadChapterIndex = 7,lastReadCharOffset = texts.last().length,
+            maxReachedChapterIndex = 7,maxReachedCharOffset = texts.last().length)
+        val recap = "一至八章的旅人留下线索，沿着路标继续前行。"
+        client.responses += """{"outline":"$recap"}"""
+        repository.finishBands(1,7,false,7,texts.last().length,revision)
+        assertEquals(1,client.requests)
+        val prompt = client.received.single().last().content
+        texts.forEach { assertTrue(prompt.contains(it)) }
+        assertFalse(prompt.contains("第九章秘密"))
+        val host = requireNotNull(dao.get(1,7))
+        val original = AiJson.decodeFromString<ChapterKnowledge>(host.contentJson)
+        assertEquals("第九章秘密",original.outline)
+        assertEquals(9,original.batchEnd)
+        val reached = com.mozhi.reader.core.retrieval.ReadingScope.upto(7,texts.last().length)
+        val projected = dao.range(1,0,7).map { StoryMap.from(ChapterKnowledgeCodec.visible(it,reached,revision)!!) }
+        assertFalse(projected.any { it.outline.contains("第九章秘密") })
+        assertTrue(StoryMap.validBand(projected.last().bands.single(),projected.associateBy { it.chapter }))
+        assertNull(ChapterKnowledgeCodec.visible(host,com.mozhi.reader.core.retrieval.ReadingScope.upto(6,99),revision))
+        repository.finishBands(1,7,true,9,Int.MAX_VALUE,revision)
+        assertEquals("A wider reading scope must not rebill this interval",1,client.requests)
     }
 
     private fun currentRevision()=revision

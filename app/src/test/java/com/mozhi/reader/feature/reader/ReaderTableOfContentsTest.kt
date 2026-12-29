@@ -6,6 +6,20 @@ import org.junit.Test
 
 class ReaderTableOfContentsTest {
 
+    @Test fun revealFindsTheSameLeafInBothOrdersAndLeavesOtherVolumesFolded() {
+        val items = buildReaderTocItems(emptyList(), listOf(
+            entry(order = 0, title = "一", depth = 0, parent = null, chapter = null, children = true),
+            entry(order = 1, title = "第一章", depth = 1, parent = 0, chapter = 0),
+            entry(order = 2, title = "二", depth = 0, parent = null, chapter = null, children = true),
+            entry(order = 3, title = "第二章", depth = 1, parent = 2, chapter = 2),
+            entry(order = 4, title = "三", depth = 0, parent = null, chapter = null, children = true),
+            entry(order = 5, title = "第三章", depth = 1, parent = 4, chapter = 4)))
+        val (target, folded) = requireNotNull(revealReaderTocChapter(items, 3, setOf(0,2,4)))
+        assertEquals(setOf(0,4),folded)
+        val visible = visibleReaderTocItems(items,folded)
+        listOf(visible,visible.asReversed()).forEach { assertEquals("第二章",it.single { row -> row.orderIndex == target }.title) }
+    }
+
     @Test
     fun `collapsed section hides all descendants until the next peer`() {
         val items = buildReaderTocItems(

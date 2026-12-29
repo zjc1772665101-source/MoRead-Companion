@@ -245,7 +245,7 @@ class ReaderViewModel @Inject constructor(
     private fun observeAnnotationNotices() {
         viewModelScope.launch {
             settingsRepository.companionAutonomySettings.collect { autonomy ->
-                if (autonomy.annotationNotice == com.mozhi.reader.core.datastore.ProactiveAnnotationNotice.OFF ||
+                if (!autonomy.noticeActiveFor(bookId) ||
                     !autonomy.annotationDwell && mutableState.value.annotationNotice?.anchoredAnnotationId != null)
                     dismissAnnotationNotice()
             }
@@ -899,7 +899,7 @@ class ReaderViewModel @Inject constructor(
                 // On a page flip merely track the viewport. Prefer an existing, grounded thought;
                 // only an opted-in, sustained dwell with no such thought may ask the shared worker.
                 val preferences = settingsRepository.companionAutonomySettings.first()
-                if (!preferences.annotationDwell || preferences.annotationNotice == com.mozhi.reader.core.datastore.ProactiveAnnotationNotice.OFF ||
+                if (!preferences.annotationDwell || !preferences.noticeActiveFor(bookId) ||
                     !mutableState.value.showAiAnnotations) return@launch
                 val startPoint = displayStart ?: return@launch
                 val firstAnchor = ReaderTextAnchors.create(body, startPoint, startPoint, mode)
@@ -921,7 +921,7 @@ class ReaderViewModel @Inject constructor(
                 } ?: return@launch
                 if (note.endCharOffset > sourceStart + (sourceEnd - sourceStart) / 2) delay(3_000)
                 val latest = settingsRepository.companionAutonomySettings.first()
-                if (!stillHere() || !latest.annotationDwell || latest.annotationNotice == com.mozhi.reader.core.datastore.ProactiveAnnotationNotice.OFF ||
+                if (!stillHere() || !latest.annotationDwell || !latest.noticeActiveFor(bookId) ||
                     note.personaId !in latest.annotationPersonasFor(annotationScheduler.currentReadingPersona())) return@launch
                 val persona = annotationScheduler.dwellPersona(note.personaId ?: return@launch) ?: return@launch
                 if (!stillHere() || !settingsRepository.claimDwell(bookId, note.id, System.currentTimeMillis()) || !stillHere()) return@launch
@@ -1515,11 +1515,7 @@ class ReaderViewModel @Inject constructor(
             val book = requireNotNull(libraryRepository.getBook(bookId))
             require(book.sourceType == BookSourceType.TXT)
             val revision = libraryRepository.bookTextRevision(bookId)
-            val before = libraryRepository.getChapters(bookId).mapIndexed { index, row ->
-                ensureActive()
-                check(index == row.chapterIndex)
-                EditableChapterDraft(index, row.title, row.href, libraryRepository.readChapterTextStrict(bookId, row))
-            }
+            val before = libraryRepository.chaptersForResplit(bookId)
             val source = indexedTxtSource(before)
             val proposal = if (ai) AiChapterRuleAgent.proposeForReader(translationClients, source.text,
                 before.size, chapterSplitter, attempt) else null

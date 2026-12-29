@@ -80,6 +80,61 @@ class ReaderKnowledgeVisualTest {
         }
     }
 
+    @Test fun reidentificationExplainsConversionAndRestoresBothChoicesWhenDisabled() {
+        val conversion = mutableStateOf(true)
+        var opened = false
+        val model = io.mockk.mockk<ReaderViewModel>(relaxed = true)
+        compose.setContent {
+            MoReadTheme {
+                ReidentifyChaptersSheet(readerControlsPalette(readerPalette(ReaderSettings(), false)),
+                    model, txt = true, conversionActive = conversion.value, onSaving = {}, onOpenLayout = { opened = true }, onDone = {})
+            }
+        }
+        compose.onNodeWithText("请先到「排版」关闭转换", substring = true).assertExists()
+        compose.onNodeWithText("打开排版设置").performClick()
+        compose.runOnIdle { assertTrue(opened) }
+        compose.onNodeWithText("本地识别").assertDoesNotExist()
+        compose.onNodeWithText("AI 识别章节").assertDoesNotExist()
+        compose.runOnIdle { conversion.value = false }
+        compose.onNodeWithText("请先到「排版」关闭转换", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("本地识别").assertIsEnabled()
+        compose.onNodeWithText("AI 识别章节").assertIsEnabled()
+    }
+
+    @Test fun aFailedLocalCheckCanRetryWithoutLosingScopeOrStartingAModelCall() {
+        var checks = 0
+        var starts = 0
+        compose.setContent {
+            MoReadTheme { BookMapPanel(book, chapters, null, "", false, true, "", pause = {},
+                prepare = {
+                    if (++checks == 1) error("synthetic unavailable source")
+                    BookMapConsent(book, chapters, "revision", routes = listOf("逐章" to "synthetic-map"))
+                },
+                start = { _,_,_,_,_,_ -> starts++ }) }
+        }
+        compose.onNodeWithText("预处理").performClick()
+        compose.onNodeWithText("预处理整本").performClick()
+        compose.onNodeWithText("重新检查").performClick()
+        compose.onNodeWithText("预处理整本").assertIsSelected()
+        compose.onNodeWithText("多章总结的模型不可用", substring = true).assertExists()
+        compose.runOnIdle { assertEquals(2,checks); assertEquals(0,starts) }
+    }
+
+    @Test fun mapReadScopeUsesLivePositionRatherThanFurthestChapter() {
+        val source = book.copy(lastReadChapterIndex=1,lastReadCharOffset=25)
+        var started:Triple<Boolean,Int,Int>?=null
+        compose.setContent {
+            MoReadTheme { BookMapPanel(source,chapters,null,"",false,true,"",pause={},
+                prepare={BookMapConsent(source,chapters,"revision")},
+                start={w,l,e,_,_,_->started=Triple(w,l,e)}) }
+        }
+        compose.onNodeWithText("短摘要用于回顾",substring=true).assertExists()
+        compose.onNodeWithText("预处理").performClick()
+        compose.onNodeWithText("本次读取范围：截至第 2 章前 25 字（当前阅读位置）。").assertExists()
+        compose.onNodeWithText("开始 / 继续").performClick()
+        assertEquals(Triple(false,1,25),started)
+    }
+
     @Test fun storyMapPanelDefaultsToReadOnlyThenConfirmsWholeBookOrPausesWithoutTouchingProgress() {
         var started:Triple<Boolean,Int,Int>?=null
         var chosenRevision:String?=null
@@ -126,6 +181,41 @@ class ReaderKnowledgeVisualTest {
         compose.onNodeWithTag("toc-book-companion").performClick()
         assertEquals(1, opened)
     }
+    @Test fun rewindingExplainsTheLockWithoutShowingTheLaterRecap() {
+        val rewound = book.copy(lastReadChapterIndex = 1, lastReadCharOffset = 30)
+        show(input = { state.copy(snapshot = state.snapshot.copy(book = rewound)) })
+        compose.onNodeWithText("已有更靠后的大纲，读到原位置就会解锁。").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(content.outline).assertDoesNotExist()
+        compose.onNodeWithText("手写前情").assertIsNotEnabled()
+        compose.onNodeWithText("生成当前章").assertIsNotEnabled()
+    }
+
+    @Test fun firstReadShowsHiddenPreparedRecapLockWithoutItsContent() {
+        val firstRead = book.copy(lastReadChapterIndex=1,lastReadCharOffset=30,
+            maxReachedChapterIndex=1,maxReachedCharOffset=30)
+        show(input={ state.copy(snapshot=KnowledgeSnapshot(firstRead,
+            recapBoundaries=mapOf(1 to RecapBoundary(240)))) })
+        compose.onNodeWithText("已有更靠后的大纲，读到原位置就会解锁。").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(content.outline).assertDoesNotExist()
+        compose.onNodeWithText("手写前情").assertIsNotEnabled()
+        compose.onNodeWithText("生成当前章").assertIsNotEnabled()
+    }
+
+    @Test fun collapsedChapterShowsShortPreviewButExpandedPageKeepsFullOutline() {
+        val brief = "雨夜来信，天亮后出发。"
+        val snapshot = KnowledgeSnapshot(book,listOf(VisibleChapterKnowledge(row,content.copy(brief = brief))))
+        show(input = { state.copy(snapshot = snapshot) })
+        compose.onNodeWithText("简要回顾").assertExists()
+        compose.onNodeWithText(brief).assertExists()
+        compose.onNodeWithText("详细大纲").assertExists()
+        compose.onNodeWithText(content.outline).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText(chapters[1].title) and hasContentDescription("收起章节大纲")).performScrollTo().performClick()
+        compose.onNodeWithText(brief).assertExists()
+        compose.onNodeWithText(content.outline).assertDoesNotExist()
+        compose.onNode(hasText(chapters[1].title) and hasContentDescription("展开章节大纲")).performClick()
+        compose.onNodeWithText(content.outline).assertExists()
+    }
+
     @Test fun savedOutlineUsesConnectedProseAndEvidenceOpensOnlyOnDemand() {
         var generated = 0
         var located = 0

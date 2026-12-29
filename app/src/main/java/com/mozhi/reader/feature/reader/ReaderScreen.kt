@@ -1030,7 +1030,8 @@ fun ReaderScreen(
                 onToggleArtEmbedded = { viewModel.toggleArtEmbedded() },
                 onBilingual = { screenState.activeSheet = ReaderSheet.BILINGUAL },
                 onEnglishLearning = { screenState.dictionaryHit = null; screenState.activeSheet = ReaderSheet.ENGLISH_LEARNING },
-                onReidentifyChapters = { screenState.activeSheet = ReaderSheet.REIDENTIFY_CHAPTERS },
+                onReidentifyChapters = if (state.book?.sourceType == com.mozhi.reader.core.database.entity.BookSourceType.TXT)
+                    ({ screenState.activeSheet = ReaderSheet.REIDENTIFY_CHAPTERS }) else null,
                 onTextReplacementRules = { screenState.activeSheet = ReaderSheet.TEXT_REPLACEMENT_RULES }
             )
         }
@@ -1428,7 +1429,9 @@ fun ReaderScreen(
             ) {
                 ReidentifyChaptersSheet(palette, viewModel,
                     state.book?.sourceType == com.mozhi.reader.core.database.entity.BookSourceType.TXT,
-                    onSaving = { saving = it }, onDone = { screenState.activeSheet = null })
+                    conversionActive = conversionMode != com.mozhi.reader.core.datastore.ChineseConversionMode.OFF,
+                    onSaving = { saving = it }, onOpenLayout = { screenState.activeSheet = ReaderSheet.SETTINGS },
+                    onDone = { screenState.activeSheet = null })
             }
         }
         ReaderSheet.TEXT_REPLACEMENT_RULES -> MoReadBottomSheet(

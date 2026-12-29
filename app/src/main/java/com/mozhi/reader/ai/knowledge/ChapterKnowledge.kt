@@ -31,12 +31,12 @@ data class StoryBand(val first: Int, val last: Int, val fingerprint: String, val
 
 @Serializable
 data class ChapterKnowledge(val summary: List<KnowledgeFact>, val characters: List<KnowledgeCharacter> = emptyList(), val outline: String = "", val indexTerms: List<String> = emptyList(), val bands: List<StoryBand> = emptyList(), val localSourceOnly: Boolean = false, val userEdited: Boolean = false,
-    val batchEnd: Int? = null, val batchOffset: Int = 0) {
+    val batchEnd: Int? = null, val batchOffset: Int = 0, val brief: String = "") {
     val readableOutline: String get() = outline.ifBlank { summary.joinToString("\n\n") { it.text } }
 }
 
 data class VisibleChapterKnowledge(val entry: ChapterKnowledgeEntity, val content: ChapterKnowledge,
-    val excerptsOnly: Boolean = false) {
+    val excerptsOnly: Boolean = false, internal val originalLeafSignature: String? = null) {
     /** A chapter's quotes are local. Its generated prose and labels saw the entire request. */
     fun within(scope: ReadingScope): VisibleChapterKnowledge? {
         if (!ChapterKnowledgeCodec.allowsSource(scope, entry.chapterIndex, entry.sourceEnd)) return null
@@ -44,8 +44,11 @@ data class VisibleChapterKnowledge(val entry: ChapterKnowledgeEntity, val conten
         if (last < entry.chapterIndex || content.batchOffset <= 0) return null
         if (scope.allowsPosition(last, content.batchOffset)) return this
         val quotes = content.summary.sortedBy { it.start }.map { it.copy(text = it.quote) }
-        return copy(content = ChapterKnowledge(quotes, outline = quotes.joinToString("\n") { "「${it.quote}」" }),
-            excerptsOnly = true)
+        // Interval digests have their own verified inputs and end exactly at this chapter.
+        // Preserve their opaque cache identity, never the later batch's interpretation.
+        val eligibleBands = content.bands.filter { it.first in 0..entry.chapterIndex && it.last == entry.chapterIndex }
+        return copy(content = ChapterKnowledge(quotes, outline = quotes.joinToString("\n") { "「${it.quote}」" }, bands = eligibleBands),
+            excerptsOnly = true, originalLeafSignature = StoryMap.leafSignature(entry.sourceHash, content))
     }
 }
 
@@ -64,7 +67,7 @@ internal object ChapterKnowledgeCodec {
     @Serializable private data class DraftRelationship(val target: String, val relation: String, val quote: String)
     @Serializable private data class DraftCharacter(val name: String, val facts: List<DraftFact>,
         val attributes: List<DraftAttribute> = emptyList(), val relationships: List<DraftRelationship> = emptyList())
-    @Serializable private data class Draft(val outline: String, val summary: List<DraftFact>, val characters: List<DraftCharacter> = emptyList(), val indexTerms: List<String> = emptyList())
+    @Serializable private data class Draft(val outline: String, val summary: List<DraftFact>, val characters: List<DraftCharacter> = emptyList(), val indexTerms: List<String> = emptyList(), val brief: String? = null)
 
     fun parts(source: String, enforceChapterLimit: Boolean = true): List<KnowledgePart> {
         require(source.isNotBlank() && (!enforceChapterLimit || source.length <= MAX_SOURCE_CHARS)) { "每章最多整理 60000 字已读内容" }
@@ -90,7 +93,7 @@ internal object ChapterKnowledgeCodec {
         val draft = try { AiJson.decodeFromString<Draft>(clean) }
             catch (_: Exception) { throw IllegalArgumentException("整理结果格式不完整，请重试") }
         require(draft.summary.size in 1..8 && draft.characters.size <= 16) { "整理结果条目过多或缺少摘要" }
-        return ChapterKnowledge(draft.summary.map { verify(it, part) }, verifyCharacters(draft.characters, part), validateOutline(draft.outline, maxOutlineChars), draft.indexTerms.asSequence().map { it.trim() }.filter { it.length in 1..40 && part.text.contains(it) }.distinct().take(18).toList())
+        return ChapterKnowledge(draft.summary.map { verify(it, part) }, verifyCharacters(draft.characters, part), validateOutline(draft.outline, maxOutlineChars), draft.indexTerms.asSequence().map { it.trim() }.filter { it.length in 1..40 && part.text.contains(it) }.distinct().take(18).toList(), brief = normalizedBrief(draft.brief.orEmpty()))
     }
 
     /** Keep good, uniquely located evidence even if another item in the same row is malformed. */
@@ -106,7 +109,7 @@ internal object ChapterKnowledgeCodec {
         val terms = (row["indexTerms"] as? JsonArray).orEmpty().mapNotNull {
             (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim()
         }.filter { it.length in 1..40 && part.text.contains(it) }.distinct().take(18)
-        return ChapterKnowledge(facts, outline = outline, indexTerms = terms)
+        return ChapterKnowledge(facts, outline = outline, indexTerms = terms, brief = normalizedBrief(row.string("brief").orEmpty()))
     }
 
     fun parseCharacters(raw: String, part: KnowledgePart): List<KnowledgeCharacter> {
@@ -149,6 +152,10 @@ internal object ChapterKnowledgeCodec {
             )
         }
     }
+
+    // Optional for older providers and stored books. Do not re-bill a valid long outline
+    // because an optional brief is absent or too verbose.
+    fun normalizedBrief(value: String): String = value.trim().takeIf { it.length in 1..600 }.orEmpty()
 
     fun validateOutline(value: String, limit: Int = 2400): String {
         val clean = value.trim()
@@ -267,7 +274,8 @@ internal object ChapterKnowledgeCodec {
         parts.flatMap { it.summary }.distinct(),
         parts.flatMap { it.characters }.groupBy { it.name }.map { (name, rows) ->
             KnowledgeCharacter(name, rows.flatMap { it.facts }.distinct(), rows.flatMap { it.attributes }.distinct(), rows.flatMap { it.relationships }.distinct())
-        }, parts.joinToString("\n\n") { it.readableOutline }, parts.flatMap { it.indexTerms }.distinct().take(48)
+        }, parts.joinToString("\n\n") { it.readableOutline }, parts.flatMap { it.indexTerms }.distinct(),
+        brief = if (parts.size == 1) parts.single().brief else ""
     )
 
     fun encode(value: ChapterKnowledge): String = AiJson.encodeToString(value)

@@ -127,17 +127,25 @@ internal fun LibraryChatConversation(
 internal fun libraryChatEntries(scopes: List<LibraryBookScope>, messages: LibraryChatMessages, greeting: String = ""): List<ChatEntry> = buildList {
     add(ChatEntry.Scene(if (scopes.isEmpty()) "从这里开始聊" else scopes.take(3).joinToString(" · ") { "《" + it.title.take(12) + "》" }))
     if (messages.rows.isEmpty() && greeting.isNotBlank()) add(ChatEntry.Bubble("library-greeting", CompanionBubblePart.Text(greeting), false))
-    var pendingCharts = messages.charts
-    messages.rows.forEach { message ->
-        // 图画在发起调用的那一轮之后、下一条可见消息之前。
-        pendingCharts.filter { it.first < message.id }.forEachIndexed { index, (source, spec) ->
+    // Room emits messages ordered by id; chart extraction preserves that same order.
+    var nextChart = 0
+    fun appendChartsBefore(messageId: Long?) {
+        var index = 0
+        while (nextChart < messages.charts.size) {
+            val (source, spec) = messages.charts[nextChart]
+            if (messageId != null && source >= messageId) break
             add(ChatEntry.Chart("library-$source-$index-${spec.title}", spec))
+            nextChart++
+            index++
         }
-        pendingCharts = pendingCharts.filterNot { it.first < message.id }
-        add(ChatEntry.Bubble(message.clientRoundId ?: "library-" + message.id, CompanionBubblePart.Text(message.content), message.role == "user", message,
-            timestamp = message.createdAt, canReroll = message.role == "assistant" && messages.rows.any { it.role == "user" && it.id < message.id }))
     }
-    pendingCharts.forEachIndexed { index, (source, spec) -> add(ChatEntry.Chart("library-$source-$index-${spec.title}", spec)) }
+    val firstUser = messages.rows.firstOrNull { it.role == "user" }?.id
+    messages.rows.forEach { message ->
+        appendChartsBefore(message.id)
+        add(ChatEntry.Bubble(message.clientRoundId ?: "library-" + message.id, CompanionBubblePart.Text(message.content), message.role == "user", message,
+            timestamp = message.createdAt, canReroll = message.role == "assistant" && firstUser != null && firstUser < message.id))
+    }
+    appendChartsBefore(null)
     val reply = messages.reply
     if (reply.text.isNotBlank() && messages.rows.none { it.clientRoundId == reply.roundId }) {
         add(ChatEntry.Bubble(reply.roundId ?: "library-live", CompanionBubblePart.Text(reply.text), false, streaming = true))

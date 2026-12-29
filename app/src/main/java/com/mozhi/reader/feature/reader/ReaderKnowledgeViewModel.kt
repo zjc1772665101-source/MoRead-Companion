@@ -28,6 +28,8 @@ data class KnowledgeUiState(
     val lookThumbnails: Map<String, String> = emptyMap()
 )
 
+internal data class KnowledgeLocation(val bookId: Long, val binding: Long, val chapter: Int, val offset: Int)
+
 @HiltViewModel
 class ReaderKnowledgeViewModel @Inject constructor(
     private val repository: ChapterKnowledgeRepository,
@@ -39,13 +41,20 @@ class ReaderKnowledgeViewModel @Inject constructor(
     val state = mutable.asStateFlow()
     private var observation: Job? = null
     private var previewJob: Job? = null
-    private val locations = Channel<Pair<Int, Int>>(Channel.BUFFERED)
-    val locateEvents = locations.receiveAsFlow()
+    private var binding = 0L
+    private val locations = Channel<KnowledgeLocation>(Channel.BUFFERED)
+    internal val locateEvents = locations.receiveAsFlow()
+    internal fun acceptsLocation(event: KnowledgeLocation) = event.bookId == mutable.value.bookId && event.binding == binding
 
     fun bind(bookId: Long) {
+        val generation = ++binding
+        previewJob?.cancel()
+        previewJob = null
         if (mutable.value.bookId != bookId) {
-            previewJob?.cancel()
             mutable.value = KnowledgeUiState(bookId)
+        } else {
+            // A changed source or a reopened sheet must not carry a stale consent dialog.
+            update(bookId) { it.copy(pending = null, pendingCharacters = null, previewingChapter = null, preparingCharacters = false, error = null) }
         }
         // Refresh in place. Clearing a visible snapshot collapses lazy items and loses scroll anchors.
         observation?.cancel()
@@ -53,13 +62,13 @@ class ReaderKnowledgeViewModel @Inject constructor(
             try {
                 combine(repository.observe(bookId), characters.observe(bookId), runner.states) { outline, people, tasks ->
                     Triple(outline, people, tasks.filterKeys { it.bookId == bookId })
-                }.collect { (outline, people, tasks) -> update(bookId) {
+                }.collect { (outline, people, tasks) -> if (binding == generation) update(bookId) {
                     it.copy(snapshot = outline, characters = people, loading = false,
                         tasks = tasks.filterKeys { it.chapterIndex != null }.mapKeys { it.key.chapterIndex!! },
                         characterTask = tasks[KnowledgeTaskKey(bookId)])
                 } }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { update(bookId) { it.copy(loading = false, error = error.message ?: "无法读取书籍资料") } }
+            catch (error: Exception) { if (binding == generation) update(bookId) { it.copy(loading = false, error = error.message ?: "无法读取书籍资料") } }
         }
     }
 
@@ -71,30 +80,31 @@ class ReaderKnowledgeViewModel @Inject constructor(
 
     fun preview(chapterIndex: Int) {
         if (mutable.value.tasks[chapterIndex]?.active == true) return
-        prepare(chapterIndex) { book ->
+        prepare(chapterIndex) { book, generation ->
             val plan = repository.preview(book, chapterIndex)
-            update(book) { it.copy(pending = plan) }
+            if (binding == generation) update(book) { it.copy(pending = plan) }
         }
     }
 
     fun previewCharacters(progressBounded: Boolean, quick: Boolean = false) {
         if (mutable.value.characterTask?.active == true) return
-        prepare(null) { book ->
+        prepare(null) { book, generation ->
             val plan = characters.preview(book, progressBounded, quick)
-            update(book) { it.copy(pendingCharacters = plan) }
+            if (binding == generation) update(book) { it.copy(pendingCharacters = plan) }
         }
     }
 
-    private fun prepare(chapterIndex: Int?, block: suspend (Long) -> Unit) {
+    private fun prepare(chapterIndex: Int?, block: suspend (Long,Long) -> Unit) {
         if (previewJob?.isActive == true) return
         val book = mutable.value.bookId
+        val generation = binding
         update(book) { it.copy(previewingChapter = chapterIndex, preparingCharacters = chapterIndex == null,
             pending = null, pendingCharacters = null, error = null) }
         previewJob = viewModelScope.launch {
-            try { block(book) }
+            try { block(book,generation) }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { update(book) { it.copy(error = error.message ?: "无法准备生成") } }
-            finally { update(book) { it.copy(previewingChapter = null, preparingCharacters = false) } }
+            catch (error: Exception) { if (binding == generation) update(book) { it.copy(error = error.message ?: "无法准备生成") } }
+            finally { if (binding == generation) update(book) { it.copy(previewingChapter = null, preparingCharacters = false) } }
         }
     }
 
@@ -113,23 +123,42 @@ class ReaderKnowledgeViewModel @Inject constructor(
     fun saveCharacter(originalIdentity: String?, name: String, description: String) = localAction { book ->
         characters.saveCharacter(book, originalIdentity, name, description)
     }
-    fun saveCharacterCard(card: ExtractedCharacterCard) = localAction {
+    fun saveCharacterCard(card: ExtractedCharacterCard) = localAction { book ->
+        val generation = binding
         personas.save(com.mozhi.reader.core.database.entity.PersonaEntity(
             name = card.name, personality = card.description, subtitle = "从书中提取的角色", isRoleplay = true,
             createdAt = System.currentTimeMillis()
         ))
-        mutable.update { it.copy(error = "已保存为伴读角色，可在伴读页继续编辑") }
+        if (generation == binding) update(book) { it.copy(error = "已保存为伴读角色，可在伴读页继续编辑") }
     }
-    fun locate(entry: ChapterKnowledgeEntity, fact: KnowledgeFact) = localAction { locations.send(repository.locate(entry, fact)) }
-    fun locateCharacter(entry: BookCharacterGuideEntity, evidence: CharacterEvidence) = localAction { locations.send(characters.locate(entry, evidence)) }
-    fun locateAnchor(entry: BookCharacterGuideEntity, anchor: SourceAnchor) = localAction { locations.send(characters.locate(entry, anchor)) }
+    fun locate(entry: ChapterKnowledgeEntity, fact: KnowledgeFact) = locateSource(entry.bookId) { repository.locate(entry,fact) }
+    fun locateCharacter(entry: BookCharacterGuideEntity, evidence: CharacterEvidence) = locateSource(entry.bookId) { characters.locate(entry,evidence) }
+    fun locateAnchor(entry: BookCharacterGuideEntity, anchor: SourceAnchor) = locateSource(entry.bookId) { characters.locate(entry,anchor) }
+
+    private fun locateSource(book: Long, read: suspend () -> Pair<Int,Int>) {
+        if (book != mutable.value.bookId) return
+        val generation = binding
+        update(book) { it.copy(error = null) }
+        viewModelScope.launch {
+            try {
+                val (chapter,offset) = read()
+                val event = KnowledgeLocation(book,generation,chapter,offset)
+                if (acceptsLocation(event)) locations.send(event)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (binding == generation) update(book) { it.copy(error = error.message ?: "无法核对原文，请重试") }
+            }
+        }
+    }
 
     private fun localAction(block: suspend (Long) -> Unit) {
         val book = mutable.value.bookId
+        val generation = binding
+        update(book) { it.copy(error = null) }
         viewModelScope.launch {
             try { block(book) }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { update(book) { it.copy(error = error.message ?: "操作失败，请重试") } }
+            catch (error: Exception) { if (binding == generation) update(book) { it.copy(error = error.message ?: "操作失败，请重试") } }
         }
     }
 

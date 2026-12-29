@@ -181,8 +181,10 @@ class ProactiveAnnotationService @Inject constructor(
         val prepared = contextRepository.prepare(bookId, chapterIndex)
         synchronized(contextCache) {
             contextCache.remove(key)
-            contextCache[key] = prepared
-            while (contextCache.size > 6) contextCache.remove(contextCache.keys.first())
+            if (prepared.cacheable) {
+                contextCache[key] = prepared
+                while (contextCache.size > 6) contextCache.remove(contextCache.keys.first())
+            }
         }
         return prepared
     }
@@ -268,7 +270,8 @@ class ProactiveAnnotationService @Inject constructor(
                 val prepared = preparedContext ?: preparedContextFor(request.bookId, request.chapterIndex)
                     .also { preparedContext = it }
                 val context = prepared.forParagraph(request.body, paragraph, request.contextBudgetChars)
-                suspend fun contextValid() = contextRepository.isCurrent(request.bookId, prepared.revision)
+                suspend fun contextValid() = contextRepository.isCurrent(request.bookId, prepared.revision) &&
+                    contextRepository.mapStamp(request.bookId,request.chapterIndex) == prepared.mapStamp
                 val refreshedPermit = allowance()
                 if (refreshedPermit == null || !refreshedPermit.accepted || refreshedPermit.maxAnnotations <= 0 || !contextValid()) {
                     return ProactiveAnnotationGenerationResult(failed, stopped = true)

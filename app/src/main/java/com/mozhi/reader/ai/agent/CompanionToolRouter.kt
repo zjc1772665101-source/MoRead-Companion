@@ -26,7 +26,7 @@ internal object CompanionToolRouter {
         READ_ONLY_TOOLS - CHART_TOOLS - if (longTermMemoryEnabled) emptySet() else setOf("recall_memory")
 
     private val READ_ONLY_TOOLS = setOf(
-        "get_reading_progress", "search_book", "grep_book", "read_book_section",
+        "get_reading_progress", "search_book", "grep_book", "read_book_section", "read_story_memory",
         "list_chapters", "list_annotations", "list_notes", "recall_memory",
         "count_mentions", "create_chart", "create_document"
     )

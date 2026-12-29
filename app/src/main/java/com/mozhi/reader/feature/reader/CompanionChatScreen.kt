@@ -1,6 +1,7 @@
 package com.mozhi.reader.feature.reader
 
 import com.mozhi.reader.R
+import androidx.compose.ui.res.stringResource
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -110,7 +111,15 @@ fun CompanionChatPane(
     val sceneQuote = chatContext.sceneQuote
 
     val input = state.composerDraft
-    var pendingAttachments by remember { mutableStateOf(listOf<PendingAttachment>()) }
+    val pendingAttachments = state.pendingAttachments
+    val attachmentOwner = "$bookId:${persona?.id}:${state.conversationId}"
+    var pickerOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    fun addPicked(files: List<PendingAttachment>) {
+        if (pickerOwner == attachmentOwner) {
+            companionViewModel.editAttachments(bookId, persona?.id, state.conversationId) { it + files }
+        }
+        pickerOwner = null
+    }
     var personaMenuExpanded by remember { mutableStateOf(false) }
     var showConversations by remember { mutableStateOf(false) }
     var renamingConversationId by remember { mutableStateOf<Long?>(null) }
@@ -201,21 +210,18 @@ fun CompanionChatPane(
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4)
     ) { uris ->
-        pendingAttachments = pendingAttachments + uris.map { uri ->
-            PendingAttachment(uri = uri, isImage = true, name = "图片")
-        }
+        addPicked(uris.map { uri -> PendingAttachment(uri = uri, isImage = true, name = "图片") })
     }
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            val name = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+        if (uri != null && pickerOwner == attachmentOwner) {
+            val name = runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
-            } ?: "文件"
-            pendingAttachments = pendingAttachments +
-                PendingAttachment(uri = uri, isImage = false, name = name)
-        }
+            } }.getOrNull() ?: "文件"
+            addPicked(listOf(PendingAttachment(uri = uri, isImage = false, name = name)))
+        } else pickerOwner = null
     }
 
     val timeline = remember(state.messages) { buildCompanionTimeline(state.messages) }
@@ -296,9 +302,7 @@ fun CompanionChatPane(
         val clean = input.trim()
         if ((clean.isEmpty() && pendingAttachments.isEmpty()) || state.isStreaming || state.isLoadingMessages || state.stoppedReply != null) return
         scrollState.requestFollowLatest()
-        companionViewModel.send(clean, sceneQuote, pendingAttachments)
-        companionViewModel.updateComposerDraft("", persona?.id)
-        pendingAttachments = emptyList()
+        companionViewModel.sendComposer(bookId, persona?.id, state.conversationId, sceneQuote)
     }
     androidx.compose.runtime.SideEffect {
         genUiSendRef[0] = { text ->
@@ -309,20 +313,19 @@ fun CompanionChatPane(
 
     val chatFont = rememberChatFontFamily(state.appearance.fontId, state.fontLibrary)
 
+    var confirmPlotSummary by remember(bookId, persona?.id, state.conversationId) { mutableStateOf(false) }
     val composerActions = companionComposerActions(
         isStreaming = state.isStreaming,
         spoilerProtectionEnabled = state.spoilerProtectionEnabled,
         multiBubbleEnabled = state.multiBubbleEnabled,
         onPickImage = {
+            pickerOwner = attachmentOwner
             imagePicker.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
             )
         },
-        onPickTextFile = { filePicker.launch(arrayOf("text/*")) },
-        onGeneratePlotSummary = {
-            scrollState.requestFollowLatest()
-            companionViewModel.generatePlotSummary(sceneQuote)
-        },
+        onPickTextFile = { pickerOwner = attachmentOwner; filePicker.launch(arrayOf("text/*")) },
+        onGeneratePlotSummary = { confirmPlotSummary = true },
         onGenerateIllustration = {
             showImageStudio = true
         },
@@ -332,6 +335,19 @@ fun CompanionChatPane(
         onToggleMultiBubble = {
             companionViewModel.setMultiBubbleEnabled(!state.multiBubbleEnabled)
         }
+    )
+
+    if (confirmPlotSummary) AlertDialog(
+        onDismissRequest = { confirmPlotSummary = false },
+        title = { Text(stringResource(R.string.plot_summary_confirm_title)) },
+        text = { Text(stringResource(R.string.plot_summary_confirm_body)) },
+        confirmButton = { TextButton(enabled = !state.isStreaming && !state.isLoadingMessages && state.stoppedReply == null,
+            onClick = {
+                confirmPlotSummary = false
+                scrollState.requestFollowLatest()
+                companionViewModel.generatePlotSummary(sceneQuote)
+            }) { Text(stringResource(R.string.plot_summary_confirm_action)) } },
+        dismissButton = { TextButton(onClick = { confirmPlotSummary = false }) { Text(stringResource(android.R.string.cancel)) } }
     )
 
     if (state.isSavingStoppedReply) AlertDialog(
@@ -506,6 +522,7 @@ fun CompanionChatPane(
                     bookTitle = chatContext.bookTitle,
                     personaMenuExpanded = personaMenuExpanded,
                     isStreaming = state.isStreaming,
+                    isSavingMessage = state.preparingMessage,
                     palette = palette,
                     onBack = onBack,
                     onOpenPersonaMenu = { personaMenuExpanded = true },
@@ -579,18 +596,33 @@ fun CompanionChatPane(
                 }
             }
 
+            if (state.preparingMessage) {
+                Text(stringResource(R.string.chat_saving_message),
+                    style = MaterialTheme.typography.labelSmall, color = palette.muted,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            } else if (!state.isLoadingMessages && !state.isStreaming && state.stoppedReply == null &&
+                state.error == null && isAtBottom) {
+                val waiting = state.messages.unansweredUserMessageId(state.conversationId)
+                if (waiting != null) TextButton(onClick = {
+                    scrollState.requestFollowLatest()
+                    companionViewModel.resumeSavedMessage(waiting, sceneQuote)
+                }) { Text(stringResource(R.string.chat_resume_saved)) }
+            }
             CompanionComposer(
                 input = input,
-                onInputChange = { companionViewModel.updateComposerDraft(it, persona?.id) },
+                onInputChange = { companionViewModel.updateComposerDraft(bookId, persona?.id, state.conversationId, it) },
                 attachments = pendingAttachments,
                 onRemoveAttachment = { index ->
-                    pendingAttachments = pendingAttachments.filterIndexed { i, _ -> i != index }
+                    companionViewModel.editAttachments(bookId, persona?.id, state.conversationId) { files ->
+                        files.filterIndexed { i, _ -> i != index }
+                    }
                 },
                 actions = composerActions,
                 isStreaming = state.isStreaming,
                 palette = palette,
                 onSend = { send() },
-                onStop = companionViewModel::stop
+                onStop = companionViewModel::stop,
+                enabled = persona != null && !state.preparingMessage && !state.isLoadingMessages && state.stoppedReply == null
             )
         }
         }
@@ -601,7 +633,7 @@ fun CompanionChatPane(
         CompanionConversationSheet(
             conversations = state.conversations,
             activeConversationId = state.conversationId,
-            isStreaming = state.isStreaming,
+            isStreaming = state.isStreaming || state.preparingMessage,
             onDismiss = { showConversations = false },
             onNewConversation = {
                 companionViewModel.newConversation()
