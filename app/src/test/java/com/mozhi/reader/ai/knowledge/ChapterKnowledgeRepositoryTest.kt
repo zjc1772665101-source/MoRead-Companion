@@ -693,6 +693,127 @@ class ChapterKnowledgeRepositoryTest {
         } finally { Dispatchers.resetMain() }
     }
 
+    @Test fun reviewMapUsesChineseStatusPreservesFullOutlineAndParsesSuggestions() = runBlocking {
+        val longOutline = "开头剧情推进。".repeat(160) + "结尾关键句在此。"
+        val content = ChapterKnowledge(listOf(KnowledgeFact("read", readText, 0, readText.length)), outline = longOutline)
+        val saved = ChapterKnowledgeEntity(1, 0, revision, readText.length, ChapterKnowledgeCodec.hash(readText),
+            "m", "m", ChapterKnowledgeCodec.PROMPT_VERSION, ChapterKnowledgeCodec.encode(content), 1)
+        database.chapterKnowledgeDao().save(saved)
+        client.textOnly = true
+        client.responses += "第 1 章结尾完整，但中段表述略显重复。\nREPAIR_CHAPTERS: [{\"chapter\": 1, \"reason\": \"中段略显重复\"}, {\"chapter\": 9, \"reason\": \"未读越界\"}]"
+        val report = BookMapReport(revision, emptyList())
+        val answer = repository.reviewMap(1, report, null)
+        val sentPrompt = client.received.single().joinToString("\n") { it.content }
+        assertFalse(sentPrompt.contains("EVIDENCE"))
+        assertFalse(sentPrompt.contains("BRIEF_LENGTH"))
+        assertFalse(sentPrompt.contains("OUTLINE_LENGTH"))
+        assertTrue(sentPrompt.contains("本地检查已通过"))
+        assertTrue(sentPrompt.contains("结尾关键句在此。"))
+        assertFalse(answer.text.contains("REPAIR_CHAPTERS"))
+        assertEquals(listOf(MapReviewSuggestion(0, "中段略显重复")), answer.suggestions)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun repairMapSupportsExtraRegenerateChaptersWithManualConsentAndReportUpdate() = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            val manualContent = ChapterKnowledge(
+                listOf(KnowledgeFact("read", readText, 0, readText.length)),
+                outline = "旧手改大纲",
+                userEdited = true
+            )
+            val old = ChapterKnowledgeEntity(1, 0, revision, readText.length, ChapterKnowledgeCodec.hash(readText),
+                "m", "m", ChapterKnowledgeCodec.PROMPT_VERSION, ChapterKnowledgeCodec.encode(manualContent), 1)
+            database.chapterKnowledgeDao().save(old)
+            val store = BookMapReportStore(ApplicationProvider.getApplicationContext())
+            val report = BookMapReport(revision, emptyList(), reviewed = MapReviewAnswer("建议重做", 0, readText.length,
+                listOf(MapReviewSuggestion(0, "内容待补充"))))
+            store.update(1) { report }
+
+            assertTrue(runCatching {
+                repository.repairMap(1, report, emptySet(), allowManual = false, onReport = {}, extraRegenerateChapters = setOf(0))
+            }.isFailure)
+            assertEquals(0, client.requests)
+
+            client.responses += raw
+            var latest: BookMapReport? = null
+            repository.repairMap(1, report, emptySet(), allowManual = true, onReport = { latest = it }, extraRegenerateChapters = setOf(0))
+            assertEquals(1, client.requests)
+            val committed = requireNotNull(database.chapterKnowledgeDao().get(1, 0))
+            assertFalse(AiJson.decodeFromString<ChapterKnowledge>(committed.contentJson).userEdited)
+            assertTrue(0 in requireNotNull(latest).repaired)
+            assertNull(latest.reviewed)
+        } finally { Dispatchers.resetMain() }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun repairMapCreatesReportWhenStoreIsEmptyAndExtraChapterIsRegenerated() = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            val store = BookMapReportStore(ApplicationProvider.getApplicationContext())
+            assertNull(store.read(1))
+            val syntheticReport = BookMapReport(revision, emptyList())
+            client.responses += raw
+            var latest: BookMapReport? = null
+            repository.repairMap(1, syntheticReport, emptySet(), allowManual = true, extraRegenerateChapters = setOf(0)) { latest = it }
+            assertEquals(1, client.requests)
+            assertTrue(0 in requireNotNull(latest).repaired)
+            assertTrue(0 in requireNotNull(store.read(1)).repaired)
+        } finally { Dispatchers.resetMain() }
+    }
+
+    @Test fun buildMapBandReportsMissingChaptersAndSkipsExistingUnlessForced() = runBlocking {
+        val texts = List(8) { "第${it + 1}章的故事。" }
+        val chapters = texts.mapIndexed { i, t -> ChapterEntity(id = i + 1L, bookId = 1, chapterIndex = i, title = "#${i + 1}", href = "", charCount = t.length) }
+        book = book.copy(totalChapters = 8, lastReadChapterIndex = 7, lastReadCharOffset = texts.last().length,
+            maxReachedChapterIndex = 7, maxReachedCharOffset = texts.last().length)
+        database.bookDao().updateBook(book)
+        val dao = database.chapterKnowledgeDao()
+        texts.forEachIndexed { i, t ->
+            coEvery { library.getChapter(1, i) } returns chapters[i]
+            coEvery { library.readChapterTextStrict(1, chapters[i]) } returns t
+            if (i != 2) {
+                val content = ChapterKnowledge(listOf(KnowledgeFact("事$i", t, 0, t.length)), outline = t)
+                dao.save(ChapterKnowledgeEntity(1, i, revision, t.length, ChapterKnowledgeCodec.hash(t), "m", "m",
+                    ChapterKnowledgeCodec.PROMPT_VERSION, ChapterKnowledgeCodec.encode(content), 1))
+            }
+        }
+        coEvery { factory.routeInfo(any()) } answers {
+            val task = firstArg<AiTask>()
+            "m" to "route-${task.name}"
+        }
+        val missingError = runCatching {
+            repository.buildMapBand(1, 0, 7, revision, texts.last().length)
+        }.exceptionOrNull()
+        assertTrue(missingError is MapBandBuildException)
+        assertTrue(missingError!!.message!!.contains("3"))
+        assertEquals(0, client.requests)
+
+        val missingContent = ChapterKnowledge(listOf(KnowledgeFact("事2", texts[2], 0, texts[2].length)), outline = texts[2])
+        dao.save(ChapterKnowledgeEntity(1, 2, revision, texts[2].length, ChapterKnowledgeCodec.hash(texts[2]), "m", "m",
+            ChapterKnowledgeCodec.PROMPT_VERSION, ChapterKnowledgeCodec.encode(missingContent), 1))
+
+        val progress = mutableListOf<String>()
+        client.responses += """{"outline":"第一版合卷总结"}"""
+        val first = repository.buildMapBand(1, 0, 7, revision, texts.last().length, force = false) { done, total, f, l ->
+            progress += "$done/$total:$f-$l"
+        }
+        assertEquals(MapBandBuildResult(generated = 1, upToDate = false), first)
+        assertEquals(listOf("1/1:0-7"), progress)
+        assertEquals(1, client.requests)
+
+        val second = repository.buildMapBand(1, 0, 7, revision, texts.last().length, force = false)
+        assertEquals(MapBandBuildResult(generated = 0, upToDate = true), second)
+        assertEquals(1, client.requests)
+
+        client.responses += """{"outline":"第二版合卷总结"}"""
+        val forced = repository.buildMapBand(1, 0, 7, revision, texts.last().length, force = true)
+        assertEquals(MapBandBuildResult(generated = 1, upToDate = false), forced)
+        assertEquals(2, client.requests)
+        val storedBand = AiJson.decodeFromString<ChapterKnowledge>(requireNotNull(dao.get(1, 7)).contentJson).bands.single()
+        assertEquals("第二版合卷总结", storedBand.overview)
+    }
+
     private inner class ScriptedClient : ChatApiClient {
         var requests = 0
         val received = mutableListOf<List<ChatMessage>>()

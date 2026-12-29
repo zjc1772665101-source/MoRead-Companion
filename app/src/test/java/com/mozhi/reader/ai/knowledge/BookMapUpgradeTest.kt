@@ -82,4 +82,35 @@ class BookMapUpgradeTest {
         assertTrue(BookMapCheck.inspect(3,raw,row.copy(contentJson = ChapterKnowledgeCodec.encode(content.copy(
             brief = "敲门",evidenceWarnings = false))),"rev").isEmpty())
     }
+
+    @Test fun parseMapReviewReplyStripsTagFiltersUnreadAndDeduplicates() {
+        val raw = """
+            **审查意见**：第 2 章末句疑似被截断，建议重生成。
+            REPAIR_CHAPTERS: [{"chapter": 2, "reason": "章纲疑似缺尾"}, {"chapter": 2, "reason": "重复项"}, {"chapter": 99, "reason": "越界未读"}]
+        """.trimIndent()
+        val (clean, suggestions) = parseMapReviewReply(raw, allowedChapters = setOf(0, 1, 2))
+        assertFalse(clean.contains("REPAIR_CHAPTERS"))
+        assertTrue(clean.contains("第 2 章末句疑似被截断"))
+        assertEquals(listOf(MapReviewSuggestion(1, "章纲疑似缺尾")), suggestions)
+
+        val fenced = "说明如下\nREPAIR_CHAPTERS: ```json\n[{\"chapter\": 1, \"reason\": \"漏记转折\"}]\n```"
+        val (fencedClean, fencedList) = parseMapReviewReply(fenced, allowedChapters = setOf(0, 1))
+        assertEquals("说明如下", fencedClean)
+        assertEquals(listOf(MapReviewSuggestion(0, "漏记转折")), fencedList)
+
+        val broken = "没有结构化行的回复\nREPAIR_CHAPTERS: not-json"
+        val (brokenClean, brokenList) = parseMapReviewReply(broken, allowedChapters = setOf(0))
+        assertEquals(broken, brokenClean)
+        assertTrue(brokenList.isEmpty())
+    }
+
+    @Test fun pendingBandCandidatesExcludeExistingAndUnreadBlocks() {
+        val chapters = (0 until 17).map {
+            ChapterEntity(bookId = 1, chapterIndex = it, title = "#${it + 1}", href = "", charCount = 100)
+        }
+        val existing = listOf(StoryBand(8, 15, "sig", "已有总结"))
+        val bound = ReadingScope.upto(16, 40)
+        val pending = pendingBandCandidates(chapters, bound, existing)
+        assertEquals(listOf(0 to 7), pending.map { it.first to it.last })
+    }
 }

@@ -2,6 +2,7 @@ package com.mozhi.reader.ai.knowledge
 
 import android.content.Context
 import com.mozhi.reader.ai.client.AiJson
+import com.mozhi.reader.core.database.entity.ChapterEntity
 import com.mozhi.reader.core.database.entity.ChapterKnowledgeEntity
 import com.mozhi.reader.core.retrieval.ReadingScope
 import kotlinx.coroutines.channels.awaitClose
@@ -11,6 +12,10 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 @Serializable
 internal enum class MapIssueKind { MISSING, EVIDENCE, BRIEF_LENGTH, OUTLINE_LENGTH, UNAVAILABLE }
@@ -30,14 +35,125 @@ internal data class MapIssue(
 }
 
 @Serializable
-internal data class MapReviewAnswer(val text: String, val through: Int, val end: Int) {
+internal data class MapReviewSuggestion(val chapter: Int, val reason: String)
+
+@Serializable
+internal data class MapReviewAnswer(
+    val text: String,
+    val through: Int,
+    val end: Int,
+    val suggestions: List<MapReviewSuggestion> = emptyList()
+) {
     fun visible(scope: ReadingScope) = scope.allowsPosition(through, end)
 }
+
+internal class MapBandBuildException(val userMessage: String) : IllegalStateException(userMessage)
+
+internal data class MapBandBuildResult(val generated: Int, val upToDate: Boolean)
+
+internal data class MapBandCandidate(val first: Int, val last: Int, val endOffset: Int, val width: Int)
 
 @Serializable
 internal data class BookMapReport(val revision: String, val issues: List<MapIssue>,
     val reviewed: MapReviewAnswer? = null, val reviewFailed: Boolean = false,
     val repaired: Set<Int> = emptySet(), val invalidatedBands: Set<Int> = emptySet())
+
+private val repairLineRegex = Regex("""(?im)^[ \t]*(?:[-*][ \t]*)?\**REPAIR_CHAPTERS\**[ \t]*[:：][ \t]*(.*?)[ \t]*$""")
+private val codeFenceRegex = Regex("""^```(?:json)?\s*([\s\S]*?)\s*```$""", RegexOption.IGNORE_CASE)
+
+internal fun parseMapReviewReply(raw: String, allowedChapters: Set<Int>): Pair<String, List<MapReviewSuggestion>> {
+    val lines = raw.lines()
+    var matchIndex = -1
+    var endIndex = -1
+    var jsonPayload: String? = null
+    for (index in lines.indices.reversed()) {
+        val line = lines[index].trim()
+        val match = repairLineRegex.matchEntire(line)
+        if (match != null) {
+            matchIndex = index
+            endIndex = index
+            val inline = match.groupValues[1].trim()
+            if (inline.startsWith("```") && !inline.endsWith("```") && index + 1 < lines.size) {
+                val collected = mutableListOf(inline)
+                var cursor = index + 1
+                while (cursor < lines.size) {
+                    collected += lines[cursor]
+                    endIndex = cursor
+                    if (lines[cursor].trim() == "```") break
+                    cursor++
+                }
+                jsonPayload = collected.joinToString("\n").trim()
+            } else if (inline.isEmpty() && index + 1 < lines.size && lines[index + 1].trim().startsWith("```")) {
+                val collected = mutableListOf<String>()
+                var cursor = index + 1
+                while (cursor < lines.size) {
+                    collected += lines[cursor]
+                    endIndex = cursor
+                    if (cursor > index + 1 && lines[cursor].trim() == "```") break
+                    cursor++
+                }
+                jsonPayload = collected.joinToString("\n").trim()
+            } else {
+                jsonPayload = inline
+            }
+            break
+        }
+    }
+    if (matchIndex < 0 || jsonPayload == null) return raw.trim() to emptyList()
+    val unwrapped = codeFenceRegex.matchEntire(jsonPayload)?.groupValues?.get(1)?.trim() ?: jsonPayload
+    val arrayStart = unwrapped.indexOf('[')
+    val arrayEnd = unwrapped.lastIndexOf(']')
+    val parsedSuggestions = if (arrayStart in 0..arrayEnd) {
+        runCatching {
+            val array = AiJson.parseToJsonElement(unwrapped.substring(arrayStart, arrayEnd + 1)).jsonArray
+            val seen = mutableSetOf<Int>()
+            array.mapNotNull { item ->
+                val obj = runCatching { item.jsonObject }.getOrNull() ?: return@mapNotNull null
+                val number = obj["chapter"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+                val chapterIndex = number - 1
+                if (chapterIndex !in allowedChapters || !seen.add(chapterIndex)) return@mapNotNull null
+                val reason = obj["reason"]?.jsonPrimitive?.content?.trim()?.take(120).orEmpty()
+                    .ifEmpty { "建议重新生成本章" }
+                MapReviewSuggestion(chapterIndex, reason)
+            }
+        }.getOrNull()
+    } else null
+    if (parsedSuggestions == null) return raw.trim() to emptyList()
+    val cleanedLines = lines.toMutableList().apply { subList(matchIndex, endIndex + 1).clear() }
+    val cleaned = cleanedLines.joinToString("\n").trim()
+        .ifEmpty { if (parsedSuggestions.isEmpty()) raw.trim() else "模型建议重新生成以下章节。" }
+    return cleaned to parsedSuggestions
+}
+
+internal fun pendingBandCandidates(
+    chapters: List<ChapterEntity>,
+    bound: ReadingScope,
+    existing: Collection<StoryBand>
+): List<MapBandCandidate> {
+    val completed = chapters.filter {
+        it.chapterIndex < bound.maxChapterIndex ||
+            (it.chapterIndex == bound.maxChapterIndex && it.charCount <= bound.maxCharOffset)
+    }.associateBy { it.chapterIndex }
+    if (completed.isEmpty()) return emptyList()
+    val existingRanges = existing.mapTo(hashSetOf()) { it.first to it.last }
+    val maxChapter = completed.keys.maxOrNull() ?: return emptyList()
+    return buildList {
+        for (width in listOf(8, 64, 512)) {
+            val maxEnd = (maxChapter + 1) / width * width - 1
+            var end = maxEnd
+            while (end >= width - 1) {
+                val first = end + 1 - width
+                if ((first to end) !in existingRanges) {
+                    val endChapter = completed[end]
+                    if (endChapter != null && (first..end).all { it in completed }) {
+                        add(MapBandCandidate(first, end, endChapter.charCount, width))
+                    }
+                }
+                end -= width
+            }
+        }
+    }
+}
 
 internal class BookMapReportStore(context: Context) {
     private val prefs = context.getSharedPreferences("companion_map_report", Context.MODE_PRIVATE)

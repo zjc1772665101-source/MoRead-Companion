@@ -302,7 +302,10 @@ class ChapterKnowledgeRepository @Inject constructor(
     /** A completed block of 8, 64, ... chapters gets a reusable interval digest, hosted only
      * in its final chapter's row (no DB migration). Every child is input; no chapter sampling. */
     internal suspend fun finishBands(bookId: Long, last: Int, whole: Boolean, boundaryChapter: Int,
-        boundaryEnd: Int, revision: String, maxWidth: Int = 32768, live: Boolean = false) = withContext(Dispatchers.IO) {
+        boundaryEnd: Int, revision: String, maxWidth: Int = 32768, live: Boolean = false,
+        forceTarget: Pair<Int, Int>? = null,
+        onStep: (suspend (Int, Int) -> Unit)? = null,
+        onGenerated: (suspend (Int, Int) -> Unit)? = null) = withContext(Dispatchers.IO) {
         var width = 8
         while ((last+1) % width == 0 && width <= maxWidth) {
             currentCoroutineContext().ensureActive()
@@ -333,7 +336,8 @@ class ChapterKnowledgeRepository @Inject constructor(
             val signature = StoryMap.fingerprint(leaves)
             val host = visible.last()
             val existing = host.content.bands.firstOrNull { it.first == first && it.last == last && it.fingerprint == signature }
-            if (existing == null) {
+            val shouldBuild = existing == null || forceTarget == (first to last)
+            if (shouldBuild) {
                 val children = if (width == 8) leaves.map { leaf ->
                     "〔第${leaf.chapter+1}章〕"+leaf.outline+"\n核对过的关键事实："+leaf.facts.take(6).joinToString("；"){ it.text }
                 } else {
@@ -344,6 +348,7 @@ class ChapterKnowledgeRepository @Inject constructor(
                         "〔${b.first+1}–${b.last+1}章〕"+b.overview
                     }
                 }
+                onStep?.invoke(first, last)
                 val digest = agent.composeBand(clients.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.BAND),first,last,children) {
                     val bound=scopeNow()
                     require(ChapterKnowledgeCodec.allowsSource(bound,last,host.entry.sourceEnd)) { "已读范围已缩小" }
@@ -359,7 +364,8 @@ class ChapterKnowledgeRepository @Inject constructor(
                     val persisted = AiJson.decodeFromString<ChapterKnowledge>(latest.entry.contentJson)
                     val next=persisted.copy(bands=persisted.bands.filterNot { it.first==first && it.last==last } +
                         StoryBand(first,last,signature,digest))
-                    dao.updateBands(bookId,last,revision,latest.entry.contentJson,ChapterKnowledgeCodec.encode(next),System.currentTimeMillis())
+                    val updated = dao.updateBands(bookId,last,revision,latest.entry.contentJson,ChapterKnowledgeCodec.encode(next),System.currentTimeMillis())
+                    if (updated == 1) onGenerated?.invoke(first, last)
                 }
             }
             width *= 8
@@ -694,44 +700,91 @@ class ChapterKnowledgeRepository @Inject constructor(
         }
         if (automatic) require(visibleIssues.isNotEmpty())
         val material = buildString {
-            append("本地检查记录（代码：MISSING 缺录，EVIDENCE 引文问题，BRIEF_LENGTH 摘要过长，OUTLINE_LENGTH 章纲过长，UNAVAILABLE 无法读取）：\n")
-            visibleIssues.forEach { append("第 ${it.chapter + 1} 章 ${it.kind.name}\n") }
+            if (visibleIssues.isEmpty()) {
+                append("本地检查已通过：当前范围内章号连续、引文均已核对原文、章纲与摘要字数均在标准范围内。\n")
+            } else {
+                append("本地检查发现的问题：\n")
+                visibleIssues.forEach { issue ->
+                    val label = when (issue.kind) {
+                        MapIssueKind.MISSING -> "缺少整理结果"
+                        MapIssueKind.EVIDENCE -> "引文未通过核验"
+                        MapIssueKind.BRIEF_LENGTH -> "摘要过长"
+                        MapIssueKind.OUTLINE_LENGTH -> "章纲过长"
+                        MapIssueKind.UNAVAILABLE -> "暂时无法读取正文"
+                    }
+                    append("第 ${issue.chapter + 1} 章：$label\n")
+                }
+            }
+            append("\n待复核的已读章节资料：\n")
             checked.forEach { row ->
-                append("第 ${row.entry.chapterIndex + 1} 章 ").append(StoryMap.clip(row.content.readableOutline, 550)).append('\n')
-                row.content.summary.take(4).forEach { append('「').append(StoryMap.clip(it.quote,120)).append("」\n") }
+                val fullOutline = row.content.readableOutline
+                val outline = if (fullOutline.length <= 2400) fullOutline else
+                    StoryMap.clip(fullOutline, 2400) + "……（展示已截断，原章纲共 ${fullOutline.length} 字，非内容缺录）"
+                append("〔第 ${row.entry.chapterIndex + 1} 章〕\n")
+                row.content.brief.takeIf { it.isNotBlank() }?.let { brief ->
+                    append("摘要：").append(StoryMap.clip(brief, 600)).append('\n')
+                }
+                append("章纲：").append(outline).append('\n')
+                row.content.summary.take(4).forEach { append('「').append(StoryMap.clip(it.quote, 180)).append("」\n") }
             }
             prior?.let { append("\n上一条建议：").append(StoryMap.clip(it.text, 1400)) }
         }
+        val allowedChapters = checked.mapTo(hashSetOf()) { it.entry.chapterIndex }
+            .filterTo(hashSetOf()) { live.allowsChapter(it) }
         validate()
         val model = clients.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.MAP)
-        MapReviewAnswer(agent.reviewMap(model, material, question?.take(1000), ::validate), through, end)
+        val rawReply = agent.reviewMap(model, material, question?.take(1000), ::validate)
+        val (cleanText, suggestions) = parseMapReviewReply(rawReply, allowedChapters)
+        MapReviewAnswer(cleanText, through, end, suggestions)
+    }
+
+    internal suspend fun chapterManualFlags(bookId: Long, chapters: Set<Int>): Set<Int> = withContext(Dispatchers.IO) {
+        if (chapters.isEmpty()) return@withContext emptySet()
+        buildSet {
+            for (chapterIndex in chapters) {
+                if (hasManualOutline(dao.get(bookId, chapterIndex))) add(chapterIndex)
+            }
+        }
     }
 
     internal suspend fun repairMap(bookId: Long, report: BookMapReport, selected: Set<MapIssue>, allowManual: Boolean,
-        onReport: (BookMapReport) -> Unit): Unit = withContext(Dispatchers.IO) {
-        require(selected.isNotEmpty() && report.issues.containsAll(selected) && selected.none { it.kind == MapIssueKind.UNAVAILABLE })
+        extraRegenerateChapters: Set<Int> = emptySet(), onReport: (BookMapReport) -> Unit): Unit = withContext(Dispatchers.IO) {
+        require((selected.isNotEmpty() || extraRegenerateChapters.isNotEmpty()) &&
+            report.issues.containsAll(selected) && selected.none { it.kind == MapIssueKind.UNAVAILABLE })
         require(allowManual || selected.none { it.manual })
         val store = BookMapReportStore(context)
-        for ((chapterIndex, issues) in selected.groupBy { it.chapter }.toSortedMap()) {
+        val issuesByChapter = selected.groupBy { it.chapter }
+        val allChapters = (issuesByChapter.keys + extraRegenerateChapters).toSortedSet()
+        for (chapterIndex in allChapters) {
+            val issues = issuesByChapter[chapterIndex].orEmpty()
+            val extraRegen = chapterIndex in extraRegenerateChapters
             currentCoroutineContext().ensureActive()
-            val (source, old, raw) = BookContentMutation.withBook(bookId) {
+            val (source, old, raw, targetSize, manual) = BookContentMutation.withBook(bookId) {
                 val book = requireNotNull(library.getBook(bookId)?.takeIf { it.removedAt == 0L })
                 val scope = LiveReadingCursor.scope(book)
                 require(issues.all { it.visible(scope) })
                 BookMapPass.confirmedRevision(report.revision, library.bookTextRevision(bookId))
                 val chapter = requireNotNull(library.getChapter(bookId, chapterIndex))
                 val row = dao.get(bookId, chapterIndex)
+                val rowManual = hasManualOutline(row)
+                if (extraRegen && !allowManual && rowManual) throw IllegalArgumentException("Manual outline requires consent")
                 require(issues.all { it.rowKey == mapRowKey(row) })
                 val raw = library.readChapterTextStrict(bookId,chapter)
-                val size = issues.maxOf { it.end }
-                require(size <= raw.length && scope.readableEnd(chapterIndex, raw) >= size)
+                val size = if (extraRegen) scope.readableEnd(chapterIndex, raw) else issues.maxOf { it.end }
+                require(size in 1..raw.length && scope.readableEnd(chapterIndex, raw) >= size)
+                val regeneratesNow = extraRegen || issues.any { it.regenerates }
                 if (isProtected(row,scope,report.revision,raw) &&
-                    (issues.none { it.regenerates } || row == null || row.sourceEnd > size)) throw lockedOutline()
+                    (!regeneratesNow || row == null || row.sourceEnd > size)) throw lockedOutline()
                 // The model only sees the selected prefix. Keep the local source for the post-write check.
-                Triple(KnowledgeSource(bookId,book.title,chapterIndex,chapter.title,raw.take(size),raw.length,report.revision), row, raw)
+                RepairTarget(
+                    KnowledgeSource(bookId,book.title,chapterIndex,chapter.title,raw.take(size),raw.length,report.revision),
+                    row, raw, size, rowManual
+                )
             }
             val model = clients.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.MAP)
-            val regeneration = issues.firstOrNull { it.regenerates }
+            val regeneration = issues.firstOrNull { it.regenerates } ?: if (extraRegen) {
+                MapIssue(chapterIndex, targetSize, MapIssueKind.MISSING, mapRowKey(old), manual = manual, regenerates = true)
+            } else null
             val containingBands = if (old == null) emptySet() else dao.range(bookId,chapterIndex,Int.MAX_VALUE)
                 .mapNotNull { row ->
                     val content = ChapterKnowledgeCodec.visible(row,ReadingScope.WholeBook,report.revision)?.content
@@ -766,21 +819,33 @@ class ChapterKnowledgeRepository @Inject constructor(
             }
             val replacedKey = mapRowKey(old)
             val updated = store.update(bookId) { latest ->
-                latest?.takeIf { it.revision == report.revision }?.let { current ->
-                    // Reinspect only the committed row, never overwrite a newer check or bill for a recheck.
-                    val (affected, other) = current.issues.partition { it.chapter == chapterIndex && it.rowKey == replacedKey }
-                    if (affected.isEmpty()) return@let current
-                    val checkedEnd = affected.maxOf { it.end }.coerceIn(0, raw.length)
-                    val remaining = BookMapCheck.inspect(chapterIndex, raw.take(checkedEnd), saved, report.revision,
-                        full = checkedEnd == raw.length)
-                    current.copy(issues = (other + remaining).sortedBy { it.chapter }, reviewed = null, reviewFailed = false,
-                        repaired = if (remaining.isEmpty()) current.repaired + chapterIndex else current.repaired - chapterIndex,
-                        invalidatedBands = current.invalidatedBands + containingBands)
+                val current = when {
+                    latest != null && latest.revision == report.revision -> latest
+                    latest == null && extraRegen -> BookMapReport(report.revision, emptyList())
+                    else -> return@update null
                 }
+                // Reinspect only the committed row, never overwrite a newer check or bill for a recheck.
+                val (affected, other) = current.issues.partition { it.chapter == chapterIndex && (it.rowKey == replacedKey || extraRegen) }
+                if (affected.isEmpty() && !extraRegen) return@update current
+                val checkedEnd = if (affected.isEmpty()) targetSize.coerceIn(0, raw.length)
+                    else affected.maxOf { it.end }.coerceIn(0, raw.length)
+                val remaining = BookMapCheck.inspect(chapterIndex, raw.take(checkedEnd), saved, report.revision,
+                    full = checkedEnd == raw.length)
+                current.copy(issues = (other + remaining).sortedBy { it.chapter }, reviewed = null, reviewFailed = false,
+                    repaired = if (remaining.isEmpty()) current.repaired + chapterIndex else current.repaired - chapterIndex,
+                    invalidatedBands = current.invalidatedBands + containingBands)
             } ?: throw BookMapConsentChanged()
             withContext(Dispatchers.Main) { onReport(updated) }
         }
     }
+
+    private data class RepairTarget(
+        val source: KnowledgeSource,
+        val old: ChapterKnowledgeEntity?,
+        val raw: String,
+        val targetSize: Int,
+        val manual: Boolean
+    )
 
     private suspend fun shortenFields(issues: List<MapIssue>, content: ChapterKnowledge,
         shorten: suspend (String, Int) -> String): ChapterKnowledge {
@@ -795,25 +860,99 @@ class ChapterKnowledgeRepository @Inject constructor(
         return result
     }
 
-    internal suspend fun buildMapBand(bookId: Long, first: Int, last: Int, revision: String, expectedEnd: Int) = withContext(Dispatchers.IO) {
+    internal suspend fun buildMapBand(
+        bookId: Long,
+        first: Int,
+        last: Int,
+        revision: String,
+        expectedEnd: Int,
+        force: Boolean = false,
+        onProgress: (done: Int, total: Int, stepFirst: Int, stepLast: Int) -> Unit = { _, _, _, _ -> }
+    ): MapBandBuildResult = withContext(Dispatchers.IO) {
         val width = last - first + 1
         require(width in listOf(8, 64, 512) && first >= 0 && first % width == 0)
-        val scope = ReadingScope.upto(last,expectedEnd)
+        val scope = ReadingScope.upto(last, expectedEnd)
         val book = requireNotNull(library.getBook(bookId)?.takeIf { it.removedAt == 0L })
-        BookMapPass.confirmedRevision(revision,library.bookTextRevision(bookId))
+        BookMapPass.confirmedRevision(revision, library.bookTextRevision(bookId))
         require(LiveReadingCursor.scope(book).contains(scope))
-        val rows = verifiedSources.details(bookId,scope,(first..last).toList(),revision)
-        require(rows.size == width && rows.all { row -> library.getChapter(bookId,row.entry.chapterIndex)?.charCount == row.entry.sourceEnd }) {
-            context.getString(com.mozhi.reader.R.string.map_band_needs_coverage)
+        val rows = verifiedSources.details(bookId, scope, (first..last).toList(), revision)
+        val coveredComplete = rows.filter { row ->
+            library.getChapter(bookId, row.entry.chapterIndex)?.charCount == row.entry.sourceEnd
+        }.mapTo(hashSetOf()) { it.entry.chapterIndex }
+        val missing = (first..last).filter { it !in coveredComplete }
+        if (missing.isNotEmpty()) {
+            val sample = missing.take(5).joinToString("、") { (it + 1).toString() }
+            throw MapBandBuildException(context.getString(com.mozhi.reader.R.string.map_band_missing_chapters, missing.size, sample))
+        }
+        try {
+            clients.routeInfo(com.mozhi.reader.ai.client.AiTask.BAND)
+        } catch (_: com.mozhi.reader.ai.client.AiClientException.NotConfigured) {
+            throw MapBandBuildException(context.getString(com.mozhi.reader.R.string.map_band_unavailable))
         }
         val routes = mapRoutes().map { it.second }
-        require(routes.size == 2)
+        if (routes.size != 2) {
+            throw MapBandBuildException(context.getString(com.mozhi.reader.R.string.map_band_unavailable))
+        }
+        val leaves = rows.sortedBy { it.entry.chapterIndex }.map(StoryMap::from)
+        val byChapter = leaves.associateBy { it.chapter }
+        val existingTarget = leaves.last().bands.firstOrNull {
+            it.first == first && it.last == last && StoryMap.validBand(it, byChapter)
+        }
+        if (!force && existingTarget != null) {
+            return@withContext MapBandBuildResult(generated = 0, upToDate = true)
+        }
+        var totalSteps = 0
+        var w = 8
+        while (w <= width) {
+            var blockEnd = first + w - 1
+            while (blockEnd <= last) {
+                val blockFirst = blockEnd + 1 - w
+                val slice = (blockFirst..blockEnd).map { byChapter.getValue(it) }
+                val sig = StoryMap.fingerprint(slice)
+                val hostBand = slice.last().bands.firstOrNull {
+                    it.first == blockFirst && it.last == blockEnd && it.fingerprint == sig
+                }
+                if (hostBand == null || (force && blockFirst == first && blockEnd == last)) {
+                    totalSteps++
+                }
+                blockEnd += w
+            }
+            w *= 8
+        }
+        totalSteps = totalSteps.coerceAtLeast(1)
+        var currentStep = 0
+        var generated = 0
         val stats = MapRun(limit = 1).apply { this.routes = routes }
         withContext(stats) {
             for (blockEnd in first + 7..last step 8) {
-                finishBands(bookId,blockEnd,false,last,expectedEnd,revision,maxWidth = width,live = true)
+                finishBands(
+                    bookId = bookId,
+                    last = blockEnd,
+                    whole = false,
+                    boundaryChapter = last,
+                    boundaryEnd = expectedEnd,
+                    revision = revision,
+                    maxWidth = width,
+                    live = true,
+                    forceTarget = if (force) first to last else null,
+                    onStep = { stepFirst, stepLast ->
+                        currentStep++
+                        onProgress(currentStep, totalSteps, stepFirst, stepLast)
+                    },
+                    onGenerated = { _, _ -> generated++ }
+                )
             }
         }
+        val afterRows = verifiedSources.details(bookId, scope, (first..last).toList(), revision)
+        val afterLeaves = afterRows.sortedBy { it.entry.chapterIndex }.map(StoryMap::from)
+        val afterByChapter = afterLeaves.associateBy { it.chapter }
+        val verifiedTarget = afterLeaves.lastOrNull()?.bands?.firstOrNull {
+            it.first == first && it.last == last && StoryMap.validBand(it, afterByChapter)
+        }
+        if (verifiedTarget == null || (force && generated == 0)) {
+            throw MapBandBuildException(context.getString(com.mozhi.reader.R.string.map_band_incomplete_result))
+        }
+        MapBandBuildResult(generated = generated, upToDate = false)
     }
 
 }

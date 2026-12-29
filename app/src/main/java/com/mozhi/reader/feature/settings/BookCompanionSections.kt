@@ -115,7 +115,7 @@ internal fun BookCompanionStatus(
                     Text(stringResource(R.string.book_companion_show_annotations_now))
                 }
             }
-            if (retryableFailedCount > 0 && enabled && current != null && current.removedAt == 0L) {
+            if (retryableFailedCount > 0 && enabled && current.removedAt == 0L) {
                 TextButton(onClick = vm::retryAnnotations, enabled = !working) {
                     Text(stringResource(R.string.book_companion_retry_annotations))
                 }
