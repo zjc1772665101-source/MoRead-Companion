@@ -1019,6 +1019,10 @@
     <string name="manual_label">Manual edit</string>
     <string name="recap_changed">The recap has changed. Confirm generation again.</string>
     <string name="annotation_role_label">comment model (or lightweight / batch model)</string>
+    <string name="recap_locked_on_reread">A recap is already saved for a later point. It will unlock when you read that far.</string>
+    <string name="recap_locked_label">Read further to unlock</string>
+    <string name="recap_position_changed">Your reading position changed. Reopen the chapter recap.</string>
+    <string name="recap_ahead_of_cursor">This chapter already has a recap from a later point. Your saved recap was kept. Return to that point to edit it.</string>
     <string name="recap_save_failed">Could not save. Check your reading position and chapter generation status, then retry.</string>
     <string name="annotation_help_context">The character budget covers chapter text, earlier passages and story map recaps. Persona instructions and prompts are counted separately. Local keyword search uses no model calls. A larger budget sends more text.</string>
     <string name="annotation_help_limits">The chapter minimum is a target. Fewer comments may be generated when suitable passages are scarce. Daily quotas still apply without a chapter cap. Completed chapters are not topped up for the same persona and text revision. Failures get two attempts. Leaving or changing settings does not count as a failure.</string>

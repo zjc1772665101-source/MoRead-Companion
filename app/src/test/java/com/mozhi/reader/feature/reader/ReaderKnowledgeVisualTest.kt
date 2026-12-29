@@ -166,6 +166,15 @@ class ReaderKnowledgeVisualTest {
         compose.onNodeWithTag("toc-book-companion").performClick()
         assertEquals(1, opened)
     }
+    @Test fun rewindingExplainsTheLockWithoutShowingTheLaterRecap() {
+        val rewound = book.copy(lastReadChapterIndex = 1, lastReadCharOffset = 30)
+        show(input = { state.copy(snapshot = state.snapshot.copy(book = rewound)) })
+        compose.onNodeWithText("已有更靠后的大纲，读到原位置就会解锁。").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(content.outline).assertDoesNotExist()
+        compose.onNodeWithText("手写前情").assertIsNotEnabled()
+        compose.onNodeWithText("生成当前章").assertIsNotEnabled()
+    }
+
     @Test fun savedOutlineUsesConnectedProseAndEvidenceOpensOnlyOnDemand() {
         var generated = 0
         var located = 0

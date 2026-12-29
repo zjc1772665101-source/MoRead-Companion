@@ -31,7 +31,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -55,6 +57,27 @@ data class LibraryChatMessages(val rows: List<MessageEntity> = emptyList(), val 
     val organizationPlans: List<LibraryOrganizationMessage> = emptyList(),
     /** 本话题里画出的图：（发起调用的消息编号，图表）。 */
     val charts: List<Pair<Long, com.mozhi.reader.ai.agent.ChartSpec>> = emptyList())
+
+/** Project Room history once per DB emission, not once per streamed text update. */
+internal class LibraryHistoryProjection(conversationId: Long, rows: List<MessageEntity>) {
+    private val persistedIds = rows.mapTo(hashSetOf()) { it.id }
+    private val history = LibraryChatMessages(
+        rows = rows.filter(::visible),
+        conversationId = conversationId,
+        organizationPlans = rows.mapNotNull(LibraryOrganizationPlans::fromMessage),
+        charts = libraryCharts(rows)
+    )
+
+    fun withReply(reply: LibraryReplyState): LibraryChatMessages {
+        // Event-first commits bridge the Room emission; the persisted row wins, even if now hidden.
+        val extras = reply.committed.filterNot { it.id in persistedIds }.distinctBy { it.id }.filter(::visible)
+        return history.copy(reply = reply, rows = if (extras.isEmpty()) history.rows
+            else (history.rows + extras).sortedBy { it.id })
+    }
+
+    private fun visible(row: MessageEntity) =
+        (row.role == "user" || row.role == "assistant") && row.content.isNotBlank()
+}
 
 sealed interface LibraryChatEvent {
     data class Notice(val text: String) : LibraryChatEvent
@@ -88,12 +111,10 @@ class LibraryCompanionViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryChatCatalog())
     val conversations = chatDao.observeLibraryConversations().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val messages = conversationId.flatMapLatest { id ->
-        if (id == null) flowOf(LibraryChatMessages()) else combine(chats.observeMessages(id), runner.states) { rows, states ->
-            val reply = states[id] ?: LibraryReplyState()
-            LibraryChatMessages((rows + reply.committed).distinctBy { it.id }.sortedBy { it.id }
-                .filter { it.role in setOf("user", "assistant") && it.content.isNotBlank() }, reply, id,
-                rows.mapNotNull(LibraryOrganizationPlans::fromMessage), libraryCharts(rows))
-        }
+        if (id == null) flowOf(LibraryChatMessages()) else combine(
+            chats.observeMessages(id).map { rows -> LibraryHistoryProjection(id, rows) },
+            runner.states.map { it[id] ?: LibraryReplyState() }.distinctUntilChanged()
+        ) { history, reply -> history.withReply(reply) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryChatMessages())
 
     init {

@@ -345,6 +345,14 @@ internal fun ChapterKnowledgePanel(
     val savedByChapter = remember(snapshot.chapters, scope) {
         snapshot.chapters.mapNotNull { row -> scope?.let(row::within) }.associateBy { it.entry.chapterIndex }
     }
+    // The historical snapshot can contain a longer, currently hidden recap. Expose only
+    // that it exists, never its contents, so a reread does not invite a destructive rewrite.
+    val aheadOfCursor = remember(snapshot.chapters, scope) {
+        snapshot.chapters.mapNotNullTo(mutableSetOf()) { row ->
+            row.entry.chapterIndex.takeIf { scope != null && scope.allowsChapter(it) &&
+                !ChapterKnowledgeCodec.allowsSource(scope, it, row.entry.sourceEnd) }
+        }
+    }
     var editing by remember(scope, state.bookId) { mutableStateOf<Int?>(null) }
     var overwrite by remember(scope, state.bookId) { mutableStateOf<Int?>(null) }
     fun preview(index: Int) {
@@ -386,7 +394,7 @@ internal fun ChapterKnowledgePanel(
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween) {
             FilledTonalButton(onClick = { current?.let { preview(it.chapterIndex) } },
-                enabled = current != null && !state.loading && state.tasks[current.chapterIndex]?.active != true && state.previewingChapter == null,
+                enabled = current != null && !state.loading && state.tasks[current.chapterIndex]?.active != true && current.chapterIndex !in aheadOfCursor && state.previewingChapter == null,
                 colors = ButtonDefaults.filledTonalButtonColors(containerColor = palette.accentContainer, contentColor = palette.accent)) {
                 Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
@@ -405,6 +413,7 @@ internal fun ChapterKnowledgePanel(
             }
             items(eligible, key = { "outline-${it.chapterIndex}" }, contentType = { "outline" }) { chapter ->
                 val saved = savedByChapter[chapter.chapterIndex]
+                val locked = chapter.chapterIndex in aheadOfCursor
                 val expanded = chapter.chapterIndex in expandedChapters
                 val task = state.tasks[chapter.chapterIndex]
                 val busy = task?.active == true
@@ -417,7 +426,8 @@ internal fun ChapterKnowledgePanel(
                                 if (expanded) "收起章节大纲" else "展开章节大纲", tint = palette.muted, modifier = Modifier.size(20.dp))
                             Text(chapter.title, Modifier.weight(1f).padding(horizontal = 8.dp), color = palette.onBackground,
                                 style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(when { busy -> "生成中"; task?.error != null -> "待重试"; saved != null -> "已保存"; else -> "待生成" },
+                            Text(when { busy -> "生成中"; locked -> stringResource(R.string.recap_locked_label)
+                                task?.error != null -> "待重试"; saved != null -> "已保存"; else -> "待生成" },
                                 color = if (busy || saved != null) palette.accent else palette.muted, style = MaterialTheme.typography.labelSmall)
                         }
                     }
@@ -427,7 +437,8 @@ internal fun ChapterKnowledgePanel(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(if (saved == null) "还没有这一章的大纲。" else if (saved.entry.sourceEnd == chapter.charCount)
+                            Text(if (locked) stringResource(R.string.recap_locked_on_reread)
+                                else if (saved == null) "还没有这一章的大纲。" else if (saved.entry.sourceEnd == chapter.charCount)
                                 "完整章节" else "已读部分 · 前 ${saved.entry.sourceEnd} 字",
                                 color = palette.muted, style = MaterialTheme.typography.labelSmall)
                             if (saved?.content?.userEdited == true) {
@@ -440,7 +451,7 @@ internal fun ChapterKnowledgePanel(
                             Text(saved.content.readableOutline, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 29.sp),
                                 color = palette.onBackground)
                             var evidence by rememberSaveable(chapter.chapterIndex) { mutableStateOf(false) }
-                            TextButton(onClick = { evidence = !evidence }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                            if (saved.content.summary.isNotEmpty()) TextButton(onClick = { evidence = !evidence }, contentPadding = PaddingValues(horizontal = 0.dp)) {
                                 Text(if (evidence) "收起原文依据" else "原文依据 · ${saved.content.summary.size} 处", color = palette.muted)
                             }
                             if (evidence) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -454,12 +465,12 @@ internal fun ChapterKnowledgePanel(
                             }
                         }
                         Row(Modifier.height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { editing = chapter.chapterIndex }, enabled = !busy) {
-                                Text(stringResource(if (saved == null) R.string.recap_write else R.string.recap_edit), color = palette.accent)
+                            TextButton(onClick = { editing = chapter.chapterIndex }, enabled = !busy && !locked) {
+                                Text(stringResource(if (saved == null) R.string.recap_write else R.string.recap_edit), color = if (busy || locked) palette.muted else palette.accent)
                             }
                             if (busy) TextButton(onClick = { actions.cancel(chapter.chapterIndex) }) { Text("停止本章", color = palette.accent) }
-                            else TextButton(onClick = { preview(chapter.chapterIndex) }, enabled = state.previewingChapter != chapter.chapterIndex) {
-                                Text(if (state.previewingChapter == chapter.chapterIndex) "准备中…" else if (saved == null) "生成概括" else "重新生成", color = palette.accent)
+                            else TextButton(onClick = { preview(chapter.chapterIndex) }, enabled = state.previewingChapter != chapter.chapterIndex && !locked) {
+                                Text(if (state.previewingChapter == chapter.chapterIndex) "准备中…" else if (saved == null) "生成概括" else "重新生成", color = if (locked) palette.muted else palette.accent)
                             }
                             if (saved != null) TextButton(onClick = { deleting = chapter.chapterIndex }, enabled = !busy) { Text("删除", color = palette.muted) }
                             Text(task?.error ?: task?.progress.orEmpty(), modifier = Modifier.weight(1f).padding(start = 8.dp),
@@ -478,17 +489,18 @@ internal fun ChapterKnowledgePanel(
         var draft by remember(index) { mutableStateOf(savedByChapter[index]?.content?.readableOutline.orEmpty()) }
         val editor = rememberCoroutineScope()
         var saving by remember(index) { mutableStateOf(false) }
-        var failed by remember(index) { mutableStateOf(false) }
+        var failureText by remember(index) { mutableStateOf<Int?>(null) }
         AlertDialog(onDismissRequest = { if (!saving) editing = null }, title = { Text(stringResource(R.string.recap_edit)) },
-            text = { OutlinedTextField(draft, { draft = it }, minLines = 3, maxLines = 8,
-                enabled = !saving, isError = failed,
-                supportingText = { Text(if (failed) stringResource(R.string.recap_save_failed) else "${draft.trim().length} / 4000") }) },
+            text = { OutlinedTextField(draft, { draft = it; failureText = null }, minLines = 3, maxLines = 8,
+                enabled = !saving, isError = failureText != null,
+                supportingText = { Text(failureText?.let { stringResource(it) } ?: "${draft.trim().length} / 4000") }) },
             confirmButton = { TextButton(onClick = {
                 saving = true
                 editor.launch {
                     try { actions.saveOutline(index, draft); editing = null }
                     catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { failed = true }
+                    catch (_: OutlineAheadOfCursor) { failureText = R.string.recap_ahead_of_cursor }
+                    catch (_: Exception) { failureText = R.string.recap_save_failed }
                     finally { saving = false }
                 }
             }, enabled = !saving && draft.trim().length in 1..4000) { Text(stringResource(R.string.recap_save)) } },

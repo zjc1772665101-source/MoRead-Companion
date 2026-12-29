@@ -288,6 +288,50 @@ class ChapterKnowledgeRepositoryTest {
         assertEquals(0, client.requests)
     }
 
+    @Test fun rewindingCannotReplaceLongerPersonalOutlineAndReturningUnlocksIt() = runBlocking {
+        val cursor = com.mozhi.reader.core.retrieval.LiveReadingCursor
+        val stored = repository.saveManualOutline(1, 0, "My longer recap")
+        try {
+            cursor.at(1, 0, 1)
+            assertTrue(repository.visibleRecap(1).chapters.isEmpty())
+            val failure = runCatching { repository.saveManualOutline(1, 0, "Short replacement") }.exceptionOrNull()
+            assertTrue(failure is OutlineAheadOfCursor)
+            assertEquals(stored, database.chapterKnowledgeDao().get(1, 0))
+            cursor.at(1, 0, readText.length)
+            repository.saveManualOutline(1, 0, "Updated after reread")
+            assertEquals("Updated after reread", repository.visibleRecap(1).chapters.single().content.outline)
+            assertEquals(0, client.requests)
+        } finally { cursor.leave(1) }
+    }
+
+    @Test fun changedSourceDoesNotLockAnObsoleteLongerOutline() = runBlocking {
+        val cursor = com.mozhi.reader.core.retrieval.LiveReadingCursor
+        repository.saveManualOutline(1, 0, "Original")
+        try {
+            coEvery { library.readChapterTextStrict(1, chapter) } returns "新".repeat(sourceText.length)
+            cursor.at(1, 0, 1)
+            assertEquals(1, repository.saveManualOutline(1, 0, "Different text").sourceEnd)
+            assertEquals(0, client.requests)
+        } finally { cursor.leave(1) }
+    }
+
+    @Test fun evidenceJumpHonoursCurrentViewportEvenWhenItChangesDuringDiskRead() = runBlocking {
+        val cursor = com.mozhi.reader.core.retrieval.LiveReadingCursor
+        val fact = KnowledgeFact("原文", readText, 0, readText.length)
+        val entry = ChapterKnowledgeEntity(1, 0, revision, readText.length, ChapterKnowledgeCodec.hash(readText),
+            "m", "m", ChapterKnowledgeCodec.PROMPT_VERSION, ChapterKnowledgeCodec.encode(ChapterKnowledge(listOf(fact))), 3)
+        try {
+            cursor.at(1, 0, readText.length)
+            assertEquals(0 to 0, repository.locate(entry, fact))
+            cursor.at(1, 0, 1)
+            assertTrue(runCatching { repository.locate(entry, fact) }.isFailure)
+            cursor.at(1, 0, readText.length)
+            coEvery { library.readChapterTextStrict(1, chapter) } answers { cursor.at(1, 0, 1); sourceText }
+            assertTrue(runCatching { repository.locate(entry, fact) }.isFailure)
+            assertEquals(0, client.requests)
+        } finally { cursor.leave(1) }
+    }
+
     @Test fun markdownOmitsRecapAndChapterHeadingAfterRewind() = runBlocking {
         repository.saveManualOutline(1, 0, "Private recap")
         fun markdown(snapshot: KnowledgeSnapshot) = com.mozhi.reader.feature.reader.recapMarkdown(

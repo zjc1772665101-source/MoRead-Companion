@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.mapLatest
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.withContext
 
+internal class OutlineAheadOfCursor : IllegalStateException()
+
 data class KnowledgeSnapshot(val book: BookEntity? = null, val chapters: List<VisibleChapterKnowledge> = emptyList(),
     val staleChapters: Int = 0, val readingScope: ReadingScope? = null)
 
@@ -173,11 +175,19 @@ class ChapterKnowledgeRepository @Inject constructor(
                 val scope = LiveReadingCursor.scope(book)
                 require(scope.allowsChapter(chapterIndex))
                 val chapter = requireNotNull(library.getChapter(bookId, chapterIndex))
-                val body = scope.readableText(chapterIndex, library.readChapterTextStrict(bookId, chapter))
+                val raw = library.readChapterTextStrict(bookId, chapter)
+                val body = scope.readableText(chapterIndex, raw)
                 require(body.isNotBlank())
                 val revision = library.bookTextRevision(bookId)
                 val hash = ChapterKnowledgeCodec.hash(body)
-                val existing = dao.get(bookId, chapterIndex)?.takeIf { it.sourceEnd == body.length && it.sourceHash == hash }
+                val stored = dao.get(bookId, chapterIndex)
+                // Each chapter has a single row. A rewind must not replace a still-valid longer
+                // recap with a new prefix, even when that longer recap is hidden by spoiler rules.
+                if (stored != null && stored.sourceEnd > body.length && stored.sourceEnd <= raw.length &&
+                    stored.sourceHash == ChapterKnowledgeCodec.hash(raw.take(stored.sourceEnd))) {
+                    throw OutlineAheadOfCursor()
+                }
+                val existing = stored?.takeIf { it.sourceEnd == body.length && it.sourceHash == hash }
                     ?.let { ChapterKnowledgeCodec.visible(it, scope, it.sourceRevision) }
                 val content = (existing?.content?.takeIf { it.batchEnd == null } ?: ChapterKnowledge(emptyList())).copy(
                     outline = clean, localSourceOnly = false, userEdited = true, bands = emptyList())
@@ -472,12 +482,18 @@ class ChapterKnowledgeRepository @Inject constructor(
         BookContentMutation.withBook(entry.bookId) {
             val book = library.getBook(entry.bookId)?.takeIf { it.removedAt == 0L } ?: error("原书已移除，无法核对")
             val chapter = library.getChapter(entry.bookId, entry.chapterIndex) ?: error("原章节不存在")
-            require(ChapterKnowledgeCodec.visible(entry, ReadingScope.uptoProgress(book), library.bookTextRevision(entry.bookId)) != null) {
+            val revision = library.bookTextRevision(entry.bookId)
+            require(ChapterKnowledgeCodec.visible(entry, LiveReadingCursor.scope(book), revision) != null) {
                 "阅读范围或正文已变化，请重新整理"
             }
             val text = library.readChapterTextStrict(entry.bookId, chapter)
             require(entry.sourceEnd <= text.length && ChapterKnowledgeCodec.hash(text.take(entry.sourceEnd)) == entry.sourceHash) { "正文已变化，请重新整理" }
             require(fact.start >= 0 && fact.end <= entry.sourceEnd && fact.end > fact.start && text.substring(fact.start, fact.end) == fact.quote) { "无法核对这条原文" }
+            // Disk verification can suspend; use the most recent viewport before dispatching a jump.
+            val latest = library.getBook(entry.bookId)?.takeIf { it.removedAt == 0L } ?: error("原书已移除，无法核对")
+            require(LiveReadingCursor.scope(latest).allowsChunk(entry.chapterIndex, fact.start, fact.end)) {
+                context.getString(com.mozhi.reader.R.string.recap_position_changed)
+            }
             entry.chapterIndex to fact.start
         }
     }

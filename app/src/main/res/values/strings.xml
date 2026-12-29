@@ -1014,6 +1014,10 @@
     <string name="manual_label">手动编辑</string>
     <string name="recap_changed">前情已修改，请重新确认生成。</string>
     <string name="annotation_role_label">主动段评模型（或轻量 / 批量模型）</string>
+    <string name="recap_locked_on_reread">已有更靠后的大纲，读到原位置就会解锁。</string>
+    <string name="recap_locked_label">继续阅读后解锁</string>
+    <string name="recap_position_changed">阅读位置已变化，请重新打开本章大纲。</string>
+    <string name="recap_ahead_of_cursor">这章已保存了更靠后的大纲。为保留原稿，这次没有覆盖；读到原来位置后可再编辑。</string>
     <string name="recap_save_failed">保存失败，请核对阅读位置和生成状态后重试。</string>
     <string name="annotation_help_context">预算按字符计算，包含本章正文、前文片段和故事地图梗概。角色设定和提示词另计。本地关键词搜索无需调用模型；提高预算会增加单次发送量。</string>
     <string name="annotation_help_limits">每章下限是期望值，没有合适的段落时可少生成。取消上限仍受每日额度约束。同一角色与正文版本完成后不会补生成；失败最多试两轮，切换设置或离开不占失败次数。</string>
