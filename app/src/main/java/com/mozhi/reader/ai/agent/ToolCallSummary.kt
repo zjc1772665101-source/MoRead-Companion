@@ -23,7 +23,7 @@ object ToolCallSummary {
             "recall_memory" -> args.text("query")
             "web_search" -> withCount(args.text("query"), args.int("limit"), "条")
             "web_scrape" -> args.text("url")
-            "read_story_memory" -> args.text("query").ifBlank { readSection(args).ifBlank { args.text("mode") } }
+            "read_story_memory" -> storyMemory(args)
             "read_book_section" -> readSection(args)
             "list_chapters" -> chapterList(args)
             "list_annotations" -> annotationList(args)
@@ -36,6 +36,16 @@ object ToolCallSummary {
             // 未知工具：挑第一个非空的字符串参数，总比什么都不显示好。
             else -> args.firstText()
         }.clip()
+    }
+
+    private fun storyMemory(args: JsonObject): String {
+        val action = when (args.text("mode")) {
+            "overview" -> "前情概览"
+            "index" -> "查找线索"
+            "detail" -> "展开章纲"
+            else -> ""
+        }
+        return listOf(action, readSection(args), args.text("query")).filter(String::isNotBlank).joinToString(" · ")
     }
 
     private fun readSection(args: JsonObject): String {

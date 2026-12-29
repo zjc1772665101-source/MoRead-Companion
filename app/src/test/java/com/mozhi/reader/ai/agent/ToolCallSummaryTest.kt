@@ -23,6 +23,13 @@ class ToolCallSummaryTest {
     }
 
     @Test
+    fun `story memory shows what is actually being consulted`() {
+        assertEquals("前情概览", ToolCallSummary.summarize("read_story_memory", """{"mode":"overview"}"""))
+        assertEquals("查找线索 · 铜钥匙", ToolCallSummary.summarize("read_story_memory", """{"mode":"index","query":"铜钥匙"}"""))
+        assertEquals("展开章纲 · 第 3 章", ToolCallSummary.summarize("read_story_memory", """{"mode":"detail","from_chapter":3}"""))
+    }
+
+    @Test
     fun `read_book_section renders single chapter and ranges`() {
         assertEquals(
             "第 3 章",

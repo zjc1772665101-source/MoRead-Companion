@@ -313,6 +313,7 @@ fun CompanionChatPane(
 
     val chatFont = rememberChatFontFamily(state.appearance.fontId, state.fontLibrary)
 
+    var confirmPlotSummary by remember(bookId, persona?.id, state.conversationId) { mutableStateOf(false) }
     val composerActions = companionComposerActions(
         isStreaming = state.isStreaming,
         spoilerProtectionEnabled = state.spoilerProtectionEnabled,
@@ -324,10 +325,7 @@ fun CompanionChatPane(
             )
         },
         onPickTextFile = { pickerOwner = attachmentOwner; filePicker.launch(arrayOf("text/*")) },
-        onGeneratePlotSummary = {
-            scrollState.requestFollowLatest()
-            companionViewModel.generatePlotSummary(sceneQuote)
-        },
+        onGeneratePlotSummary = { confirmPlotSummary = true },
         onGenerateIllustration = {
             showImageStudio = true
         },
@@ -337,6 +335,19 @@ fun CompanionChatPane(
         onToggleMultiBubble = {
             companionViewModel.setMultiBubbleEnabled(!state.multiBubbleEnabled)
         }
+    )
+
+    if (confirmPlotSummary) AlertDialog(
+        onDismissRequest = { confirmPlotSummary = false },
+        title = { Text(stringResource(R.string.plot_summary_confirm_title)) },
+        text = { Text(stringResource(R.string.plot_summary_confirm_body)) },
+        confirmButton = { TextButton(enabled = !state.isStreaming && !state.isLoadingMessages && state.stoppedReply == null,
+            onClick = {
+                confirmPlotSummary = false
+                scrollState.requestFollowLatest()
+                companionViewModel.generatePlotSummary(sceneQuote)
+            }) { Text(stringResource(R.string.plot_summary_confirm_action)) } },
+        dismissButton = { TextButton(onClick = { confirmPlotSummary = false }) { Text(stringResource(android.R.string.cancel)) } }
     )
 
     if (state.isSavingStoppedReply) AlertDialog(

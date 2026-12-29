@@ -50,14 +50,16 @@ class ProactiveAnnotationContextRepository @Inject constructor(
                 val lookup = leaves.associateBy { it.chapterIndex }
                 return@withContext PreparedAnnotationContext(revision, emptyList(), leaves, titles, false, stamp,
                     selectChapters = { query -> projection.route(scope,query).map { it.chapter } }) { selected, query ->
-                    val candidates = if (selected.isEmpty()) {
+                    val routed = if (selected.isEmpty()) null else
+                        shelf.sourcePassages(bookId,scope,selected.mapNotNull { lookup[it]?.leaf },query)
+                    val candidates = if (routed == null || routed.unavailable.isNotEmpty()) {
                         // A local index miss is not evidence of absence. Keep the complete,
                         // bounded lexical fallback, without sending the whole corpus to a model.
                         loadReadableCorpus(bookId,maxOf(book.totalChapters,chapterIndex),scope,
                             loadChapter = { i -> library.getChapter(bookId,i)?.let { ch ->
                                 ChapterDocument(i,ch.title,library.readChapterTextStrict(bookId,ch))
                             } }, loadChaptersThrough = { emptyList() }).candidates
-                    } else shelf.sourcePassages(bookId,scope,selected.mapNotNull { lookup[it]?.leaf },query)
+                    } else routed.rows
                     check(shelf.isSourceCurrent(bookId,revision,stamp,chapterIndex-1)) { "正文或前情已变化" }
                     candidates
                 }
@@ -71,6 +73,7 @@ class ProactiveAnnotationContextRepository @Inject constructor(
             } }, loadChaptersThrough = { emptyList() })
         check(shelf.isSourceCurrent(bookId,revision,stamp,chapterIndex-1)) { "正文或前情已变化，请重新准备段评上下文" }
         PreparedAnnotationContext(revision, corpus.candidates, leaves, titles, !corpus.complete, stamp,
+            cacheable = projection.retryableMisses.isEmpty() && corpus.failureCount == 0,
             selectChapters = { query -> projection.route(scope,query).map { it.chapter } })
     }
 
@@ -107,6 +110,7 @@ internal class PreparedAnnotationContext(
     private val titles: Map<Int, String> = emptyMap(),
     private val partial: Boolean = false,
     val mapStamp: Long = 0,
+    val cacheable: Boolean = true,
     private val selectChapters: (suspend (String) -> List<Int>)? = null,
     private val loadRouted: (suspend (List<Int>, String) -> List<RetrievalCandidate>)? = null
 ) {

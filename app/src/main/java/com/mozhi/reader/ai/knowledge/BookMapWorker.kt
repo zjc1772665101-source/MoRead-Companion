@@ -15,6 +15,7 @@ import com.mozhi.reader.core.library.BookContentMutation
 import com.mozhi.reader.core.database.entity.BookEntity
 import com.mozhi.reader.core.database.entity.ChapterEntity
 import com.mozhi.reader.core.retrieval.ReadingScope
+import com.mozhi.reader.core.retrieval.LiveReadingCursor
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -41,7 +42,8 @@ internal data class BookMapConsent(
     val revision: String,
     val cachedCompleteChapters: Set<Int> = emptySet(),
     val routes: List<Pair<String, String>> = emptyList(),
-    val policy: MapBatchPolicy = MapBatchPolicy()
+    val policy: MapBatchPolicy = MapBatchPolicy(),
+    val readScope: ReadingScope = LiveReadingCursor.scope(book)
 )
 
 internal class BookMapConsentChanged : IllegalStateException("正文已变化，请重新确认处理范围")
@@ -242,6 +244,10 @@ class BookMapWorker(context: Context, params: WorkerParameters) : CoroutineWorke
     }
     companion object {
         internal const val CURSOR_PREFS = "companion_book_map_cursor"
+        internal const val RUN_TAG = "companion-map-start:"
+        internal fun runTagTime(tags: Set<String>): Long? = tags.mapNotNull { tag ->
+            tag.takeIf { it.startsWith(RUN_TAG) }?.removePrefix(RUN_TAG)?.toLongOrNull()
+        }.maxOrNull()
         fun name(id: Long) = "companion-book-map-$id"
         // Capture the exact source identity and range that will be displayed in the dialog.
         internal suspend fun preview(context: Context, bookId: Long): BookMapConsent =
@@ -249,6 +255,7 @@ class BookMapWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 val entry = EntryPointAccessors.fromApplication(context, BookMapEntryPoint::class.java)
                 val library = entry.library()
                 val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: error("原书已移除")
+                val requestedScope = LiveReadingCursor.scope(book)
                 val chapters = library.getChapters(bookId)
                 val revision = library.bookTextRevision(bookId)
                 val cached = try {
@@ -258,14 +265,16 @@ class BookMapWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 } catch (_: Exception) {
                     emptySet()
                 }
+                val latest = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: error("原书已移除")
                 BookMapConsent(book, chapters, revision, cached, entry.chapterKnowledge().mapRoutes(),
-                    entry.chapterKnowledge().mapPolicy())
+                    entry.chapterKnowledge().mapPolicy(), requestedScope.intersect(LiveReadingCursor.scope(latest)))
             }
 
         internal fun start(context: Context, bookId: Long, all: Boolean, last: Int, end: Int, revision: String,
             routes: List<String>, policy: MapBatchPolicy, bands: Boolean) {
             if (bookId <= 0 || last < 0 || revision.isBlank()) return
             val request = OneTimeWorkRequestBuilder<BookMapWorker>()
+                .addTag(RUN_TAG + System.currentTimeMillis())
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS)
                 .setInputData(workDataOf("book" to bookId, "whole" to all, "last" to last, "end" to end,

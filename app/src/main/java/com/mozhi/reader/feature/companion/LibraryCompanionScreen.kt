@@ -6,6 +6,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import com.mozhi.reader.R
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mozhi.reader.ai.companion.LocatedLibraryCitation
@@ -99,7 +101,7 @@ fun LibraryCompanionScreen(
     )
     if (information) AlertDialog(
         onDismissRequest = { information = false }, title = { Text("书库伴读") },
-        text = { Text("不选书也能聊，伴读会按需查书。\n仅检索已读内容，整理书架先确认。\n模型调用按服务商计费。") },
+        text = { Text(stringResource(R.string.library_memory_help)) },
         confirmButton = { TextButton(onClick = { information = false }) { Text("知道了") } }
     )
 }

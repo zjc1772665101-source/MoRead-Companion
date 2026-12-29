@@ -23,10 +23,29 @@ import kotlinx.coroutines.flow.mapLatest
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.withContext
 
-internal class OutlineAheadOfCursor : IllegalStateException()
+internal class OutlineAheadOfCursor(message: String? = null) : IllegalStateException(message)
+
+/** Only coordinates of an existing recap; this never contains its hidden prose or terms. */
+data class RecapBoundary(val sourceEnd: Int, val batchEnd: Int? = null, val batchOffset: Int = 0) {
+    fun locked(scope: ReadingScope, chapter: Int): Boolean =
+        !ChapterKnowledgeCodec.allowsSource(scope,chapter,sourceEnd) ||
+            batchEnd?.let { !scope.allowsPosition(it,batchOffset) } == true
+}
+
+internal fun VisibleChapterKnowledge.boundary() = RecapBoundary(entry.sourceEnd,content.batchEnd,content.batchOffset)
 
 data class KnowledgeSnapshot(val book: BookEntity? = null, val chapters: List<VisibleChapterKnowledge> = emptyList(),
-    val staleChapters: Int = 0, val readingScope: ReadingScope? = null)
+    val staleChapters: Int = 0, val readingScope: ReadingScope? = null,
+    val recapBoundaries: Map<Int,RecapBoundary> = emptyMap()) {
+    internal fun lockedRecaps(scope: ReadingScope?): Set<Int> {
+        if (scope == null) return emptySet()
+        val coordinates = chapters.associate { it.entry.chapterIndex to it.boundary() } + recapBoundaries
+        return coordinates.mapNotNullTo(mutableSetOf()) { (chapter,boundary) ->
+            chapter.takeIf { scope.allowsChapter(it) && boundary.locked(scope,it) }
+        } + chapters.filter { it.excerptsOnly && scope.allowsChapter(it.entry.chapterIndex) &&
+            it.entry.chapterIndex !in recapBoundaries }.map { it.entry.chapterIndex }
+    }
+}
 
 data class BookStoryCoverage(
     val total: Int = 0,
@@ -110,7 +129,7 @@ class ChapterKnowledgeRepository @Inject constructor(
             }
             val complete = valid.count { it.entry.sourceEnd == nonEmpty[it.entry.chapterIndex]?.charCount }
             BookStoryCoverage(nonEmpty.size, complete, valid.size-complete,
-                valid.count { ChapterKnowledgeCodec.allowsSource(cursor,it.entry.chapterIndex,it.entry.sourceEnd) },
+                valid.count { !it.boundary().locked(cursor,it.entry.chapterIndex) },
                 rows.count { it.chapterIndex in nonEmpty }-valid.size)
         } }
 
@@ -144,8 +163,15 @@ class ChapterKnowledgeRepository @Inject constructor(
                 val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: return@withBook KnowledgeSnapshot()
                 val revision = if (rows.isEmpty()) "" else library.bookTextRevision(bookId)
                 val scope = ReadingScope.uptoProgress(book)
-                val visible = rows.mapNotNull { ChapterKnowledgeCodec.visible(it, scope, revision) }
-                KnowledgeSnapshot(book, visible, rows.size - visible.size)
+                val eligible = rows.filter { scope.allowsChapter(it.chapterIndex) }.mapNotNull {
+                    ChapterKnowledgeCodec.visible(it,ReadingScope.WholeBook,revision)
+                }.filter {
+                    currentCoroutineContext().ensureActive()
+                    !it.boundary().locked(scope,it.entry.chapterIndex) || verifiedSources.isVerified(it,ReadingScope.WholeBook)
+                }
+                val visible = eligible.mapNotNull { it.within(scope) }
+                KnowledgeSnapshot(book, visible, rows.size - visible.size,
+                    recapBoundaries = eligible.associate { it.entry.chapterIndex to it.boundary() })
             }
         } }
 
@@ -181,12 +207,9 @@ class ChapterKnowledgeRepository @Inject constructor(
                 val revision = library.bookTextRevision(bookId)
                 val hash = ChapterKnowledgeCodec.hash(body)
                 val stored = dao.get(bookId, chapterIndex)
-                // Each chapter has a single row. A rewind must not replace a still-valid longer
-                // recap with a new prefix, even when that longer recap is hidden by spoiler rules.
-                if (stored != null && stored.sourceEnd > body.length && stored.sourceEnd <= raw.length &&
-                    stored.sourceHash == ChapterKnowledgeCodec.hash(raw.take(stored.sourceEnd))) {
-                    throw OutlineAheadOfCursor()
-                }
+                // One durable row per chapter. A hidden longer recap or cross-chapter
+                // interpretation must not be replaced just because only its safe excerpt is shown.
+                if (isProtected(stored,scope,revision,raw)) throw lockedOutline()
                 val existing = stored?.takeIf { it.sourceEnd == body.length && it.sourceHash == hash }
                     ?.let { ChapterKnowledgeCodec.visible(it, scope, it.sourceRevision) }
                 val content = (existing?.content?.takeIf { it.batchEnd == null } ?: ChapterKnowledge(emptyList())).copy(
@@ -194,7 +217,8 @@ class ChapterKnowledgeRepository @Inject constructor(
                 val entry = ChapterKnowledgeEntity(bookId, chapterIndex, revision, body.length, hash,
                     existing?.entry?.modelKey ?: "user-edited", existing?.entry?.modelLabel ?: context.getString(com.mozhi.reader.R.string.manual_label),
                     ChapterKnowledgeCodec.PROMPT_VERSION, ChapterKnowledgeCodec.encode(content), System.currentTimeMillis())
-                require(ChapterKnowledgeCodec.allowsSource(LiveReadingCursor.scope(book), chapterIndex, body.length))
+                val latest = requireNotNull(library.getBook(bookId)?.takeIf { it.removedAt == 0L })
+                if (!ChapterKnowledgeCodec.allowsSource(LiveReadingCursor.scope(latest),chapterIndex,body.length)) throw lockedOutline()
                 dao.save(entry)
                 entry
             } finally { generating.remove(key) }
@@ -208,16 +232,14 @@ class ChapterKnowledgeRepository @Inject constructor(
             val scope = LiveReadingCursor.scope(book)
             require(scope.allowsChapter(chapterIndex)) { "这一章还没有读到" }
             val chapter = library.getChapter(bookId, chapterIndex) ?: error("章节不存在")
-            val body = scope.readableText(chapterIndex, library.readChapterTextStrict(bookId, chapter))
+            val raw = library.readChapterTextStrict(bookId,chapter)
+            val body = scope.readableText(chapterIndex,raw)
             require(body.isNotBlank()) { "这一章还没有读到正文" }
             require(body.length <= ChapterKnowledgeCodec.MAX_SOURCE_CHARS) { "本章已读内容超过 60000 字，暂不支持一次整理" }
             val saved = dao.get(bookId, chapterIndex)
             val revision = library.bookTextRevision(bookId)
             val existing = saved?.let { ChapterKnowledgeCodec.visible(it, ReadingScope.WholeBook, revision) }
-            if (existing != null && existing.entry.sourceEnd > body.length &&
-                verifiedSources.isVerified(existing, ReadingScope.WholeBook)) {
-                error("完整章节已提前整理，读到相应位置后会自动解锁。无需重复生成。")
-            }
+            if (isProtected(saved,scope,revision,raw)) throw lockedOutline()
             KnowledgeSource(bookId, book.title, chapterIndex, chapter.title, body, chapter.charCount, revision,
                 manualOutlineAtPreview = existing?.content?.takeIf { it.userEdited }?.outline)
         }
@@ -401,6 +423,10 @@ class ChapterKnowledgeRepository @Inject constructor(
                 validateLocked(source)
                 val saved = dao.get(source.bookId,source.chapterIndex)
                 val v = saved?.let { ChapterKnowledgeCodec.visible(it, ReadingScope.WholeBook, source.revision) }
+                if (!source.mapPreparation) {
+                    val book = library.getBook(source.bookId)?.takeIf { it.removedAt == 0L } ?: error("原书已移除")
+                    if (isProtected(saved,LiveReadingCursor.scope(book),source.revision)) throw lockedOutline()
+                }
                 if (!source.mapPreparation && v?.content?.userEdited == true) {
                     check(v.content.outline == source.manualOutlineAtPreview) { context.getString(com.mozhi.reader.R.string.recap_changed) }
                 }
@@ -498,10 +524,28 @@ class ChapterKnowledgeRepository @Inject constructor(
         }
     }
 
-    suspend fun delete(bookId: Long, chapterIndex: Int) {
+    suspend fun delete(bookId: Long, chapterIndex: Int) = withContext(Dispatchers.IO) {
         val key = bookId to chapterIndex
         check(generating.add(key)) { "请先停止这一章的生成" }
-        try { BookContentMutation.withBook(bookId) { dao.delete(bookId, chapterIndex) } } finally { generating.remove(key) }
+        try { BookContentMutation.withBook(bookId) {
+            val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: error("原书已移除")
+            if (isProtected(dao.get(bookId,chapterIndex),LiveReadingCursor.scope(book),library.bookTextRevision(bookId))) throw lockedOutline()
+            dao.delete(bookId, chapterIndex)
+        } } finally { generating.remove(key) }
+    }
+
+    private fun lockedOutline() = OutlineAheadOfCursor(context.getString(com.mozhi.reader.R.string.recap_ahead_of_cursor))
+
+    private suspend fun isProtected(saved: ChapterKnowledgeEntity?, scope: ReadingScope, revision: String, raw: String? = null): Boolean {
+        val row = saved ?: return false
+        val full = ChapterKnowledgeCodec.visible(row,ReadingScope.WholeBook,row.sourceRevision) ?: return false
+        if (!full.boundary().locked(scope,row.chapterIndex)) return false
+        // A cross-chapter interpretation depends on the book revision, unlike a
+        // handwritten/isolated outline whose exact source prefix can survive a reimport.
+        if (full.content.batchEnd != null && row.sourceRevision != revision) return false
+        val body = raw ?: library.readChapterTextStrict(row.bookId,
+            requireNotNull(library.getChapter(row.bookId,row.chapterIndex)) { "原文章节暂不可用，请重试" })
+        return row.sourceEnd <= body.length && ChapterKnowledgeCodec.hash(body.take(row.sourceEnd)) == row.sourceHash
     }
 
     private suspend fun validate(source: KnowledgeSource) = withContext(Dispatchers.IO) {

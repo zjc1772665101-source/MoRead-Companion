@@ -3,6 +3,7 @@ package com.mozhi.reader.feature.reader
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mozhi.reader.ai.agent.AgentEvent
+import com.mozhi.reader.ai.agent.AgentTool
 import com.mozhi.reader.ai.agent.AgentLoop
 import com.mozhi.reader.ai.agent.CompanionToolRouter
 import com.mozhi.reader.ai.agent.ReaderToolset
@@ -705,14 +706,9 @@ class ReaderCompanionViewModel @Inject constructor(
 
     fun generatePlotSummary(sceneQuote: String) {
         sendWithRequiredTools(
-            text = "请生成并保存截至我当前阅读进度的剧情梗概。先查询进度，用 read_story_memory 的 overview 回顾已整理范围；若返回节选或压缩不足以覆盖剧情，按连续小范围继续 overview 后综合，不把已有章纲等同于本次已展示。缺章、摘要不够或证据冲突时，按准确章号用 detail 展开详细大纲，或用 read_book_section 从缺失范围读取已读正文（若提示未完，按 start_char 继续）。不把候选片段当作覆盖整个范围；如果前情完全不可用，再从第1章读取已读正文。不能确认完整时明确遗漏，不假称已通读。最后调用 save_plot_summary 保存。",
+            text = PlotSummaryRequest.MESSAGE,
             sceneQuote = sceneQuote,
-            requiredTools = setOf(
-                "get_reading_progress",
-                "read_story_memory",
-                "read_book_section",
-                "save_plot_summary"
-            )
+            requiredTools = PlotSummaryRequest.tools
         )
     }
 
@@ -753,7 +749,8 @@ class ReaderCompanionViewModel @Inject constructor(
                 }
                 val bookEntity = libraryRepository.getBook(book) ?: error("未找到当前书籍")
                 val readingScope = ReadingScopeResolver.forLiveReader(
-                    settingsRepository.companionSpoilerProtectionEnabled.first(),
+                    PlotSummaryRequest.matches(trimmed) || "save_plot_summary" in requiredTools ||
+                        settingsRepository.companionSpoilerProtectionEnabled.first(),
                     bookEntity
                 )
                 val maskId = userMaskStore.activeMask()?.id ?: 0L
@@ -1092,6 +1089,11 @@ class ReaderCompanionViewModel @Inject constructor(
         }.toMap()
     }
 
+    private data class PreparedTurn(
+        val tools: List<AgentTool>, val prompt: String, val guard: ReadingTurnGuard,
+        val plotSummary: Boolean
+    )
+
     private fun stream(
         book: Long,
         persona: PersonaEntity,
@@ -1123,15 +1125,17 @@ class ReaderCompanionViewModel @Inject constructor(
             streaming.clear()
             val ticker = viewModelScope.launchStreamingTicker(::publishStreamingSnapshot)
             try {
-                val (tools, systemPrompt, guard) = prepareCompanionContext {
+                val (tools, systemPrompt, guard, plotSummary) = prepareCompanionContext {
                     val webSearchEnabled = webSearchSettingsStore.current().enabled
+                    val latestUser = chatRepository.getMessages(conversationId).lastOrNull { it.role == "user" }
+                    val summary = "save_plot_summary" in requiredTools || PlotSummaryRequest.matches(latestUser?.content.orEmpty())
+                    val requestedTools = if (summary) requiredTools + PlotSummaryRequest.tools else requiredTools
                     suspend fun currentScope(): ReadingScope {
                         val entity = libraryRepository.getBook(book) ?: error("未找到当前书籍")
                         return ReadingScopeResolver.forLiveReader(
-                            settingsRepository.companionSpoilerProtectionEnabled.first(), entity)
+                            summary || settingsRepository.companionSpoilerProtectionEnabled.first(), entity)
                     }
                     val live = currentScope()
-                    val latestUser = chatRepository.getMessages(conversationId).lastOrNull { it.role == "user" }
                     val original = sentScope ?: latestUser?.takeIf {
                         it.sourceScopeChapterIndex >= 0 && it.sourceScopeCharOffset >= 0
                     }?.let { ReadingScope.upto(it.sourceScopeChapterIndex, it.sourceScopeCharOffset) }
@@ -1152,13 +1156,13 @@ class ReaderCompanionViewModel @Inject constructor(
                     // 之前按关键词裁剪会让大量正常说法落成空 tools，模型只能回答“没有工具”。
                     val enabledTools = CompanionToolRouter.available(
                         personaEnabledTools = persona.enabledTools().toSet(),
-                        requiredTools = requiredTools,
+                        requiredTools = requestedTools,
                         webSearchEnabled = webSearchEnabled,
                         longTermMemoryEnabled = memorySettings.longTermEnabled && persona.memoryEnabled
                     ).let { selected ->
                         // 自主生图关着就直接把工具摘掉：留一个用了会被拒的工具只会诱导模型去调。
                         // 用户在扩展面板里显式点「生成插图」时走 requiredTools，不受此限。
-                        if (autonomy.imageRepliesEnabled || "generate_image" in requiredTools) {
+                        if (autonomy.imageRepliesEnabled || "generate_image" in requestedTools) {
                             selected
                         } else {
                             selected - "generate_image"
@@ -1201,7 +1205,7 @@ class ReaderCompanionViewModel @Inject constructor(
                         )
                     )
                     guard.validate()
-                    Triple(tools, systemPrompt, guard)
+                    PreparedTurn(tools, if (summary) "$systemPrompt\n\n${PlotSummaryRequest.INSTRUCTIONS}" else systemPrompt, guard, summary)
                 }
                 if (session.value.conversationId != conversationId) return@launch
                 agentLoop.run(conversationId, tools, systemPrompt, readingGuard = guard,
@@ -1274,7 +1278,7 @@ class ReaderCompanionViewModel @Inject constructor(
                         )
                     }
                 }
-                if ("save_plot_summary" in requiredTools && session.value.executionSteps.none {
+                if (plotSummary && session.value.executionSteps.none {
                         it.toolName == "save_plot_summary" && it.state == AgentStepState.SUCCEEDED
                     }
                 ) {

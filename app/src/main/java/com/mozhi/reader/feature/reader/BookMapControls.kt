@@ -62,7 +62,8 @@ internal fun BookMapControls(
     val flow = remember(manager, book.id) { manager?.getWorkInfosForUniqueWorkFlow(BookMapWorker.name(book.id)) }
     val work = flow?.collectAsStateWithLifecycle(emptyList())?.value.orEmpty()
     val active = work.firstOrNull { !it.state.isFinished }
-    val recent = active ?: work.lastOrNull()
+    val recent = active ?: work.filter { BookMapWorker.runTagTime(it.tags) != null }
+        .maxByOrNull { BookMapWorker.runTagTime(it.tags) ?: Long.MIN_VALUE } ?: work.lastOrNull()
     val data = recent?.let { if (it.state.isFinished) it.outputData else it.progress }
     val count = data?.getInt("n", 0) ?: 0
     val total = data?.getInt("total", 0) ?: 0
@@ -81,6 +82,7 @@ internal fun BookMapControls(
         WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> stringResource(R.string.story_map_queued)
         WorkInfo.State.FAILED -> if (failure.isBlank()) stringResource(R.string.story_map_failed_generic) else null
         WorkInfo.State.CANCELLED -> stringResource(R.string.story_map_paused)
+        WorkInfo.State.SUCCEEDED -> stringResource(R.string.story_map_finished_scope)
         else -> null
     }
     val status = listOfNotNull(
@@ -230,6 +232,12 @@ internal fun BookMapPanel(
             ) { Text(stringResource(if (active) R.string.story_map_action_pause else R.string.story_map_action_prepare)) }
         }
         Text(
+            stringResource(R.string.story_map_shared_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = palette?.muted ?: MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
             status,
             style = MaterialTheme.typography.bodySmall,
             color = palette?.muted ?: MaterialTheme.colorScheme.onSurfaceVariant
@@ -237,9 +245,13 @@ internal fun BookMapPanel(
     }
     if (open) {
         val confirmed = consent
-        val chosen = confirmed?.book
-        val last = if (whole) confirmed?.chapters?.maxOfOrNull { it.chapterIndex } ?: -1 else chosen?.maxReachedChapterIndex ?: -1
-        val end = if (whole) Int.MAX_VALUE else chosen?.maxReachedCharOffset ?: 0
+        val limit = confirmed?.readScope
+        val selectedLast = confirmed?.chapters?.filter { whole || (limit != null && limit.allowsChapter(it.chapterIndex)) }
+            ?.maxByOrNull { it.chapterIndex }
+        val last = selectedLast?.chapterIndex ?: -1
+        val end = if (whole) Int.MAX_VALUE else if (selectedLast != null && limit != null)
+            minOf(selectedLast.charCount,if (last < limit.maxChapterIndex) Int.MAX_VALUE else limit.maxCharOffset)
+        else 0
         val target = remember(confirmed, whole, last, end) {
             confirmed?.chapters.orEmpty().filter {
                 it.chapterIndex <= last && (whole || it.chapterIndex != last || it.charCount == 0 || end > 0)
@@ -275,6 +287,10 @@ internal fun BookMapPanel(
                             Spacer(Modifier.width(8.dp))
                             Text(label)
                         }
+                    }
+                    if (!whole && confirmed != null && target.isNotEmpty()) {
+                        Text(stringResource(R.string.map_read_scope_position,last+1,end), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     MapOption(stringResource(R.string.map_isolate), strict) { strict = it }
                     Text(stringResource(if (strict || policy.capacity == 1) R.string.map_isolate_hint
@@ -323,7 +339,7 @@ internal fun BookMapPanel(
             confirmButton = {
                 TextButton(
                     onClick = { confirmed?.let { start(whole, last, end, it.revision, policy, bands && bandRoute != null && target.size >= 8); open = false } },
-                    enabled = confirmed != null && target.isNotEmpty() && available
+                    enabled = confirmed != null && target.isNotEmpty() && available && !active
                 ) { Text(stringResource(R.string.story_map_dialog_start)) }
             },
             dismissButton = {

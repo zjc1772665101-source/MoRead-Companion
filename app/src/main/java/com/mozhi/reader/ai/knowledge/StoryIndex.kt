@@ -76,7 +76,8 @@ internal class StoryIndexSnapshot(
     val revision: String,
     val stamp: Long,
     val chapters: List<IndexedStoryChapter>,
-    val through: Int = Int.MAX_VALUE
+    val through: Int = Int.MAX_VALUE,
+    val retryableMisses: Set<Int> = emptySet()
 ) {
     // Derived once, then reused by successive turns and annotations; the bounded
     // fallback still scans only compact hints when a very large book exceeds the budget.

@@ -289,7 +289,7 @@ internal fun ProactiveAnnotationSettingsContent(
             }
             if (page == "timing") {
                 item {
-                    MoReadSection(title = if (bookId == null) "何时生成" else stringResource(R.string.timing_book), footer = "每条段评会调用一次模型。") {
+                    MoReadSection(title = if (bookId == null) "何时生成" else stringResource(R.string.timing_book), footer = stringResource(R.string.annotation_timing_cost)) {
                         ProactiveAnnotationTiming.entries.forEach { timing ->
                             MoReadRow(title = if (timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY) "进入章节预生成" else "读完后生成上一章",
                                 subtitle = if (timing == ProactiveAnnotationTiming.ON_CHAPTER_ENTRY) "读到对应段落时显示" else "只读取已读正文",
@@ -310,7 +310,7 @@ internal fun ProactiveAnnotationSettingsContent(
                 }
             }
             if (page == "context") item {
-                MoReadSection(title = "阅读资料预算", footer = "只检索目标段落之前的正文。") {
+                MoReadSection(title = "阅读资料预算", footer = stringResource(R.string.annotation_context_auto_lookup)) {
                     MoReadBlock {
                         MoReadSegmented(options = AnnotationContextMode.entries.toList(), selected = editing.context.mode,
                             onSelect = { commit(editing.copy(context = editing.context.copy(mode = it))) }, enabled = editable, label = { it.label })

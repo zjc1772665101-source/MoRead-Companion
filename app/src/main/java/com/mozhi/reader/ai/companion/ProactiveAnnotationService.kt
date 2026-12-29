@@ -181,8 +181,10 @@ class ProactiveAnnotationService @Inject constructor(
         val prepared = contextRepository.prepare(bookId, chapterIndex)
         synchronized(contextCache) {
             contextCache.remove(key)
-            contextCache[key] = prepared
-            while (contextCache.size > 6) contextCache.remove(contextCache.keys.first())
+            if (prepared.cacheable) {
+                contextCache[key] = prepared
+                while (contextCache.size > 6) contextCache.remove(contextCache.keys.first())
+            }
         }
         return prepared
     }

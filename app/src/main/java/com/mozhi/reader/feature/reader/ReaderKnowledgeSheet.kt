@@ -90,7 +90,11 @@ internal fun ReaderKnowledgeContentsSheet(
             })
     }
     LaunchedEffect(bookId, contentRevision) { viewModel.bind(bookId) }
-    LaunchedEffect(viewModel) { viewModel.locateEvents.collect { (chapter, offset) -> locate(chapter, offset) } }
+    LaunchedEffect(viewModel,bookId,contentRevision) {
+        viewModel.locateEvents.collect { event ->
+            if (event.bookId == bookId && viewModel.acceptsLocation(event)) locate(event.chapter,event.offset)
+        }
+    }
     ReaderKnowledgePages(state.copy(lookThumbnails = thumbnails), chapters, tocEntries, currentChapterIndex, palette, onChapterClick, onDismiss,
         ReaderKnowledgeActions(viewModel::preview, viewModel::cancel, viewModel::delete, viewModel::locate,
             viewModel::previewCharacters, viewModel::cancelCharacters, viewModel::deleteCharacters, viewModel::locateCharacter,
@@ -111,10 +115,12 @@ internal fun ReaderKnowledgeContentsSheet(
     }
     state.pending?.let { plan -> AlertDialog(
         onDismissRequest = viewModel::dismissPreview,
-        title = { Text("生成章节大纲？") },
-        text = { Text("${plan.source.chapterTitle}\n${if (plan.source.partial) "已读部分" else "完整章节"} · ${plan.source.text.length} 字\n模型：${plan.modelLabel}\n最多 ${plan.maximumRequests} 次调用，按服务商计费。\n\n大纲会保存在本机。可以同时生成其他章节，离开页面后仍会继续。") },
-        confirmButton = { TextButton(onClick = viewModel::generate) { Text("生成大纲") } },
-        dismissButton = { TextButton(onClick = viewModel::dismissPreview) { Text("取消") } }
+        title = { Text(stringResource(R.string.recap_generate_title)) },
+        text = { Text(stringResource(R.string.recap_generate_body,
+            plan.source.chapterTitle, stringResource(if (plan.source.partial) R.string.recap_generate_scope_read else R.string.recap_generate_scope_full),
+            plan.source.text.length, plan.modelLabel, plan.requestCount, plan.maximumRequests)) },
+        confirmButton = { TextButton(onClick = viewModel::generate) { Text(stringResource(R.string.recap_generate_action)) } },
+        dismissButton = { TextButton(onClick = viewModel::dismissPreview) { Text(stringResource(android.R.string.cancel)) } }
     ) }
     state.pendingCharacters?.takeIf { it.quick }?.let { plan -> AlertDialog(
         onDismissRequest = viewModel::dismissPreview,
@@ -149,8 +155,7 @@ internal fun ReaderKnowledgeContentsSheet(
             } else {
                 "将逐章发送正文给模型，包含尚未阅读的内容，资料可能涉及后续情节。"
             })
-            append("全程最多 ${plan.maximumRequests} 次调用，按服务商计费。")
-            append("已核对过的段落会直接复用，不再重复计费。")
+            append(stringResource(R.string.characters_full_cost, plan.maximumRequests))
             if (plan.resuming) append("\n已保存 ${plan.completedParts} 段进度，核对通过后会直接复用。")
             append("\n\n可以随时停止，完成后整份保存。")
         }) },
@@ -345,21 +350,24 @@ internal fun ChapterKnowledgePanel(
     val savedByChapter = remember(snapshot.chapters, scope) {
         snapshot.chapters.mapNotNull { row -> scope?.let(row::within) }.associateBy { it.entry.chapterIndex }
     }
-    // The historical snapshot can contain a longer, currently hidden recap. Expose only
-    // that it exists, never its contents, so a reread does not invite a destructive rewrite.
-    val aheadOfCursor = remember(snapshot.chapters, scope) {
-        snapshot.chapters.mapNotNullTo(mutableSetOf()) { row ->
-            row.entry.chapterIndex.takeIf { scope != null && scope.allowsChapter(it) &&
-                !ChapterKnowledgeCodec.allowsSource(scope, it, row.entry.sourceEnd) }
-        }
+    // The snapshot exposes only saved source boundaries, including recaps not yet
+    // visible at the reader's high-water mark. This also covers cross-chapter batches.
+    val aheadOfCursor = remember(snapshot.chapters,snapshot.recapBoundaries,scope) { snapshot.lockedRecaps(scope) }
+    var editing by remember(state.bookId) { mutableStateOf<Int?>(null) }
+    var overwrite by remember(state.bookId) { mutableStateOf<Int?>(null) }
+    var deleting by remember(state.bookId) { mutableStateOf<Int?>(null) }
+    // A harmless viewport advance must not dismiss an editing dialog. A rewind that
+    // actually hides the prior content must close it; repository guards are authoritative.
+    LaunchedEffect(eligible,aheadOfCursor) {
+        fun valid(index: Int?) = index == null || eligible.any { it.chapterIndex == index } && index !in aheadOfCursor
+        if (!valid(editing)) editing = null
+        if (!valid(overwrite)) overwrite = null
+        if (!valid(deleting)) deleting = null
     }
-    var editing by remember(scope, state.bookId) { mutableStateOf<Int?>(null) }
-    var overwrite by remember(scope, state.bookId) { mutableStateOf<Int?>(null) }
     fun preview(index: Int) {
         if (savedByChapter[index]?.content?.userEdited == true) overwrite = index else actions.preview(index)
     }
     var expandedChapters by rememberSaveable(state.bookId) { mutableStateOf(listOf(currentChapterIndex)) }
-    var deleting by remember { mutableStateOf<Int?>(null) }
     var information by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     Column(Modifier.fillMaxSize()) {
@@ -436,7 +444,7 @@ internal fun ChapterKnowledgePanel(
                             }
                             Text(when { busy -> "生成中"; locked -> stringResource(R.string.recap_locked_label)
                                 task?.error != null -> "待重试"; saved != null -> "已保存"; else -> "待生成" },
-                                color = if (busy || saved != null) palette.accent else palette.muted, style = MaterialTheme.typography.labelSmall)
+                                color = if (busy || saved != null && !locked) palette.accent else palette.muted, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                     if (expanded) Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -445,7 +453,8 @@ internal fun ChapterKnowledgePanel(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(if (locked) stringResource(R.string.recap_locked_on_reread)
+                            Text(if (locked && saved?.excerptsOnly == true) stringResource(R.string.recap_batch_locked)
+                                else if (locked) stringResource(R.string.recap_locked_on_reread)
                                 else if (saved == null) "还没有这一章的大纲。" else if (saved.entry.sourceEnd == chapter.charCount)
                                 "完整章节" else "已读部分 · 前 ${saved.entry.sourceEnd} 字",
                                 color = palette.muted, style = MaterialTheme.typography.labelSmall)
@@ -454,9 +463,19 @@ internal fun ChapterKnowledgePanel(
                             }
                         }
                         if (saved != null) {
-                            if (saved.excerptsOnly) Text(stringResource(R.string.map_excerpts),
+                            if (saved.excerptsOnly && !locked) Text(stringResource(R.string.map_excerpts),
                                 style = MaterialTheme.typography.bodySmall, color = palette.muted)
-                            Text(saved.content.readableOutline, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 29.sp),
+                            val detailed = saved.content.readableOutline
+                            val brief = remember(saved) { IndexedStoryChapter.shortOutline(saved) }
+                            if (!saved.excerptsOnly && brief.isNotBlank() && brief != detailed) {
+                                Text(stringResource(if (saved.content.brief.isBlank()) R.string.recap_excerpt_label else R.string.recap_brief_label), color = palette.muted,
+                                    style = MaterialTheme.typography.labelSmall)
+                                Text(brief, color = palette.onBackground, style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+                                Text(stringResource(R.string.recap_detail_label), color = palette.muted,
+                                    style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(bottom = 4.dp))
+                            }
+                            Text(detailed, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 29.sp),
                                 color = palette.onBackground)
                             var evidence by rememberSaveable(chapter.chapterIndex) { mutableStateOf(false) }
                             if (saved.content.summary.isNotEmpty()) TextButton(onClick = { evidence = !evidence }, contentPadding = PaddingValues(horizontal = 0.dp)) {
@@ -480,7 +499,7 @@ internal fun ChapterKnowledgePanel(
                             else TextButton(onClick = { preview(chapter.chapterIndex) }, enabled = state.previewingChapter != chapter.chapterIndex && !locked) {
                                 Text(if (state.previewingChapter == chapter.chapterIndex) "准备中…" else if (saved == null) "生成概括" else "重新生成", color = if (locked) palette.muted else palette.accent)
                             }
-                            if (saved != null) TextButton(onClick = { deleting = chapter.chapterIndex }, enabled = !busy) { Text("删除", color = palette.muted) }
+                            if (saved != null && !locked) TextButton(onClick = { deleting = chapter.chapterIndex }, enabled = !busy) { Text("删除", color = palette.muted) }
                             Text(task?.error ?: task?.progress.orEmpty(), modifier = Modifier.weight(1f).padding(start = 8.dp),
                                 maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
                                 color = if (task?.error != null) MaterialTheme.colorScheme.error else palette.muted)
