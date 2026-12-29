@@ -23,6 +23,7 @@ object ToolCallSummary {
             "recall_memory" -> args.text("query")
             "web_search" -> withCount(args.text("query"), args.int("limit"), "条")
             "web_scrape" -> args.text("url")
+            "read_story_memory" -> args.text("query").ifBlank { readSection(args).ifBlank { args.text("mode") } }
             "read_book_section" -> readSection(args)
             "list_chapters" -> chapterList(args)
             "list_annotations" -> annotationList(args)

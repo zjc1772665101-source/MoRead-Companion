@@ -175,6 +175,18 @@ class ReaderKnowledgeVisualTest {
         compose.onNodeWithText("生成当前章").assertIsNotEnabled()
     }
 
+    @Test fun collapsedChapterShowsShortPreviewButExpandedPageKeepsFullOutline() {
+        val brief = "雨夜来信，天亮后出发。"
+        val snapshot = KnowledgeSnapshot(book,listOf(VisibleChapterKnowledge(row,content.copy(brief = brief))))
+        show(input = { state.copy(snapshot = snapshot) })
+        compose.onNodeWithText(content.outline).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText(chapters[1].title) and hasContentDescription("收起章节大纲")).performScrollTo().performClick()
+        compose.onNodeWithText(brief).assertExists()
+        compose.onNodeWithText(content.outline).assertDoesNotExist()
+        compose.onNode(hasText(chapters[1].title) and hasContentDescription("展开章节大纲")).performClick()
+        compose.onNodeWithText(content.outline).assertExists()
+    }
+
     @Test fun savedOutlineUsesConnectedProseAndEvidenceOpensOnlyOnDemand() {
         var generated = 0
         var located = 0

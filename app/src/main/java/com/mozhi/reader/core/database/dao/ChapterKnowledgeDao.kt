@@ -24,11 +24,18 @@ interface ChapterKnowledgeDao {
     suspend fun range(bookId: Long, first: Int, last: Int): List<ChapterKnowledgeEntity>
 
     @Query("UPDATE chapter_knowledge SET contentJson=:next, createdAt=MAX(createdAt+1,:updated) WHERE bookId=:bookId AND chapterIndex=:last AND sourceRevision=:revision AND contentJson=:old")
-    suspend fun updateBands(bookId: Long, last: Int, revision: String, old: String, next: String, updated: Long): Int
+    suspend fun writeBands(bookId: Long, last: Int, revision: String, old: String, next: String, updated: Long): Int
+
+    suspend fun updateBands(bookId: Long, last: Int, revision: String, old: String, next: String, updated: Long): Int =
+        StoryIndexRevision.writing(bookId,last) { writeBands(bookId, last, revision, old, next, updated) }
 
     @Upsert
-    suspend fun save(entry: ChapterKnowledgeEntity)
+    suspend fun upsertRow(entry: ChapterKnowledgeEntity)
+
+    suspend fun save(entry: ChapterKnowledgeEntity) = StoryIndexRevision.writing(entry.bookId,entry.chapterIndex) { upsertRow(entry) }
 
     @Query("DELETE FROM chapter_knowledge WHERE bookId = :bookId AND chapterIndex = :chapterIndex")
-    suspend fun delete(bookId: Long, chapterIndex: Int)
+    suspend fun deleteRow(bookId: Long, chapterIndex: Int)
+
+    suspend fun delete(bookId: Long, chapterIndex: Int) = StoryIndexRevision.writing(bookId,chapterIndex) { deleteRow(bookId, chapterIndex) }
 }

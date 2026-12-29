@@ -7,8 +7,11 @@ import com.mozhi.reader.core.retrieval.RetrievalCandidate
 internal data class StoryLeaf(val chapter: Int, val outline: String, val terms: List<String> = emptyList(),
     val facts: List<KnowledgeFact> = emptyList(), val signature: String = "", val bands: List<StoryBand> = emptyList(),
     val userEdited: Boolean = false) {
-    val keyText: String get() = (terms + facts.map { it.text } + outline).joinToString(" ")
+    val keyText: String get() = (terms + facts.map { it.text + " " + it.quote } + outline).joinToString(" ")
 }
+internal enum class StoryOverviewMode { NONE, BRIEFS, BANDS, COMPRESSED, SELECTION }
+internal data class StoryOverview(val text:String,val mode:StoryOverviewMode)
+
 internal object StoryMap {
     fun clip(s: String, limit: Int): String {
         var n = minOf(s.length, limit.coerceAtLeast(0))
@@ -69,15 +72,18 @@ internal object StoryMap {
     /** A chronological spine is ALWAYS supplied independently of the query. Within budget, preserve
      * every outline. Larger books use bounded chapter digests, then grouped landmark summaries.
      * A grouped band is explicitly a selection, not a claim that every omitted detail is known. */
-    fun spine(leaves: List<StoryLeaf>, expectedThrough: Int, budget: Int): String {
-        if (leaves.isEmpty() || budget < 60) return ""
-        val rows = leaves.filter { it.chapter in 0..expectedThrough }.distinctBy { it.chapter }.sortedBy { it.chapter }
-        if (rows.isEmpty()) return ""
-        val missing = ((expectedThrough.toLong() + 1) - rows.size).coerceAtLeast(0)
+    fun spine(leaves: List<StoryLeaf>, expectedThrough: Int, budget: Int, firstChapter: Int = 0): String =
+        overview(leaves,expectedThrough,budget,firstChapter).text
+
+    fun overview(leaves: List<StoryLeaf>, expectedThrough: Int, budget: Int, firstChapter: Int = 0): StoryOverview {
+        if (leaves.isEmpty() || budget < 60) return StoryOverview("",StoryOverviewMode.NONE)
+        val rows = leaves.filter { it.chapter in firstChapter..expectedThrough }.distinctBy { it.chapter }.sortedBy { it.chapter }
+        if (rows.isEmpty()) return StoryOverview("",StoryOverviewMode.NONE)
+        val missing = ((expectedThrough.toLong() + 1 - firstChapter) - rows.size).coerceAtLeast(0)
         val heading = if (missing > 0) "已读脉络（有 ${missing} 章尚无梗概；缺录不是没有发生）" else "已读脉络（按时间先后）"
         fun line(r: StoryLeaf) = "〔${r.chapter+1}〕" + r.outline
         val fullSize = heading.length.toLong() + rows.sumOf { line(it).length.toLong() + 1 }
-        if (fullSize <= budget) return heading + "\n" + rows.joinToString("\n", transform = ::line)
+        if (fullSize <= budget) return StoryOverview(heading + "\n" + rows.joinToString("\n", transform = ::line),StoryOverviewMode.BRIEFS)
         val byChapter = rows.associateBy { it.chapter }
         val bands = rows.flatMap { it.bands }.filter { it.last <= expectedThrough && validBand(it,byChapter) }
         if (bands.isNotEmpty()) {
@@ -96,10 +102,10 @@ internal object StoryMap {
                     } else { blocks += line(row); pos++ }
                 }
                 val result = heading+"\n"+blocks.joinToString("\n")
-                if (result.length <= budget) return result
+                if (result.length <= budget) return StoryOverview(result,StoryOverviewMode.BANDS)
                 if (level==32768 || bands.maxOf { it.last-it.first+1 } <= level) {
                     val one = (budget-heading.length-1)/blocks.size-1
-                    if (one >= 26) return heading+"\n"+blocks.joinToString("\n") { clip(it,one) }
+                    if (one >= 26) return StoryOverview(heading+"\n"+blocks.joinToString("\n") { clip(it,one) },StoryOverviewMode.BANDS)
                     break
                 }
                 level *= 8
@@ -119,10 +125,10 @@ internal object StoryMap {
         }
         // Prefer short per-chapter notes over ever dropping a chapter.
         val base = room / rows.size
-        if (base >= 25) return heading + "\n" + rows.joinToString("\n") {
+        if (base >= 25) return StoryOverview(heading + "\n" + rows.joinToString("\n") {
             val label = "〔${it.chapter+1}〕"
             label + digest(it, base - label.length - 1)
-        }
+        },StoryOverviewMode.COMPRESSED)
         // Reserve fairly for beginning, middle and end; no future band can enter this function.
         val groups = maxOf(1, room / 108)
         val grouped = rows.chunked((rows.size + groups - 1) / groups)
@@ -133,7 +139,7 @@ internal object StoryMap {
             val each = ((per-label.length-3)/landmarks.size).coerceAtLeast(0)
             label + landmarks.joinToString("；") { digest(it, each) }
         }
-        return clip(heading + "\n" + blocks.joinToString("\n"), budget)
+        return StoryOverview(clip(heading + "\n" + blocks.joinToString("\n"), budget),StoryOverviewMode.SELECTION)
     }
 
     fun leafSignature(sourceHash: String, content: ChapterKnowledge): String =
@@ -141,7 +147,7 @@ internal object StoryMap {
 
     fun from(visible: VisibleChapterKnowledge): StoryLeaf = with(visible.content) {
         StoryLeaf(visible.entry.chapterIndex, readableOutline, (indexTerms + characters.map { it.name }).distinct(),
-            (summary + characters.flatMap { it.facts + it.relationships.map { r -> r.fact } }).distinctBy { it.start to it.end },
+            (summary + characters.flatMap { it.facts + it.attributes.map { a -> a.fact } + it.relationships.map { r -> r.fact } }).distinctBy { it.start to it.end },
             visible.originalLeafSignature ?: leafSignature(visible.entry.sourceHash, this), bands, userEdited)
     }
 }

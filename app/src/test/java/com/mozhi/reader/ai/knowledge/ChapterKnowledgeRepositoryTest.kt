@@ -332,6 +332,70 @@ class ChapterKnowledgeRepositoryTest {
         } finally { cursor.leave(1) }
     }
 
+    @Test fun shortContextOpensLongRecapOnDemandAndInvalidatesSameTimestampEdits() = runBlocking {
+        coEvery { library.getChapters(1) } returns listOf(chapter)
+        val scope = com.mozhi.reader.core.retrieval.ReadingScope.uptoProgress(book)
+        val content = ChapterKnowledge(listOf(KnowledgeFact("小满送信",readText,0,readText.length)),
+            outline = "详细的章节前情。".repeat(70) + "长稿独有的字句。",
+            indexTerms = listOf("灯塔"), brief = "灯塔来信")
+        val dao = database.chapterKnowledgeDao()
+        val stored = ChapterKnowledgeEntity(1,0,revision,readText.length,ChapterKnowledgeCodec.hash(readText),
+            "m","m",3,ChapterKnowledgeCodec.encode(content),7)
+        dao.save(stored)
+        val shelf = StoryMemoryShelf(library,database)
+        val cold = shelf.index(1,revision)
+        assertSame(cold,shelf.index(1,revision))
+        coVerify(exactly = 1) { library.readChapterTextStrict(1,chapter) }
+        val prompt = shelf.forChat(1,scope,"灯塔",4000)
+        assertTrue(prompt.contains("灯塔来信"))
+        assertFalse(prompt.contains("长稿独有的字句"))
+        val cursor = com.mozhi.reader.core.retrieval.LiveReadingCursor
+        val tool = com.mozhi.reader.ai.agent.ReadStoryMemoryTool(1,library,shelf,scope) { cursor.scope(book) }
+        val query = kotlinx.serialization.json.buildJsonObject {
+            put("mode",kotlinx.serialization.json.JsonPrimitive("detail"))
+            put("from_chapter",kotlinx.serialization.json.JsonPrimitive(1))
+        }
+        try {
+            cursor.at(1,0,readText.length)
+            assertTrue(tool.execute(query).toString().contains("长稿独有的字句"))
+            assertTrue(shelf.quickSearch(1,scope,"灯塔",0,4).isNotEmpty())
+            assertTrue(shelf.quickSearch(1,scope,"不存在的线索",0,4).isEmpty())
+            cursor.at(1,0,1)
+            assertFalse(tool.execute(query).toString().contains("长稿独有的字句"))
+            cursor.at(1,0,readText.length)
+            dao.save(stored.copy(contentJson=ChapterKnowledgeCodec.encode(content.copy(brief="修订后摘要"))))
+            val changed = shelf.index(1,revision)
+            assertNotSame(cold,changed)
+            assertEquals("修订后摘要",changed.leaves(scope).single().outline)
+            // A superficially valid restored row with a real source hash but fabricated
+            // evidence is not a trustworthy index or detail entry.
+            val unjustified = content.copy(summary=listOf(KnowledgeFact("假依据","新".repeat(readText.length),0,readText.length)))
+            dao.save(stored.copy(contentJson=ChapterKnowledgeCodec.encode(unjustified)))
+            assertTrue(shelf.index(1,revision).leaves(scope).isEmpty())
+            assertFalse(tool.execute(query).toString().contains("假依据"))
+            dao.delete(1,0)
+            assertTrue(shelf.index(1,revision).leaves(scope).isEmpty())
+            assertEquals(0,client.requests)
+        } finally { cursor.leave(1) }
+    }
+
+    @Test fun incompleteMapFallsBackAndReportsCoverageGapsRatherThanPretendingToKnowEverything() = runBlocking {
+        val second = chapter.copy(id=2,chapterIndex=1,title="第二章",charCount=readText.length)
+        book = book.copy(totalChapters=2,lastReadChapterIndex=1,lastReadCharOffset=readText.length,
+            maxReachedChapterIndex=1,maxReachedCharOffset=readText.length)
+        coEvery { library.getChapters(1) } returns listOf(chapter,second)
+        repository.saveManualOutline(1,0,"第一章的前情")
+        val scope = com.mozhi.reader.core.retrieval.ReadingScope.uptoProgress(book)
+        val shelf = StoryMemoryShelf(library,database)
+        assertTrue(shelf.quickSearch(1,scope,"灯塔",0,4).isEmpty())
+        val tool = com.mozhi.reader.ai.agent.ReadStoryMemoryTool(1,library,shelf,scope) { scope }
+        val result = tool.execute(kotlinx.serialization.json.buildJsonObject {
+            put("mode",kotlinx.serialization.json.JsonPrimitive("overview"))
+        })
+        assertTrue(result.toString().contains("需读取原文补齐的章：2"))
+        assertEquals(0,client.requests)
+    }
+
     @Test fun markdownOmitsRecapAndChapterHeadingAfterRewind() = runBlocking {
         repository.saveManualOutline(1, 0, "Private recap")
         fun markdown(snapshot: KnowledgeSnapshot) = com.mozhi.reader.feature.reader.recapMarkdown(

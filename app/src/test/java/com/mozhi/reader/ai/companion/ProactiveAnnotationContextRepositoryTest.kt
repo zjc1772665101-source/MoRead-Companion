@@ -28,7 +28,7 @@ class ProactiveAnnotationContextRepositoryTest {
         coEvery { library.getBook(1) } returns book
         coEvery { library.bookTextRevision(1) } returns "r"
         every { database.chapterKnowledgeDao() } returns dao
-        coEvery { dao.getBefore(1, any()) } returns emptyList()
+        coEvery { dao.range(1,0,any()) } returns emptyList()
         coEvery { library.getChapter(1, any()) } answers {
             val index = arg<Int>(1)
             ChapterEntity(bookId = 1, chapterIndex = index, title = "第 $index 章", href = "", charCount = evidence.length)
@@ -43,7 +43,7 @@ class ProactiveAnnotationContextRepositoryTest {
         coVerify(exactly = 1) { library.getChapter(1, 0) }
         coVerify(exactly = 1) { library.getChapter(1, 2) }
         coVerify(exactly = 0) { library.getChapter(1, match { it >= 3 }) }
-        coVerify(exactly = 1) { dao.getBefore(1, 3) }
+        coVerify(exactly = 1) { dao.range(1, 0, 2) }
     }
 
     @Test fun staleChapterCountDoesNotHideKnownEarlierChapters() = runTest {
@@ -58,7 +58,7 @@ class ProactiveAnnotationContextRepositoryTest {
         val result = repository.prepare(1, 0).forParagraph(evidence, ProactiveAnnotationParagraph(0, evidence.length), 8_000)
         assertTrue(result.background.isEmpty())
         coVerify(exactly = 0) { library.getChapter(any(), any()) }
-        coVerify(exactly = 0) { dao.getBefore(any(), any()) }
+        coVerify(exactly = 0) { dao.range(any(), any(), any()) }
     }
 
     @Test fun oneUnavailableChapterDoesNotDiscardEvidenceFromOtherChapters() = runTest {

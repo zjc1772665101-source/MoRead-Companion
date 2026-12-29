@@ -36,7 +36,7 @@ class LibraryCompanionToolset @Inject constructor(
         val organizer = LibraryOrganizationTool(organization)
         // Schemas come from an actual catalog entry; constructing them does not read its text.
         val sample = library.getBooks().firstOrNull { it.removedAt == 0L } ?: return listOf(catalog, organizer, CreateChartTool())
-        val names = setOf("list_chapters", "list_notes", "list_annotations", "read_book_section", "search_book", "grep_book", "count_mentions")
+        val names = setOf("list_chapters", "list_notes", "list_annotations", "read_book_section", "read_story_memory", "search_book", "grep_book", "count_mentions")
         val templates = readerTools.forBook(sample.id, personaId, enabledTools = names,
             readingScope = ReadingScope.upto(0, 0), memoryScope = MemoryScope(longTermEnabled = false), buildMissingIndex = false)
             .filter { it.spec.name in names }
@@ -54,7 +54,7 @@ class LibraryCompanionToolset @Inject constructor(
                     }
                 }
                 // Network embedding queries must not hold the book's filesystem mutation lock.
-                if (template.spec.name == "search_book") tool.execute(args)
+                if (template.spec.name in setOf("search_book","read_story_memory")) tool.execute(args)
                 else BookContentMutation.withBook(scope.bookId) { tool.execute(args) }
             }
         }

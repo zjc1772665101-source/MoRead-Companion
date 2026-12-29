@@ -16,7 +16,7 @@ internal data class MapBatchPolicy(
     val outputTokens: Int = KnowledgeJsonRequest.DEFAULT_MAX_TOKENS,
     val thinking: Boolean = false
 ) {
-    val capacity = minOf(chapters, (outputTokens / (if (thinking) 1200 else 800)).coerceAtLeast(1))
+    val capacity = minOf(chapters, (outputTokens / (if (thinking) 1400 else 1000)).coerceAtLeast(1))
 
     /** Same greedy boundaries for the cost preview and actual, freshly verified sources. */
     fun end(start: Int, size: Int, cap: Int = capacity, length: (Int) -> Int): Int {

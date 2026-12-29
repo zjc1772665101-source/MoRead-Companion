@@ -225,13 +225,14 @@ internal class SearchBookTool(
         { vector, recallDepth, minChapterIndex, maxChapterIndex ->
             VectorQueries.searchChunks(store(), bookId, vector, recallDepth, minChapterIndex, maxChapterIndex)
         },
-    private val routeStory: suspend (ReadingScope, String, Int) -> List<Int> = { _, _, _ -> emptyList() }
+    private val routeStory: suspend (ReadingScope, String, Int) -> List<Int> = { _, _, _ -> emptyList() },
+    private val quickStory: suspend (ReadingScope, String, Int, Int) -> List<RetrievalCandidate> = { _, _, _, _ -> emptyList() }
 ) : AgentTool {
     override val displayName: String = "检索书中原文"
     override val spec = ToolSpec(
         name = "search_book",
         description = "在允许的阅读范围内用向量与 BM25 混合检索人物、场景、情节；支持自然语言、错名和同义改述，不要强制改用字面工具。" +
-            "返回待核验的相关证据，不验证问题前提、不承诺穷举；BM25 是词项相关而非整串命中。" +
+            "返回待核验的相关证据，不验证问题前提、不承诺穷举；普通明确线索可先按已有前情索引窄查，证据不足或要扩大正文覆盖时使用 full_search=true；BM25 是词项相关而非整串命中。" +
             "纯数字、已知引文的精确定位和字面计数优先用 grep_book；明确章节概括用 read_book_section。" +
             "可用 from_chapter/to_chapter 限定章节；只查某一章时两端填同一章号，实际范围仍受阅读水位限制。" +
             "无候选不证明事实不存在，排名不是事实成立概率。不能凭 top-k 或关键词数量声称列全所有事件。",
@@ -240,6 +241,7 @@ internal class SearchBookTool(
             putJsonObject("properties") {
                 putJsonObject("query") { put("type", "string"); put("description", "用自然语言描述人物、场景或情节，最多 512 字符") }
                 putJsonObject("top_k") { put("type", "integer"); put("description", "候选片段数，1-8，默认 5") }
+                putJsonObject("full_search") { put("type", "boolean"); put("description", "true：直接扩大至指定范围的完整混合检索，不采用前情快路径") }
                 putJsonObject("from_chapter") { put("type", "integer"); put("description", "起始章节号（从 1 开始），默认第 1 章") }
                 putJsonObject("to_chapter") { put("type", "integer"); put("description", "结束章节号（包含），默认可读末章；超出阅读进度会截断") }
                 putJsonObject("sort") {
@@ -275,6 +277,26 @@ internal class SearchBookTool(
         val scope = range.scope
         val maxChapterIndex = scope.clampLastChapter(book.totalChapters)
         val revision = sourceRevision?.invoke()
+        val fullSearch = (arguments["full_search"] as? JsonPrimitive)?.contentOrNull == "true"
+        if (!fullSearch) {
+            val quick = try { quickStory(scope,query,range.firstIndex,topK) }
+                catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { emptyList() }
+            if (quick.isNotEmpty()) {
+                val selected = if (sort == com.mozhi.reader.core.retrieval.RetrievalSort.CHAPTER)
+                    quick.sortedWith(compareBy<RetrievalCandidate> { it.chapterIndex }.thenBy { it.startCharOffset }) else quick
+                val content = buildString {
+                    append("前情索引已找到原文中的明确字面命中；本次只查候选章，非穷举。\n")
+                    append("证据不足或要查看其他出现处，请重新 search_book(full_search=true) 或 grep_book。\n")
+                    selected.forEach { hit ->
+                        append("【第 ").append(hit.chapterIndex+1).append(" 章】UTF-16 [").append(hit.startCharOffset)
+                            .append(", ").append(hit.endCharOffset).append(")\n").append(hit.text).append('\n')
+                    }
+                }
+                if (!currentScope().contains(scope) || getBook()?.removedAt != 0L || sourceRevision?.invoke() != revision)
+                    return ToolResult.Failure("SOURCE_CHANGED","阅读范围或正文已变化，请重新检索。")
+                return ToolResult.Success(content,partial = true)
+            }
+        }
         val preferred = try { routeStory(scope, query, range.firstIndex) }
             catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { emptyList() }
         val corpus = loadReadableCorpus(bookId, book.totalChapters, scope, loadChapter, loadChaptersThrough, range.firstIndex, preferred)

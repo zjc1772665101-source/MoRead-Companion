@@ -11,6 +11,7 @@ class CompanionToolRouterTest {
         "search_book",
         "grep_book",
         "read_book_section",
+        "read_story_memory",
         "list_chapters",
         "list_annotations",
         "list_notes",
@@ -65,7 +66,7 @@ class CompanionToolRouterTest {
     @Test
     fun `discussion always exposes all read tools even without intent keywords`() {
         val tools = CompanionToolRouter.forDiscussion(longTermMemoryEnabled = true)
-        assertEquals(setOf("get_reading_progress", "search_book", "grep_book", "read_book_section",
+        assertEquals(setOf("get_reading_progress", "search_book", "grep_book", "read_book_section", "read_story_memory",
             "list_chapters", "list_annotations", "list_notes", "recall_memory"), tools)
         assertFalse("add_annotation" in tools)
         assertFalse("generate_image" in tools)

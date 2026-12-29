@@ -127,7 +127,8 @@ class ReaderToolset @Inject constructor(
                     reranker = reranker,
                     sourceRevision = getRevision,
                     readingScope = readingScope,
-                    routeStory = { scope, query, first -> storyMemoryShelf.routeForSearch(bookId, scope, query, first) }
+                    routeStory = { scope, query, first -> storyMemoryShelf.routeForSearch(bookId, scope, query, first) },
+                    quickStory = { scope,query,first,limit -> storyMemoryShelf.quickSearch(bookId,scope,query,first,limit) }
                 )
             )
             add(GrepBookTool(bookId, { libraryRepository.getBook(bookId) }, loadChapter,
@@ -136,6 +137,7 @@ class ReaderToolset @Inject constructor(
             add(CreateChartTool())
             add(CreateDocumentTool())
             add(ReadBookSectionTool(libraryRepository, bookId, readingScope))
+            add(ReadStoryMemoryTool(bookId, libraryRepository, storyMemoryShelf, readingScope, currentScope))
             add(WebSearchTool(webSearchService))
             add(WebScrapeTool(webSearchService))
             if (personaId != null) {
@@ -275,6 +277,7 @@ private val READ_ONLY_BASE_TOOLS = setOf(
     "search_book",
     "grep_book",
     "read_book_section",
+    "read_story_memory",
     "list_chapters",
     "list_annotations",
     "list_notes",

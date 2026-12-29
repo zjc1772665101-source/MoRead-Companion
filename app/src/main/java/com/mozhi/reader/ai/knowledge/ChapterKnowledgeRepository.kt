@@ -190,7 +190,7 @@ class ChapterKnowledgeRepository @Inject constructor(
                 val existing = stored?.takeIf { it.sourceEnd == body.length && it.sourceHash == hash }
                     ?.let { ChapterKnowledgeCodec.visible(it, scope, it.sourceRevision) }
                 val content = (existing?.content?.takeIf { it.batchEnd == null } ?: ChapterKnowledge(emptyList())).copy(
-                    outline = clean, localSourceOnly = false, userEdited = true, bands = emptyList())
+                    outline = clean, localSourceOnly = false, userEdited = true, bands = emptyList(), brief = "")
                 val entry = ChapterKnowledgeEntity(bookId, chapterIndex, revision, body.length, hash,
                     existing?.entry?.modelKey ?: "user-edited", existing?.entry?.modelLabel ?: context.getString(com.mozhi.reader.R.string.manual_label),
                     ChapterKnowledgeCodec.PROMPT_VERSION, ChapterKnowledgeCodec.encode(content), System.currentTimeMillis())
@@ -459,12 +459,12 @@ class ChapterKnowledgeRepository @Inject constructor(
                             if (group.size == 1) group.single()
                             else {
                                 onProgress(++done, plan.requestCount)
-                                val outline = agent.composeChapter(plan, group, intermediate) { validate(source) }
-                                group.first().copy(outline = outline)
+                                val (outline, brief) = agent.composeChapter(plan, group, intermediate) { validate(source) }
+                                group.first().copy(outline = outline, brief = brief)
                             }
                         }
                     }
-                    merged.copy(outline = level.single().outline)
+                    merged.copy(outline = level.single().outline, brief = level.single().brief)
                 }
             }
             val entry = entryFor(plan, content)
@@ -501,7 +501,7 @@ class ChapterKnowledgeRepository @Inject constructor(
     suspend fun delete(bookId: Long, chapterIndex: Int) {
         val key = bookId to chapterIndex
         check(generating.add(key)) { "请先停止这一章的生成" }
-        try { dao.delete(bookId, chapterIndex) } finally { generating.remove(key) }
+        try { BookContentMutation.withBook(bookId) { dao.delete(bookId, chapterIndex) } } finally { generating.remove(key) }
     }
 
     private suspend fun validate(source: KnowledgeSource) = withContext(Dispatchers.IO) {

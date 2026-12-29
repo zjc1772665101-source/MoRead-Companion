@@ -424,8 +424,16 @@ internal fun ChapterKnowledgePanel(
                         Row(Modifier.heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
                                 if (expanded) "收起章节大纲" else "展开章节大纲", tint = palette.muted, modifier = Modifier.size(20.dp))
-                            Text(chapter.title, Modifier.weight(1f).padding(horizontal = 8.dp), color = palette.onBackground,
-                                style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                                Text(chapter.title, color = palette.onBackground, style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (!expanded && saved != null) {
+                                    val brief = remember(saved) { IndexedStoryChapter.shortOutline(saved) }
+                                    Text(if (brief.length > 80) StoryMap.clip(brief,80) + "…" else brief,
+                                        Modifier.padding(top = 4.dp), color = palette.muted,
+                                        style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
                             Text(when { busy -> "生成中"; locked -> stringResource(R.string.recap_locked_label)
                                 task?.error != null -> "待重试"; saved != null -> "已保存"; else -> "待生成" },
                                 color = if (busy || saved != null) palette.accent else palette.muted, style = MaterialTheme.typography.labelSmall)
