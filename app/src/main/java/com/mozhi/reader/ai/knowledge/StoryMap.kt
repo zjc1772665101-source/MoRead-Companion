@@ -136,9 +136,12 @@ internal object StoryMap {
         return clip(heading + "\n" + blocks.joinToString("\n"), budget)
     }
 
+    fun leafSignature(sourceHash: String, content: ChapterKnowledge): String =
+        ChapterKnowledgeCodec.hash(sourceHash + "|" + content.readableOutline + "|" + content.summary.joinToString { it.text })
+
     fun from(visible: VisibleChapterKnowledge): StoryLeaf = with(visible.content) {
         StoryLeaf(visible.entry.chapterIndex, readableOutline, (indexTerms + characters.map { it.name }).distinct(),
             (summary + characters.flatMap { it.facts + it.relationships.map { r -> r.fact } }).distinctBy { it.start to it.end },
-            ChapterKnowledgeCodec.hash(visible.entry.sourceHash + "|" + readableOutline + "|" + summary.joinToString { it.text }), bands, userEdited)
+            visible.originalLeafSignature ?: leafSignature(visible.entry.sourceHash, this), bands, userEdited)
     }
 }

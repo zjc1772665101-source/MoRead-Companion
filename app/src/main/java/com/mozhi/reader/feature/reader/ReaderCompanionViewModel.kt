@@ -204,10 +204,25 @@ class ReaderCompanionViewModel @Inject constructor(
         return genUi.digest(keys)?.let(com.mozhi.reader.ai.genui.GenUiStateDigest::encodeContext)
     }
 
-    fun updateComposerDraft(text: String, personaId: Long?) {
-        if (session.value.personaId == personaId) {
-            session.value = session.value.copy(composerDraft = session.value.composerDraft.edit(personaId, text))
-        }
+    internal fun updateComposerDraft(book: Long, personaId: Long?, conversation: Long?, text: String) {
+        val s = session.value
+        if (s.bookId == book && s.personaId == personaId && s.conversationId == conversation)
+            session.value = s.copy(composerDraft = s.composerDraft.edit(personaId, text))
+    }
+
+    internal fun editAttachments(book: Long, personaId: Long?, conversation: Long?,
+        edit: (List<PendingAttachment>) -> List<PendingAttachment>) {
+        val s = session.value
+        if (s.bookId != book || s.personaId != personaId || s.conversationId != conversation) return
+        session.value = s.copy(composerDraft = s.composerDraft.copy(attachments = edit(s.composerDraft.attachments)
+            .distinctBy { it.uri }))
+    }
+
+    internal fun sendComposer(book: Long, personaId: Long?, conversation: Long?, sceneQuote: String) {
+        val s = session.value
+        if (s.bookId != book || s.personaId != personaId || s.conversationId != conversation) return
+        val draft = s.composerDraft
+        sendWithRequiredTools(draft.text, sceneQuote, emptySet(), draft.attachments, draft)
     }
 
     private val bookId = MutableStateFlow<Long?>(null)
@@ -229,6 +244,7 @@ class ReaderCompanionViewModel @Inject constructor(
         val bookId: Long? = null,
         val personaId: Long? = null,
         val composerDraft: CompanionComposerDraft = CompanionComposerDraft(personaId),
+        val pendingPost: Any? = null,
         val stoppedReply: StoppedCompanionReply? = null,
         val isSavingStoppedReply: Boolean = false,
         val conversationId: Long? = null,
@@ -323,6 +339,10 @@ class ReaderCompanionViewModel @Inject constructor(
             conversations = session.conversations,
             messages = session.messages,
             composerDraft = session.composerDraft.visibleTo(active?.id),
+            pendingAttachments = session.composerDraft.attachments.takeIf {
+                companionSessionMatches(bookId.value, session.bookId, active?.id, session.personaId)
+            }.orEmpty(),
+            preparingMessage = session.pendingPost != null,
             stoppedReply = session.stoppedReply,
             isSavingStoppedReply = session.isSavingStoppedReply,
             liveEntryId = session.liveEntryId,
@@ -401,7 +421,7 @@ class ReaderCompanionViewModel @Inject constructor(
 
     /** 切换伴读角色：写 DataStore，与伴读页共用同一份选择。 */
     fun selectPersona(personaId: Long) {
-        if (session.value.stoppedReply != null) return
+        if (session.value.stoppedReply != null || session.value.pendingPost != null) return
         viewModelScope.launch { settingsRepository.setActivePersonaId(personaId) }
     }
 
@@ -520,7 +540,7 @@ class ReaderCompanionViewModel @Inject constructor(
     fun newConversation() {
         val book = bookId.value ?: return
         val persona = uiState.value.activePersona ?: return
-        if (session.value.isStreaming || session.value.stoppedReply != null) return
+        if (session.value.isStreaming || session.value.pendingPost != null || session.value.stoppedReply != null) return
         viewModelScope.launch {
             runCatching {
                 session.value.conversationId?.let(memoryScheduler::onConversationClosed)
@@ -532,7 +552,7 @@ class ReaderCompanionViewModel @Inject constructor(
     }
 
     fun selectConversation(conversationId: Long) {
-        if (conversationId == session.value.conversationId || session.value.isStreaming || session.value.stoppedReply != null) return
+        if (conversationId == session.value.conversationId || session.value.pendingPost != null || session.value.isStreaming || session.value.stoppedReply != null) return
         if (session.value.conversations.none { it.id == conversationId }) return
         session.value.conversationId?.let(memoryScheduler::onConversationClosed)
         activateConversation(conversationId)
@@ -667,7 +687,7 @@ class ReaderCompanionViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 chatRepository.branchConversation(currentConversation, messageId)
-            }.onSuccess(::activateConversation)
+            }.onSuccess { activateConversation(it) }
                 .onFailure { error ->
                     session.value = session.value.copy(error = error.userMessage())
                 }
@@ -699,43 +719,61 @@ class ReaderCompanionViewModel @Inject constructor(
         text: String,
         sceneQuote: String,
         requiredTools: Set<String>,
-        attachments: List<PendingAttachment> = emptyList()
+        attachments: List<PendingAttachment> = emptyList(),
+        composer: CompanionComposerDraft? = null
     ) {
         val trimmed = text.trim()
-        if ((trimmed.isEmpty() && attachments.isEmpty()) || session.value.isStreaming || session.value.stoppedReply != null) return
+        val current = session.value
+        if ((trimmed.isEmpty() && attachments.isEmpty()) || current.pendingPost != null ||
+            current.isLoadingMessages || current.isStreaming || current.stoppedReply != null) return
         val book = bookId.value ?: return
         val persona = uiState.value.activePersona ?: return
         if (com.mozhi.reader.BuildConfig.BUILD_TYPE != "release" && trimmed == GENUI_DEMO_COMMAND) {
             insertGenUiDemo(book, persona)
+            if (composer != null) session.value = current.copy(composerDraft = current.composerDraft.afterSaved(composer))
             return
         }
+        if (!companionSessionMatches(book, current.bookId, persona.id, current.personaId)) return
+        val post = Any()
+        session.value = current.copy(pendingPost = post)
         viewModelScope.launch {
+            val prepared = mutableListOf<MessageAttachment>()
+            var destination = current.conversationId
+            var committed = false
+            fun ownsPost() = session.value.pendingPost === post && bookId.value == book && session.value.personaId == persona.id
             try {
-                val conversationId = session.value.conversationId
-                    ?: createConversation(book, persona)
-                val saved = attachments.mapNotNull { pending ->
-                    if (pending.isImage) {
-                        attachmentStore.saveImage(conversationId, pending.uri)
-                    } else {
-                        attachmentStore.saveTextFile(conversationId, pending.uri, pending.name)
-                    }
+                val conversationId = destination ?: createConversation(book, persona, post)
+                destination = conversationId
+                for (pending in attachments) {
+                    check(ownsPost())
+                    val file = if (pending.isImage) attachmentStore.saveImage(conversationId, pending.uri)
+                        else attachmentStore.saveTextFile(conversationId, pending.uri, pending.name)
+                    prepared += file ?: throw attachmentStore.unreadable(pending.name, pending.isImage)
                 }
                 val bookEntity = libraryRepository.getBook(book) ?: error("未找到当前书籍")
                 val readingScope = ReadingScopeResolver.forLiveReader(
                     settingsRepository.companionSpoilerProtectionEnabled.first(),
                     bookEntity
                 )
-                chatRepository.appendUserMessage(
-                    conversationId = conversationId,
-                    content = trimmed.ifEmpty { "（发来附件）" },
-                    attachmentsJson = MessageAttachment.encode(saved),
-                    // 发送时就把面具与可见水位钉在消息上：固化是异步的，届时状态可能已切换。
-                    maskId = userMaskStore.activeMask()?.id ?: 0L,
-                    sourceScopeChapterIndex = readingScope.maxChapterIndex,
-                    sourceScopeCharOffset = readingScope.maxCharOffset,
-                    // 用户在上一条回复的互动界面里改过什么：随本轮交给模型，不显示
-                    uiContextJson = genUiContextJson(readingScope)
-                )
+                val maskId = userMaskStore.activeMask()?.id ?: 0L
+                val interaction = genUiContextJson(readingScope)
+                if (!ownsPost() || session.value.conversationId != conversationId) return@launch
+                // Complete this single local write or leave the draft alone; a cancelled UI must not
+                // delete files after Room has already committed their paths.
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    chatRepository.appendUserMessage(
+                        conversationId = conversationId,
+                        content = trimmed.ifEmpty { "（发来附件）" },
+                        attachmentsJson = MessageAttachment.encode(prepared),
+                        maskId = maskId,
+                        sourceScopeChapterIndex = readingScope.maxChapterIndex,
+                        sourceScopeCharOffset = readingScope.maxCharOffset,
+                        uiContextJson = interaction
+                    )
+                    committed = true
+                }
+                if (!ownsPost()) return@launch
+                if (composer != null) session.value = session.value.copy(composerDraft = session.value.composerDraft.afterSaved(composer))
                 stream(
                     book = book,
                     persona = persona,
@@ -747,7 +785,16 @@ class ReaderCompanionViewModel @Inject constructor(
                 )
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                session.value = session.value.copy(error = error.userMessage())
+                if (ownsPost()) {
+                    if (committed) session.value = session.value.copy(error = error.userMessage())
+                    else eventChannel.trySend(CompanionChatEvent.Message(error.userMessage()))
+                }
+            } finally {
+                if (session.value.pendingPost === post) session.value = session.value.copy(pendingPost = null)
+                val id = destination
+                if (!committed && id != null && prepared.isNotEmpty()) withContext(kotlinx.coroutines.NonCancellable) {
+                    attachmentStore.discardPrepared(id, prepared)
+                }
             }
         }
     }
@@ -812,7 +859,23 @@ class ReaderCompanionViewModel @Inject constructor(
         }
     }
 
+    /** A persisted user turn with no following assistant/tool turn can be resumed explicitly,
+     * without appending another copy, replaying a half-complete tool, or widening the read scope. */
+    fun resumeSavedMessage(messageId: Long, sceneQuote: String) {
+        val current = session.value
+        val book = bookId.value ?: return
+        val persona = uiState.value.activePersona ?: return
+        val conversation = current.conversationId ?: return
+        if (!companionSessionMatches(book, current.bookId, persona.id, current.personaId) ||
+            current.isLoadingMessages || current.isStreaming || current.pendingPost != null ||
+            current.stoppedReply != null || current.error != null ||
+            current.messages.unansweredUserMessageId(conversation) != messageId ||
+            generationTracker.isActive(conversation)) return
+        stream(book, persona, conversation, sceneQuote, memoryQuery = null)
+    }
+
     fun retry(sceneQuote: String) {
+        if (session.value.pendingPost != null) return
         if (session.value.stoppedReply != null) { retryStoppedReply(); return }
         val book = bookId.value ?: return
         val persona = uiState.value.activePersona ?: return
@@ -855,7 +918,7 @@ class ReaderCompanionViewModel @Inject constructor(
         }
     }
 
-    private suspend fun createConversation(book: Long, persona: PersonaEntity): Long {
+    private suspend fun createConversation(book: Long, persona: PersonaEntity, post: Any? = null): Long {
         val conversationId = prepareCompanionContext {
             val conversationId = chatRepository.startConversation(
                 bookId = book,
@@ -880,18 +943,20 @@ class ReaderCompanionViewModel @Inject constructor(
             }
             conversationId
         }
-        if (session.value.personaId != persona.id || bookId.value != book) throw CancellationException("伴读会话已切换")
-        activateConversation(conversationId)
+        if (session.value.personaId != persona.id || bookId.value != book ||
+            post != null && session.value.pendingPost !== post) throw CancellationException("伴读会话已切换")
+        activateConversation(conversationId, keepPendingPost = post != null)
         return conversationId
     }
 
-    private fun activateConversation(conversationId: Long) {
+    private fun activateConversation(conversationId: Long, keepPendingPost: Boolean = false) {
         streamJob?.cancel()
         suggestionJob?.cancel()
         streaming.clear()
         messageReconciler.clear(conversationId)
         session.value = session.value.copy(
-            composerDraft = CompanionComposerDraft(session.value.personaId),
+            composerDraft = if (keepPendingPost) session.value.composerDraft else CompanionComposerDraft(session.value.personaId),
+            pendingPost = if (keepPendingPost) session.value.pendingPost else null,
             conversationId = conversationId,
             isLoadingMessages = true,
             messages = emptyList(),

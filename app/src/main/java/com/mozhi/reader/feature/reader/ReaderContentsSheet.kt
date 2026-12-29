@@ -98,13 +98,16 @@ internal fun ContentsSheet(
     val tocItems = remember(chapters, tocEntries) { buildReaderTocItems(chapters, tocEntries) }
     var collapsedOrders by rememberSaveable { mutableStateOf(emptyList<Int>()) }
     var reversed by rememberSaveable { mutableStateOf(false) }
-    val collapsedOrderIndices = collapsedOrders.toSet()
+    val collapsedOrderIndices = remember(collapsedOrders) { collapsedOrders.toSet() }
+    val childCounts = remember(tocItems) { tocItems.groupingBy { it.parentOrderIndex }.eachCount() }
     val visibleItems = remember(tocItems, collapsedOrderIndices) {
         visibleReaderTocItems(tocItems, collapsedOrderIndices)
     }
     val displayItems = remember(visibleItems, reversed) { if (reversed) visibleItems.asReversed() else visibleItems }
     val currentOrder = remember(tocItems, currentChapterIndex) { currentReaderTocOrder(tocItems, currentChapterIndex) }
-    val forwardIndex = currentReaderTocListIndex(tocItems, visibleItems, currentChapterIndex)
+    val forwardIndex = remember(tocItems, visibleItems, currentChapterIndex) {
+        currentReaderTocListIndex(tocItems, visibleItems, currentChapterIndex)
+    }
     val currentListIndex = if (reversed) visibleItems.lastIndex - forwardIndex else forwardIndex
     val volumes = remember(tocItems) { readerTocVolumes(tocItems) }
     val rhythm = remember(chapters, volumes) { buildChapterRhythm(chapters, volumes) }
@@ -115,10 +118,19 @@ internal fun ContentsSheet(
 
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (currentListIndex - 2).coerceAtLeast(0))
     val scope = rememberCoroutineScope()
+    var requestedOrder by remember { mutableStateOf<Int?>(null) }
     fun scrollToChapter(chapterIndex: Int) {
-        val index = displayItems.indexOfFirst { (it.chapterIndex ?: -1) >= chapterIndex && !it.hasChildren }
-            .takeIf { it >= 0 } ?: return
-        scope.launch { listState.animateScrollToItem((index - 2).coerceAtLeast(0)) }
+        val (target, expanded) = revealReaderTocChapter(tocItems, chapterIndex, collapsedOrderIndices) ?: return
+        if (expanded != collapsedOrderIndices) collapsedOrders = expanded.toList()
+        requestedOrder = target
+    }
+    androidx.compose.runtime.LaunchedEffect(requestedOrder, displayItems) {
+        val order = requestedOrder ?: return@LaunchedEffect
+        val index = displayItems.indexOfFirst { it.orderIndex == order }
+        if (index >= 0) {
+            listState.animateScrollToItem((index - 2).coerceAtLeast(0))
+            requestedOrder = null
+        }
     }
 
     Column(modifier = Modifier.fillMaxHeight()) {
@@ -155,7 +167,7 @@ internal fun ContentsSheet(
                     if (item.hasChildren) {
                         VolumeRow(
                             item = item,
-                            childCount = tocItems.count { it.parentOrderIndex == item.orderIndex },
+                            childCount = childCounts[item.orderIndex] ?: 0,
                             expanded = item.orderIndex !in collapsedOrderIndices,
                             current = item.orderIndex == currentOrder,
                             palette = palette,
@@ -196,7 +208,7 @@ internal fun ContentsSheet(
             TocFloatingBar(
                 reversed = reversed,
                 palette = palette,
-                onLocate = { scope.launch { listState.animateScrollToItem((currentListIndex - 2).coerceAtLeast(0)) } },
+                onLocate = { scrollToChapter(currentChapterIndex) },
                 onToggleOrder = {
                     reversed = !reversed
                     scope.launch { listState.scrollToItem(0) }

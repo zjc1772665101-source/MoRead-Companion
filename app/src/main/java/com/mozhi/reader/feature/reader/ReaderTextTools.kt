@@ -45,8 +45,8 @@ import com.mozhi.reader.core.datastore.validationError
 
 @Composable
 internal fun ReidentifyChaptersSheet(
-    palette: ReaderPalette, viewModel: ReaderViewModel, txt: Boolean,
-    onSaving: (Boolean) -> Unit, onDone: () -> Unit
+    palette: ReaderPalette, viewModel: ReaderViewModel, txt: Boolean, conversionActive: Boolean,
+    onSaving: (Boolean) -> Unit, onOpenLayout: () -> Unit, onDone: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val suffix = stringResource(R.string.resplit_suffix)
@@ -89,6 +89,11 @@ internal fun ReidentifyChaptersSheet(
         Text(stringResource(R.string.reader_menu_reidentify), style = MaterialTheme.typography.titleLarge)
         if (!txt) {
             Text(stringResource(R.string.resplit_txt))
+            return@Column
+        }
+        if (conversionActive) {
+            Text(stringResource(R.string.resplit_conversion_hint), color = palette.onBackground)
+            TextButton(onClick = onOpenLayout) { Text(stringResource(R.string.resplit_open_layout)) }
             return@Column
         }
         Text(stringResource(R.string.resplit_help), style = MaterialTheme.typography.bodySmall, color = palette.muted)

@@ -59,6 +59,10 @@ data class CompanionChatContext(
     val sceneQuote: String = ""
 )
 
+/** Only a last user message is safe to continue; a later tool call must never be replayed here. */
+internal fun List<MessageEntity>.unansweredUserMessageId(conversationId: Long?): Long? =
+    lastOrNull()?.takeIf { it.conversationId == conversationId && it.role == "user" }?.id
+
 data class StoppedCompanionReply(
     val conversationId: Long,
     val roundId: String,
@@ -74,6 +78,8 @@ data class CompanionChatUiState(
     val conversations: List<ConversationEntity> = emptyList(),
     val messages: List<MessageEntity> = emptyList(),
     val composerDraft: String = "",
+    val pendingAttachments: List<PendingAttachment> = emptyList(),
+    val preparingMessage: Boolean = false,
     val stoppedReply: StoppedCompanionReply? = null,
     val isSavingStoppedReply: Boolean = false,
     val liveEntryId: String = "live-initial",

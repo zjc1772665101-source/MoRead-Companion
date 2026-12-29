@@ -19,6 +19,28 @@ class CompanionOwnershipTest {
         assertTrue(mutated)
     }
 
+    @Test fun savingOneMessagePreservesNewTextAndNeverClearsAnotherPersonasDraft() {
+        val sent = CompanionComposerDraft(1, "原消息")
+        assertEquals("", sent.afterSaved(sent).text)
+        assertEquals("下一句", sent.copy(text = "下一句").afterSaved(sent).text)
+        val other = CompanionComposerDraft(2, "另一个会话")
+        assertEquals(other, other.afterSaved(sent))
+    }
+
+    @Test fun savingPreservesAttachmentsAddedAfterSubmissionAndCanOnlyResumeTheLastUserTurn() {
+        val first = io.mockk.mockk<PendingAttachment>()
+        val later = io.mockk.mockk<PendingAttachment>()
+        val staged = CompanionComposerDraft(1, "draft", listOf(first))
+        assertEquals(listOf(later), staged.copy(attachments = listOf(first, later)).afterSaved(staged).attachments)
+        fun row(id: Long, role: String) = com.mozhi.reader.core.database.entity.MessageEntity(
+            id = id, conversationId = 2, role = role, content = "", createdAt = 1)
+        val unanswered = listOf(row(1, "assistant"), row(2, "user"))
+        assertEquals(2L, unanswered.unansweredUserMessageId(2))
+        assertNull(unanswered.unansweredUserMessageId(3))
+        assertNull((unanswered + row(3, "assistant")).unansweredUserMessageId(2))
+        assertNull((unanswered + row(3, "tool")).unansweredUserMessageId(2))
+    }
+
     @Test fun personaResetAndOldScreenCallbacksCannotLeakComposerText() {
         val original = CompanionComposerDraft(1).edit(1, "draft for one")
         assertEquals("draft for one", original.visibleTo(1)) // Side/full both read this same value.

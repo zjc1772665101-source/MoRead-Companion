@@ -36,7 +36,7 @@ data class ChapterKnowledge(val summary: List<KnowledgeFact>, val characters: Li
 }
 
 data class VisibleChapterKnowledge(val entry: ChapterKnowledgeEntity, val content: ChapterKnowledge,
-    val excerptsOnly: Boolean = false) {
+    val excerptsOnly: Boolean = false, internal val originalLeafSignature: String? = null) {
     /** A chapter's quotes are local. Its generated prose and labels saw the entire request. */
     fun within(scope: ReadingScope): VisibleChapterKnowledge? {
         if (!ChapterKnowledgeCodec.allowsSource(scope, entry.chapterIndex, entry.sourceEnd)) return null
@@ -44,8 +44,11 @@ data class VisibleChapterKnowledge(val entry: ChapterKnowledgeEntity, val conten
         if (last < entry.chapterIndex || content.batchOffset <= 0) return null
         if (scope.allowsPosition(last, content.batchOffset)) return this
         val quotes = content.summary.sortedBy { it.start }.map { it.copy(text = it.quote) }
-        return copy(content = ChapterKnowledge(quotes, outline = quotes.joinToString("\n") { "「${it.quote}」" }),
-            excerptsOnly = true)
+        // Interval digests have their own verified inputs and end exactly at this chapter.
+        // Preserve their opaque cache identity, never the later batch's interpretation.
+        val eligibleBands = content.bands.filter { it.first in 0..entry.chapterIndex && it.last == entry.chapterIndex }
+        return copy(content = ChapterKnowledge(quotes, outline = quotes.joinToString("\n") { "「${it.quote}」" }, bands = eligibleBands),
+            excerptsOnly = true, originalLeafSignature = StoryMap.leafSignature(entry.sourceHash, content))
     }
 }
 

@@ -80,6 +80,46 @@ class ReaderKnowledgeVisualTest {
         }
     }
 
+    @Test fun reidentificationExplainsConversionAndRestoresBothChoicesWhenDisabled() {
+        val conversion = mutableStateOf(true)
+        var opened = false
+        val model = io.mockk.mockk<ReaderViewModel>(relaxed = true)
+        compose.setContent {
+            MoReadTheme {
+                ReidentifyChaptersSheet(readerControlsPalette(readerPalette(ReaderSettings(), false)),
+                    model, txt = true, conversionActive = conversion.value, onSaving = {}, onOpenLayout = { opened = true }, onDone = {})
+            }
+        }
+        compose.onNodeWithText("请先到「排版」关闭转换", substring = true).assertExists()
+        compose.onNodeWithText("打开排版设置").performClick()
+        compose.runOnIdle { assertTrue(opened) }
+        compose.onNodeWithText("本地识别").assertDoesNotExist()
+        compose.onNodeWithText("AI 识别章节").assertDoesNotExist()
+        compose.runOnIdle { conversion.value = false }
+        compose.onNodeWithText("请先到「排版」关闭转换", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("本地识别").assertIsEnabled()
+        compose.onNodeWithText("AI 识别章节").assertIsEnabled()
+    }
+
+    @Test fun aFailedLocalCheckCanRetryWithoutLosingScopeOrStartingAModelCall() {
+        var checks = 0
+        var starts = 0
+        compose.setContent {
+            MoReadTheme { BookMapPanel(book, chapters, null, "", false, true, "", pause = {},
+                prepare = {
+                    if (++checks == 1) error("synthetic unavailable source")
+                    BookMapConsent(book, chapters, "revision", routes = listOf("逐章" to "synthetic-map"))
+                },
+                start = { _,_,_,_,_,_ -> starts++ }) }
+        }
+        compose.onNodeWithText("预处理").performClick()
+        compose.onNodeWithText("预处理整本").performClick()
+        compose.onNodeWithText("重新检查").performClick()
+        compose.onNodeWithText("预处理整本").assertIsSelected()
+        compose.onNodeWithText("多章总结的模型不可用", substring = true).assertExists()
+        compose.runOnIdle { assertEquals(2,checks); assertEquals(0,starts) }
+    }
+
     @Test fun storyMapPanelDefaultsToReadOnlyThenConfirmsWholeBookOrPausesWithoutTouchingProgress() {
         var started:Triple<Boolean,Int,Int>?=null
         var chosenRevision:String?=null

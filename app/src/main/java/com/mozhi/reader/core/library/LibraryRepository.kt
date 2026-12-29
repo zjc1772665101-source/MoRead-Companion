@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -199,6 +200,22 @@ class LibraryRepository @Inject constructor(
     }
 
     suspend fun getChapters(bookId: Long): List<ChapterEntity> = bookDao.getChapters(bookId)
+
+    internal suspend fun chaptersForResplit(bookId: Long): List<EditableChapterDraft> {
+        val rows = getChapters(bookId)
+        // This preview retains both chapter bodies and the reconstructed book. Permit oversized
+        // UTF-8 CJK chapters without expanding a previously rejected near-128-MiB book in RAM.
+        // Do not impose a new limit on books whose individual chapters already fitted.
+        if (rows.any { it.textByteLength > BookTextStore.MAX_STRICT_CHAPTER_BYTES } &&
+            rows.sumOf { maxOf(it.charCount.toLong(), (it.textByteLength.toLong() + 2) / 3) } > 8_000_000L) {
+            throw BookTextException("RESOURCE_LIMIT", context.getString(com.mozhi.reader.R.string.resplit_large_book_hint))
+        }
+        return rows.mapIndexed { index, row ->
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            check(index == row.chapterIndex)
+            EditableChapterDraft(index, row.title, row.href, readChapterForRewrite(bookId, row))
+        }
+    }
 
     suspend fun getChapter(bookId: Long, chapterIndex: Int): ChapterEntity? =
         bookDao.getChapter(bookId, chapterIndex)

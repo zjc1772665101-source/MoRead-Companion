@@ -305,6 +305,40 @@ class ChapterKnowledgeRepositoryTest {
         } finally { cursor.leave(1) }
     }
 
+    @Test fun optedInIntervalCanUseVerifiedQuotesWithoutSendingOrUnmaskingLaterInterpretations() = runBlocking {
+        val dao = database.chapterKnowledgeDao()
+        val texts = (0 until 8).map { "第${it+1}段的原文线索在这里。" }
+        for ((i, text) in texts.withIndex()) {
+            val ch = chapter.copy(id = i+1L, chapterIndex = i, charCount = text.length)
+            coEvery { library.getChapter(1,i) } returns ch
+            coEvery { library.readChapterTextStrict(1,ch) } returns text
+            val content = ChapterKnowledge(listOf(KnowledgeFact("第九章秘密",text,0,text.length)),
+                outline = "第九章秘密", batchEnd = 9, batchOffset = 40)
+            dao.save(ChapterKnowledgeEntity(1,i,revision,text.length,ChapterKnowledgeCodec.hash(text),"m","m",
+                ChapterKnowledgeCodec.PROMPT_VERSION,ChapterKnowledgeCodec.encode(content),3))
+        }
+        book = book.copy(totalChapters = 10,lastReadChapterIndex = 7,lastReadCharOffset = texts.last().length,
+            maxReachedChapterIndex = 7,maxReachedCharOffset = texts.last().length)
+        val recap = "一至八章的旅人留下线索，沿着路标继续前行。"
+        client.responses += """{"outline":"$recap"}"""
+        repository.finishBands(1,7,false,7,texts.last().length,revision)
+        assertEquals(1,client.requests)
+        val prompt = client.received.single().last().content
+        texts.forEach { assertTrue(prompt.contains(it)) }
+        assertFalse(prompt.contains("第九章秘密"))
+        val host = requireNotNull(dao.get(1,7))
+        val original = AiJson.decodeFromString<ChapterKnowledge>(host.contentJson)
+        assertEquals("第九章秘密",original.outline)
+        assertEquals(9,original.batchEnd)
+        val reached = com.mozhi.reader.core.retrieval.ReadingScope.upto(7,texts.last().length)
+        val projected = dao.range(1,0,7).map { StoryMap.from(ChapterKnowledgeCodec.visible(it,reached,revision)!!) }
+        assertFalse(projected.any { it.outline.contains("第九章秘密") })
+        assertTrue(StoryMap.validBand(projected.last().bands.single(),projected.associateBy { it.chapter }))
+        assertNull(ChapterKnowledgeCodec.visible(host,com.mozhi.reader.core.retrieval.ReadingScope.upto(6,99),revision))
+        repository.finishBands(1,7,true,9,Int.MAX_VALUE,revision)
+        assertEquals("A wider reading scope must not rebill this interval",1,client.requests)
+    }
+
     private fun currentRevision()=revision
 
     @Test fun oneIntervalUsesEveryChildAndPersistenceSkipsRepeatedProviderCall() = runBlocking {

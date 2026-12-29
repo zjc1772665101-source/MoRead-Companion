@@ -196,7 +196,8 @@ internal fun BookMapPanel(
     var bands by rememberSaveable(book.id) { mutableStateOf(false) }
     var consent by remember(book.id) { mutableStateOf<BookMapConsent?>(null) }
     var sourceFailed by remember(book.id) { mutableStateOf(false) }
-    LaunchedEffect(open, book.id) {
+    var prepareAttempt by remember(book.id) { mutableStateOf(0) }
+    LaunchedEffect(open, book.id, prepareAttempt) {
         consent = null
         sourceFailed = false
         if (open) try {
@@ -239,13 +240,16 @@ internal fun BookMapPanel(
         val chosen = confirmed?.book
         val last = if (whole) confirmed?.chapters?.maxOfOrNull { it.chapterIndex } ?: -1 else chosen?.maxReachedChapterIndex ?: -1
         val end = if (whole) Int.MAX_VALUE else chosen?.maxReachedCharOffset ?: 0
-        val target = confirmed?.chapters.orEmpty().filter {
-            it.chapterIndex <= last && (whole || it.chapterIndex != last || it.charCount == 0 || end > 0)
+        val target = remember(confirmed, whole, last, end) {
+            confirmed?.chapters.orEmpty().filter {
+                it.chapterIndex <= last && (whole || it.chapterIndex != last || it.charCount == 0 || end > 0)
+            }
         }
         val policy = confirmed?.policy?.let { if (strict) it.copy(chapters = 1) else it } ?: MapBatchPolicy()
-        val estimate = confirmed?.let {
+        val estimate = remember(confirmed, target, whole, last, end, policy) { confirmed?.let {
             estimateBookMapWork(target, whole, last, end, it.cachedCompleteChapters, policy)
-        }
+        } }
+        val bandRoute = confirmed?.routes?.getOrNull(1)
         val modelLabel = confirmed?.routes?.firstOrNull()?.first ?: modelName?.takeIf { it.isNotBlank() }
             ?: stringResource(R.string.book_companion_model_unassigned)
         AlertDialog(
@@ -276,9 +280,11 @@ internal fun BookMapPanel(
                     Text(stringResource(if (strict || policy.capacity == 1) R.string.map_isolate_hint
                         else R.string.map_group_hint, policy.capacity, policy.chars), style = MaterialTheme.typography.bodySmall)
                     if (target.size >= 8) {
-                        MapOption(stringResource(R.string.map_add_bands), bands) { bands = it }
-                        if (bands) Text(stringResource(R.string.map_bands_hint,
-                            confirmed?.routes?.getOrNull(1)?.first ?: modelLabel), style = MaterialTheme.typography.bodySmall)
+                        if (bandRoute != null) {
+                            MapOption(stringResource(R.string.map_add_bands), bands) { bands = it }
+                            if (bands) Text(stringResource(R.string.map_bands_hint, bandRoute.first),
+                                style = MaterialTheme.typography.bodySmall)
+                        } else Text(stringResource(R.string.map_band_unavailable), style = MaterialTheme.typography.bodySmall)
                     }
                     Spacer(Modifier.height(8.dp))
                     val detailText = when {
@@ -299,6 +305,11 @@ internal fun BookMapPanel(
                         else -> stringResource(R.string.story_map_dialog_checking)
                     }
                     Text(detailText, style = MaterialTheme.typography.bodySmall)
+                    if (confirmed == null && sourceFailed) {
+                        TextButton(onClick = { sourceFailed = false; prepareAttempt++ }) {
+                            Text(stringResource(R.string.map_retry_check))
+                        }
+                    }
                     if (whole) {
                         Spacer(Modifier.height(6.dp))
                         Text(stringResource(R.string.story_map_dialog_whole_warning), style = MaterialTheme.typography.bodySmall)
@@ -311,7 +322,7 @@ internal fun BookMapPanel(
             },
             confirmButton = {
                 TextButton(
-                    onClick = { confirmed?.let { start(whole, last, end, it.revision, policy, bands && target.size >= 8); open = false } },
+                    onClick = { confirmed?.let { start(whole, last, end, it.revision, policy, bands && bandRoute != null && target.size >= 8); open = false } },
                     enabled = confirmed != null && target.isNotEmpty() && available
                 ) { Text(stringResource(R.string.story_map_dialog_start)) }
             },

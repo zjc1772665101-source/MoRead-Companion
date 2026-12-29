@@ -2,6 +2,7 @@ package com.mozhi.reader.ai.knowledge
 
 import androidx.room.withTransaction
 import com.mozhi.reader.ai.client.AiClientFactory
+import com.mozhi.reader.ai.client.AiJson
 import com.mozhi.reader.ai.client.ResolvedChatClient
 import com.mozhi.reader.core.database.MoReadDatabase
 import com.mozhi.reader.core.database.entity.BookEntity
@@ -71,8 +72,14 @@ class ChapterKnowledgeRepository @Inject constructor(
 ) {
     private val dao get() = database.chapterKnowledgeDao()
     private val generating = ConcurrentHashMap.newKeySet<Pair<Long, Int>>()
-    internal suspend fun mapRoutes() = listOf(com.mozhi.reader.ai.client.AiTask.MAP,
-        com.mozhi.reader.ai.client.AiTask.BAND).map { clients.routeInfo(it) }
+    internal suspend fun mapRoutes() = buildList {
+        add(clients.routeInfo(com.mozhi.reader.ai.client.AiTask.MAP))
+        try {
+            add(clients.routeInfo(com.mozhi.reader.ai.client.AiTask.BAND))
+        } catch (_: com.mozhi.reader.ai.client.AiClientException.NotConfigured) {
+            // A removed override for optional digests must not block chapter preprocessing.
+        }
+    }
 
     internal suspend fun mapPolicy(): MapBatchPolicy {
         val (output, thinking) = clients.mapBudget()
@@ -266,14 +273,17 @@ class ChapterKnowledgeRepository @Inject constructor(
             }
             val scope = scopeNow()
             val entries = dao.range(bookId,first,last)
-            val visible = entries.mapNotNull { ChapterKnowledgeCodec.visible(it,scope,revision) }
-            // A digest must never inherit prose from beyond its own last chapter.
-            if (visible.any { it.excerptsOnly || (it.content.batchEnd ?: last) > last }) break
+            // Even on a whole-book run the model only receives material visible at THIS band's end.
+            // A cached batch spanning later chapters contributes its own chapter's verbatim evidence.
+            fun bandScope(s: ReadingScope) = s.intersect(ReadingScope.upto(last, Int.MAX_VALUE))
+            val visible = entries.mapNotNull { ChapterKnowledgeCodec.visible(it, bandScope(scope), revision) }
             // Never combine an incomplete chapter into an ostensibly complete block.
             if (visible.size != width || visible.any { v ->
                     val chapter = library.getChapter(bookId,v.entry.chapterIndex) ?: return@any true
-                    chapter.charCount != v.entry.sourceEnd ||
-                        ChapterKnowledgeCodec.hash(library.readChapterTextStrict(bookId,chapter)) != v.entry.sourceHash
+                    if (chapter.charCount != v.entry.sourceEnd) return@any true
+                    val raw = library.readChapterTextStrict(bookId,chapter)
+                    ChapterKnowledgeCodec.hash(raw) != v.entry.sourceHash || v.excerptsOnly &&
+                        v.content.summary.any { !raw.regionMatches(it.start, it.quote, 0, it.quote.length) }
                 }) break
             val leaves = visible.map(StoryMap::from)
             val signature = StoryMap.fingerprint(leaves)
@@ -297,10 +307,13 @@ class ChapterKnowledgeRepository @Inject constructor(
                 BookContentMutation.withBook(bookId) {
                     val bound=scopeNow()
                     if (!ChapterKnowledgeCodec.allowsSource(bound,last,host.entry.sourceEnd)) return@withBook
-                    val now = dao.range(bookId,first,last).mapNotNull { ChapterKnowledgeCodec.visible(it,bound,revision) }
+                    val now = dao.range(bookId,first,last).mapNotNull { ChapterKnowledgeCodec.visible(it,bandScope(bound),revision) }
                     if (now.size!=width || StoryMap.fingerprint(now.map(StoryMap::from))!=signature) return@withBook
                     val latest=now.last()
-                    val next=latest.content.copy(bands=latest.content.bands.filterNot { it.first==first && it.last==last } +
+                    // Only append the digest. Never replace the saved complete chapter with its
+                    // spoiler-safe presentation (nor expose the unfiltered payload to the model).
+                    val persisted = AiJson.decodeFromString<ChapterKnowledge>(latest.entry.contentJson)
+                    val next=persisted.copy(bands=persisted.bands.filterNot { it.first==first && it.last==last } +
                         StoryBand(first,last,signature,digest))
                     dao.updateBands(bookId,last,revision,latest.entry.contentJson,ChapterKnowledgeCodec.encode(next),System.currentTimeMillis())
                 }

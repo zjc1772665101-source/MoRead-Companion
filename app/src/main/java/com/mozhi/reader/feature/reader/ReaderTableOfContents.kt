@@ -120,6 +120,17 @@ private fun nearestReaderTocItem(
         )
 }
 
+/** Reveal only the requested destination's ancestors; other folded volumes stay folded. */
+internal fun revealReaderTocChapter(items: List<ReaderTocItem>, chapter: Int, collapsed: Set<Int>): Pair<Int, Set<Int>>? {
+    val order = currentReaderTocOrder(items, chapter) ?: return null
+    if (collapsed.isEmpty()) return order to collapsed
+    val byOrder = items.associateBy { it.orderIndex }
+    val ancestors = mutableSetOf<Int>()
+    var parent = byOrder[order]?.parentOrderIndex
+    while (parent != null && ancestors.add(parent)) parent = byOrder[parent]?.parentOrderIndex
+    return order to (collapsed - ancestors)
+}
+
 internal fun currentReaderTocListIndex(
     allItems: List<ReaderTocItem>,
     visibleItems: List<ReaderTocItem>,

@@ -307,7 +307,7 @@ fun ReaderChrome(
     onTts: () -> Unit,
     onCompanion: () -> Unit,
     onSearch: () -> Unit,
-    onReidentifyChapters: () -> Unit,
+    onReidentifyChapters: (() -> Unit)?,
     onTextReplacementRules: () -> Unit,
     onAutoRead: () -> Unit = {},
     onStageMode: () -> Unit = {},
@@ -414,7 +414,7 @@ private fun ReaderTopBar(
     onBilingual: () -> Unit,
     onSyntaxHighlight: () -> Unit,
     onTitleStyle: () -> Unit,
-    onReidentifyChapters: () -> Unit,
+    onReidentifyChapters: (() -> Unit)?,
     onTextReplacementRules: () -> Unit,
     artEmbedded: Boolean = false,
     onToggleArtEmbedded: () -> Unit = {}
@@ -502,7 +502,7 @@ private fun ReaderTopBar(
                 minWidth = 220.dp,
                 maxWidth = 260.dp
             ) {
-                // 一级只放最常用的四项；样式类与整理类工具收进「更多」，第一次打开不必读完一长串。
+                // TXT 的目录修复就在搜索旁；次要样式工具留在「更多」。
                 key(moreTools) {
                     if (moreTools) {
                         MoReadMenuItem(text = stringResource(R.string.reader_menu_back), icon = Icons.AutoMirrored.Outlined.ArrowBack,
@@ -518,14 +518,15 @@ private fun ReaderTopBar(
                             selected = artEmbedded, onClick = onToggleArtEmbedded)
                         MoReadMenuItem(text = stringResource(R.string.reader_menu_text_rules), icon = Icons.Outlined.AutoAwesome,
                             onClick = { menuExpanded = false; onTextReplacementRules() })
-                        MoReadMenuItem(text = stringResource(R.string.reader_menu_reidentify), icon = Icons.AutoMirrored.Outlined.MenuBook,
-                            onClick = { menuExpanded = false; onReidentifyChapters() })
                     } else {
                         MoReadMenuItem(text = stringResource(if (isCurrentPositionBookmarked) R.string.reader_menu_remove_bookmark else R.string.reader_menu_add_bookmark),
                             icon = if (isCurrentPositionBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkAdd,
                             onClick = { menuExpanded = false; onToggleBookmark() })
                         MoReadMenuItem(text = stringResource(R.string.reader_menu_search), icon = Icons.Outlined.Search,
                             onClick = { menuExpanded = false; onSearch() })
+                        if (onReidentifyChapters != null)
+                            MoReadMenuItem(text = stringResource(R.string.resplit_menu_entry), icon = Icons.AutoMirrored.Outlined.MenuBook,
+                                onClick = { menuExpanded = false; onReidentifyChapters() })
                         MoReadMenuItem(text = stringResource(R.string.reader_menu_auto_read), icon = Icons.Outlined.PlayCircleOutline,
                             onClick = { menuExpanded = false; onAutoRead() })
                         MoReadMenuItem(text = stringResource(R.string.reader_menu_stage_mode), icon = Icons.Outlined.Theaters,

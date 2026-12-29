@@ -47,7 +47,8 @@ internal fun CompanionChatHeader(
     onSelectPersona: (Long) -> Unit,
     onNewConversation: () -> Unit,
     onShowConversations: () -> Unit,
-    embedded: Boolean = false
+    embedded: Boolean = false,
+    isSavingMessage: Boolean = false
 ) {
     val sidebar = LocalCompanionSidebarVisible.current
     Row(
@@ -73,7 +74,7 @@ internal fun CompanionChatHeader(
                 .weight(1f)
                 .padding(start = 10.dp)
                 .clip(RoundedCornerShape(22.dp))
-                .clickable(onClick = onOpenPersonaMenu)
+                .clickable(enabled = !isSavingMessage, onClick = onOpenPersonaMenu)
                 .padding(end = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -108,7 +109,7 @@ internal fun CompanionChatHeader(
                 )
             }
             DropdownMenu(
-                expanded = personaMenuExpanded,
+                expanded = personaMenuExpanded && !isSavingMessage,
                 onDismissRequest = onDismissPersonaMenu
             ) {
                 personas.forEach { candidate ->
@@ -138,13 +139,13 @@ internal fun CompanionChatHeader(
                 }
                 IconButton(
                     onClick = onNewConversation,
-                    enabled = !isStreaming,
+                    enabled = !isStreaming && !isSavingMessage,
                     modifier = Modifier.size(44.dp)
                 ) {
                     Icon(
                         Icons.Outlined.EditNote,
                         contentDescription = "新会话",
-                        tint = if (isStreaming) palette.muted else palette.onBackground,
+                        tint = if (isStreaming || isSavingMessage) palette.muted else palette.onBackground,
                         modifier = Modifier.size(22.dp)
                     )
                 }

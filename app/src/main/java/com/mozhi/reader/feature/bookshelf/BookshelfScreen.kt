@@ -14,6 +14,8 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -166,23 +168,20 @@ fun BookshelfScreen(
         }
     }
 
-    // 通知权限只为导入进度条服务，批准与否都要继续；先问一次再拉起选择器。
+    var offerImportNotifications by remember { mutableStateOf(false) }
+    var importNotificationDeclined by rememberSaveable { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) {
-        importMenuVisible = true
+    ) { granted ->
+        offerImportNotifications = false
+        importNotificationDeclined = !granted
     }
     val requestImport: () -> Unit = {
-        val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) != PackageManager.PERMISSION_GRANTED
-        if (needsNotificationPermission) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            importMenuVisible = true
-        }
+        importNotificationDeclined = false
+        offerImportNotifications = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+        importMenuVisible = true
     }
 
     LaunchedEffect(viewModel) {
@@ -214,20 +213,20 @@ fun BookshelfScreen(
         searchQuery
     ) {
         val query = searchQuery.trim()
-        val matchingCollections = state.collections
-            .filter { it.name.contains(query, ignoreCase = true) }
-            .mapTo(mutableSetOf(), BookCollectionEntity::id)
         if (query.isEmpty()) {
             state.books
         } else {
+            val matchingCollections = state.collections.asSequence()
+                .filter { it.name.contains(query, ignoreCase = true) }.map { it.id }.toSet()
+            val matchingTags = state.tags.asSequence()
+                .filter { it.name.contains(query, ignoreCase = true) }.map { it.id }.toSet()
+            val taggedBooks = if (matchingTags.isEmpty()) emptySet() else
+                state.tagRefs.asSequence().filter { it.tagId in matchingTags }.map { it.bookId }.toSet()
             state.books.filter { book ->
                 book.collectionId in matchingCollections ||
                     book.title.contains(query, ignoreCase = true) ||
                     book.author.contains(query, ignoreCase = true) ||
-                    state.tags.any { tag ->
-                        tag.name.contains(query, ignoreCase = true) &&
-                            tag.id in state.tagIdsFor(book.id)
-                    }
+                    book.id in taggedBooks
             }
         }
     }
@@ -245,7 +244,7 @@ fun BookshelfScreen(
             collectionDragState.activeDrop
         )
     }
-    val visibleBookIds = shelfEntries.flatMapTo(linkedSetOf()) { it.visibleBookIds }
+    val visibleBookIds = remember(shelfEntries) { shelfEntries.flatMapTo(linkedSetOf()) { it.visibleBookIds } }
     val onBookEntryClick: (ShelfEntry.Book) -> Unit = { entry ->
         if (state.isSelectionMode) viewModel.toggleSelection(entry.book.id)
         else onOpenBookDetail(entry.book.id, null)
@@ -444,6 +443,10 @@ fun BookshelfScreen(
 
     if (importMenuVisible) {
         ImportMethodSheet(
+            notificationDeclined = importNotificationDeclined,
+            onEnableNotifications = if (offerImportNotifications) ({
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }) else null,
             onDismiss = { importMenuVisible = false },
             onPickFiles = {
                 importMenuVisible = false
@@ -577,7 +580,9 @@ private fun ImportMethodSheet(
     onDismiss: () -> Unit,
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
-    onLanTransfer: () -> Unit
+    onLanTransfer: () -> Unit,
+    onEnableNotifications: (() -> Unit)?,
+    notificationDeclined: Boolean
 ) {
     MoReadBottomSheet(
         onDismissRequest = onDismiss,
@@ -588,6 +593,7 @@ private fun ImportMethodSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -616,6 +622,14 @@ private fun ImportMethodSheet(
                 summary = "电脑浏览器打开手机地址，拖拽上传",
                 onClick = onLanTransfer
             )
+            if (onEnableNotifications != null) {
+                TextButton(onClick = onEnableNotifications) {
+                    Text(stringResource(R.string.import_notifications_optional))
+                }
+            } else if (notificationDeclined) {
+                Text(stringResource(R.string.import_notifications_skipped),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }

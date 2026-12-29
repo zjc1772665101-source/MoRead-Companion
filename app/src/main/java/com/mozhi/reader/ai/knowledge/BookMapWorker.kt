@@ -170,7 +170,7 @@ class BookMapWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             }
             var bandIndex = if (resumed) checkpoints.getInt("$cursorKey.band", 0) else 0
             stats.routes = inputData.getStringArray("routes")?.toList().orEmpty()
-            if (stats.routes.size != 2) throw MapRouteChanged()
+            if (stats.routes.size !in 1..2 || bands && stats.routes.size != 2) throw MapRouteChanged()
             fun checkpoint() {
                 val edit = checkpoints.edit().putString(cursorKey,"$identity:$n").putInt("$cursorKey.band", bandIndex)
                 stats.data(n,total,elapsed()).keyValueMap.forEach { (key, value) ->

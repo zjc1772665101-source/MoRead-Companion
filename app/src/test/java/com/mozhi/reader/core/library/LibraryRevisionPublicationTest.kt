@@ -23,6 +23,32 @@ import org.robolectric.annotation.Config
 class LibraryRevisionPublicationTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun largeUnsplitTxtCanBePreparedLocallyWithoutRelaxingRetrievalLimits() = runBlocking {
+        val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
+            override fun getFilesDir() = File(temporary.root, "large").apply { mkdirs() }
+        }
+        val database = Room.inMemoryDatabaseBuilder(context, MoReadDatabase::class.java).build()
+        try {
+            val store = BookTextStore(context)
+            val repo = LibraryRepository(context, database, database.bookDao(), store, BookTextWriter(),
+                BookMediaStore(context), BookLayoutStore(context), Lazy { error("unused") }, Lazy { error("unused") })
+            val source = "第一章\n" + "山".repeat(BookTextStore.MAX_STRICT_CHAPTER_BYTES/3) + "\n第二章\n终。"
+            val book = BookEntity(title="长篇",author="",coverPath=null,epubPath="",sourceType=BookSourceType.TXT,
+                importedAt=1,totalChapters=1)
+            val id = repo.insertBook(book, listOf(ChapterDraft(0,"原目录","",source.length)))
+            repo.materializeBookText(id,listOf(ChapterTextInput(0,source)))
+            val row = repo.getChapters(id).single()
+            assertEquals("RESOURCE_LIMIT",(runCatching { repo.readChapterTextStrict(id,row) }.exceptionOrNull() as BookTextException).code)
+            val drafts = repo.chaptersForResplit(id)
+            assertEquals(source,drafts.single().body)
+            assertEquals(1,repo.getChapters(id).size)
+            database.bookDao().updateChapterTextRange(id,0,row.textByteOffset,row.textByteLength,8_000_001)
+            val oversized = runCatching { repo.chaptersForResplit(id) }.exceptionOrNull() as BookTextException
+            assertEquals("RESOURCE_LIMIT",oversized.code)
+            assertEquals(1,repo.getChapters(id).size)
+        } finally { database.close() }
+    }
+
     @Test fun sameBytesNewBoundariesAndTextEditsInvalidateTheWarmRevision() = runBlocking {
         val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
             override fun getFilesDir() = File(temporary.root, "files").apply { mkdirs() }

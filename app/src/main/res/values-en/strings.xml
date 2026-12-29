@@ -1122,6 +1122,10 @@
     <string name="map_isolate_hint">Only the current chapter is sent. Long chapters are split. Saved entries are reused.</string>
     <string name="map_group_hint">Groups up to %1$d chapters or about %2$d characters. Only verified excerpts appear until you reach the end of a group.</string>
     <string name="map_add_bands">Also generate story arcs</string>
+    <string name="map_band_unavailable">The model for multi-chapter summaries is unavailable. You can still process individual chapters, or choose another model in AI task settings.</string>
+    <string name="chat_image_not_sent">Could not read the image “%1$s”. Your message was not sent. Select the image again or remove it.</string>
+    <string name="chat_text_not_sent">The text file “%1$s” could not be read or exceeds 200 KB. Your message was not sent. Replace or remove the file.</string>
+    <string name="map_retry_check">Check again</string>
     <string name="map_bands_hint">Existing outlines including edits may be sent to %1$s at additional cost.</string>
     <string name="map_excerpts">Showing source excerpts until you finish this group.</string>
     <string name="map_chapter_limit">Chapters per request</string>
@@ -1142,6 +1146,8 @@
     <string name="resplit_saved">Chapters updated. Reading position restored.</string>
     <string name="resplit_copied">Copy added to your library. The original and its records are unchanged.</string>
     <string name="resplit_error">Unable to save safely. Check the text and reading records, then preview again.</string>
+    <string name="resplit_large_book_hint">This book has a very large chapter and is too large to preview in memory. Import the original TXT from the library to split it during import. Your existing book has not been changed.</string>
+    <string name="resplit_conversion_hint">Chinese text conversion is on. Turn it off in Typography before splitting chapters. You can turn it back on afterward.</string>
     <string name="resplit_txt">Only TXT books support splitting. EPUB uses its own table of contents.</string>
     <string name="resplit_help">Leave blank for local detection. AI receives masked line patterns only. Up to 3 requests may incur charges. Preview leaves the book unchanged.</string>
     <string name="resplit_regex">Heading pattern (optional)</string>
@@ -1160,4 +1166,10 @@
     <string name="resplit_apply">Update original</string>
     <string name="resplit_copy">Save as copy</string>
     <string name="budget_save_failed">Limit changed or could not be saved. Check the current limit.</string>
+    <string name="import_notifications_optional">Enable background import notifications (optional)</string>
+    <string name="import_notifications_skipped">Notifications are off. You can still import books.</string>
+    <string name="resplit_open_layout">Open typography settings</string>
+    <string name="resplit_menu_entry">Rebuild chapters (local / AI)</string>
+    <string name="chat_saving_message">Saving your message…</string>
+    <string name="chat_resume_saved">Answer my last message</string>
 </resources>

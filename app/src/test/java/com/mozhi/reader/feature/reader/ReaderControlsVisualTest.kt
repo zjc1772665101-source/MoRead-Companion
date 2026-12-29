@@ -91,7 +91,8 @@ class ReaderControlsVisualTest {
         compose.onNodeWithText("自动阅读").assertIsDisplayed().performClick()
         assertEquals(1, autoRead)
         compose.onNodeWithContentDescription("更多操作").performClick()
-        // 一级只有书签、搜索、自动阅读、外语阅读与「更多」；样式与整理类工具都在「更多」里。
+        compose.onNodeWithText("重新分章（本地 / AI）").assertIsDisplayed()
+        // 普通样式和其他整理工具仍在「更多」。
         compose.onNodeWithText("外语阅读").assertIsDisplayed()
         compose.onNodeWithText("TXT 净化 / 替换规则").assertDoesNotExist()
         compose.onNodeWithText("语法高亮").assertDoesNotExist()

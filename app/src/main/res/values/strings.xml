@@ -1117,6 +1117,10 @@
     <string name="map_isolate_hint">只向模型提供当章正文，长章分段。已有记录继续复用。</string>
     <string name="map_group_hint">自动合并，每次最多 %1$d 章、约 %2$d 字。读到同批末尾前，先显示当章原文摘录。</string>
     <string name="map_add_bands">额外生成多章总结</string>
+    <string name="map_band_unavailable">多章总结的模型不可用。你仍可以整理各章；要生成多章总结，请在「AI 服务 → 任务设置」更换对应模型。</string>
+    <string name="chat_image_not_sent">图片「%1$s」无法读取。消息还没有发出，请重新选择图片或移除它。</string>
+    <string name="chat_text_not_sent">文本附件「%1$s」无法读取或超过 200 KB。消息还没有发出，请更换或移除该附件。</string>
+    <string name="map_retry_check">重新检查</string>
     <string name="map_bands_hint">按需把已有梗概（含手改内容）发送给 %1$s，另计费用。</string>
     <string name="map_excerpts">先看原句，读完这批章节后显示完整梗概</string>
     <string name="map_chapter_limit">每次最多合并章节数</string>
@@ -1137,6 +1141,8 @@
     <string name="resplit_saved">目录已更新，已回到原来的阅读位置</string>
     <string name="resplit_copied">分章副本已加入书架，原书和记录已保留</string>
     <string name="resplit_error">无法安全保存，请检查正文和阅读记录后重新预览。</string>
+    <string name="resplit_large_book_hint">这本书有超长章节，整本预览会占用过多内存。请从书架重新导入原 TXT 文件，在导入时分章；现有书不会被修改。</string>
+    <string name="resplit_conversion_hint">当前开启了繁简转换。请先到「排版」关闭转换，再回来重新分章；完成后可以重新开启。</string>
     <string name="resplit_txt">仅 TXT 支持重新分章。EPUB 使用书内目录。</string>
     <string name="resplit_help">留空使用本地规则。AI 只接收脱敏后的行结构样本，最多请求 3 次，可能产生费用。预览不会改动原书。</string>
     <string name="resplit_regex">章节标题正则（可选）</string>
@@ -1155,4 +1161,10 @@
     <string name="resplit_apply">更新原书目录</string>
     <string name="resplit_copy">另存分章副本</string>
     <string name="budget_save_failed">额度已变化或保存失败，请重新查看</string>
+    <string name="import_notifications_optional">开启后台导入进度通知（可选）</string>
+    <string name="import_notifications_skipped">未开启通知，仍可正常导入。</string>
+    <string name="resplit_open_layout">打开排版设置</string>
+    <string name="resplit_menu_entry">重新分章（本地 / AI）</string>
+    <string name="chat_saving_message">正在保存消息…</string>
+    <string name="chat_resume_saved">继续回答上一条消息</string>
 </resources>
