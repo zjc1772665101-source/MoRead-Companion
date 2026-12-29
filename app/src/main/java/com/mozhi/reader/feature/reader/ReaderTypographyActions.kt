@@ -84,6 +84,7 @@ data class ReaderBehaviorActions(
     val onPageModeChange: (PageMode) -> Unit,
     val onKeepScreenOnChange: (Boolean) -> Unit,
     val onImmersiveReadingChange: (Boolean) -> Unit,
+    val onPageTurnHapticsChange: (Boolean) -> Unit = {},
     val onVolumeKeysPageTurnChange: (Boolean) -> Unit,
     val onChineseConversionModeChange: (ChineseConversionMode) -> Unit,
     /** [FOLLOW_SYSTEM_BRIGHTNESS] 或 0..1。 */

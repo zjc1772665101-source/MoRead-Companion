@@ -130,6 +130,7 @@ class ReaderSettingsRepository @Inject constructor(
             readingOrderAffectsShelf = preferences[Keys.ReadingOrderAffectsShelf] ?: true,
             keepScreenOn = preferences[Keys.KeepScreenOn] ?: false,
             immersiveReading = preferences[Keys.ImmersiveReading] ?: true,
+            pageTurnHaptics = preferences[Keys.PageTurnHaptics] ?: true,
             volumeKeysPageTurn = preferences[Keys.VolumeKeysPageTurn] ?: false,
             physicalKeyBindings = ReaderKeyBindings.decode(preferences[Keys.PhysicalKeyBindings]),
             tapZones = ReaderTapZones.decode(preferences[Keys.TapZones]),
@@ -836,6 +837,10 @@ class ReaderSettingsRepository @Inject constructor(
         dataStore.edit { it[Keys.ImmersiveReading] = value }
     }
 
+    suspend fun setPageTurnHaptics(value: Boolean) {
+        dataStore.edit { it[Keys.PageTurnHaptics] = value }
+    }
+
     suspend fun setVolumeKeysPageTurn(value: Boolean) {
         dataStore.edit { it[Keys.VolumeKeysPageTurn] = value }
     }
@@ -1281,6 +1286,8 @@ class ReaderSettingsRepository @Inject constructor(
                 ?: DEFAULT_LIVE_DECISION_CAP.takeIf { useNewCadence },
             annotationDisplay = AnnotationDisplay.entries.firstOrNull { it.name == preferences[Keys.AnnotationDisplayMode] }
                 ?: AnnotationDisplay.SMART,
+            inlineNoteBarColor = InlineNoteBarColors.normalize(preferences[Keys.InlineNoteBarColor]),
+            inlineNoteFontScale = normalizeInlineNoteFontScale(preferences[Keys.InlineNoteFontScale]),
             annotationAppendCount = (preferences[Keys.AnnotationAppendCount] ?: DEFAULT_ANNOTATION_APPEND_COUNT).coerceIn(ANNOTATION_APPEND_COUNTS),
             annotationContextBoundaries = annotationContextBoundaries(preferences),
             annotationDwell = annotationDwell,
@@ -1326,6 +1333,14 @@ class ReaderSettingsRepository @Inject constructor(
 
     suspend fun setAnnotationDisplay(value: AnnotationDisplay) {
         dataStore.edit { it[Keys.AnnotationDisplayMode] = value.name }
+    }
+
+    suspend fun setInlineNoteBarColor(value: String) {
+        dataStore.edit { it[Keys.InlineNoteBarColor] = InlineNoteBarColors.normalize(value) }
+    }
+
+    suspend fun setInlineNoteFontScale(value: Float) {
+        dataStore.edit { it[Keys.InlineNoteFontScale] = normalizeInlineNoteFontScale(value) }
     }
 
     internal suspend fun setAnnotationAppendCount(value: Int) {
@@ -1602,6 +1617,8 @@ class ReaderSettingsRepository @Inject constructor(
         val IndependentLiveDecision = booleanPreferencesKey("companion_annotation_independent_live_decision")
         val LastLiveDecision = longPreferencesKey("companion_live_last")
         val AnnotationDisplayMode = stringPreferencesKey("companion_annotation_display")
+        val InlineNoteBarColor = stringPreferencesKey("companion_inline_note_bar_color")
+        val InlineNoteFontScale = floatPreferencesKey("companion_inline_note_font_scale")
         val AnnotationAppendCount = intPreferencesKey("companion_annotation_append_count")
         val AnnotationContextBoundaries = stringSetPreferencesKey("companion_annotation_context_boundaries")
         val CustomDecisionCap = intPreferencesKey("companion_decision_cap")
@@ -1624,6 +1641,7 @@ class ReaderSettingsRepository @Inject constructor(
         val ReadingOrderAffectsShelf = booleanPreferencesKey("reading_order_affects_shelf")
         val KeepScreenOn = booleanPreferencesKey("keep_screen_on")
         val ImmersiveReading = booleanPreferencesKey("reader_immersive_reading")
+        val PageTurnHaptics = booleanPreferencesKey("page_turn_haptics")
         val VolumeKeysPageTurn = booleanPreferencesKey("reader_volume_keys_page_turn")
         val PhysicalKeyBindings = stringPreferencesKey("reader_physical_key_bindings")
         val ScreenBrightness = floatPreferencesKey("reader_screen_brightness")

@@ -123,6 +123,8 @@ data class ReaderSettings(
     val keepScreenOn: Boolean = false,
     /** 阅读页默认隐藏系统状态栏；离开阅读页时恢复。 */
     val immersiveReading: Boolean = true,
+    /** 手动翻页时提供轻微触感反馈。 */
+    val pageTurnHaptics: Boolean = true,
     /** 按键翻页总开关；保留原偏好键以兼容已有音量键设置。 */
     val volumeKeysPageTurn: Boolean = false,
     val physicalKeyBindings: List<ReaderKeyBinding> = ReaderKeyBindings.DEFAULT,

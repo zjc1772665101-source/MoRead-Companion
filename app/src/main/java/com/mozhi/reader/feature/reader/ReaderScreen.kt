@@ -87,6 +87,7 @@ import com.mozhi.reader.ai.companion.chapterTargets
 import com.mozhi.reader.ai.companion.isGroundedCompanionNote
 import com.mozhi.reader.core.database.entity.BookmarkEntity
 import com.mozhi.reader.core.database.entity.ChapterEntity
+import com.mozhi.reader.core.datastore.AnnotationDisplay
 import com.mozhi.reader.core.datastore.AnnotationPreparation
 import com.mozhi.reader.core.datastore.ChineseConversionMode
 import com.mozhi.reader.core.datastore.ReaderFont
@@ -171,6 +172,9 @@ fun ReaderScreen(
     var dismissedBudget by androidx.compose.runtime.saveable.rememberSaveable(bookId) { mutableStateOf("") }
     var peek by remember(bookId, state.currentChapterIndex, state.pageIndex, state.visibleSourceEnd) {
         mutableStateOf<List<Long>>(emptyList())
+    }
+    var peekDockedBottom by remember(bookId, state.currentChapterIndex, state.pageIndex, state.visibleSourceEnd) {
+        mutableStateOf(false)
     }
     val aiState by aiViewModel.uiState.collectAsStateWithLifecycle()
     val companionState by companionViewModel.uiState.collectAsStateWithLifecycle()
@@ -533,6 +537,57 @@ fun ReaderScreen(
         }.groupBy({ it.first }, { it.second })
         viewModel.contentController.setEmbeddedArt(art)
     }
+    LaunchedEffect(
+        visibleAnnotations,
+        annotationMarks,
+        state.showAiAnnotations,
+        state.annotationDisplay,
+        state.inlineNoteBarColor,
+        state.inlineNoteFontScale,
+        contentPalette
+    ) {
+        if (!state.showAiAnnotations || state.annotationDisplay == AnnotationDisplay.COLLAPSED) {
+            viewModel.contentController.setInlineNotes(emptyMap())
+            return@LaunchedEffect
+        }
+        val bg = contentPalette.background
+        val isDark = bg.red * 0.299f + bg.green * 0.587f + bg.blue * 0.114f < 0.5f
+        val fg = contentPalette.onBackground
+        val textArgb = android.graphics.Color.argb(255, (fg.red * 255).toInt(), (fg.green * 255).toInt(), (fg.blue * 255).toInt())
+        val ac = contentPalette.accent
+        val accentArgb = android.graphics.Color.argb(255, (ac.red * 255).toInt(), (ac.green * 255).toInt(), (ac.blue * 255).toInt())
+        val textColor = com.mozhi.reader.feature.reader.render.AnnotationInk.inlineNoteTextColor(textArgb, isDark)
+        val marksById = annotationMarks.associateBy { it.id }
+        val maxLines = if (state.annotationDisplay == AnnotationDisplay.SMART) 3 else Int.MAX_VALUE
+        val companionRows = visibleAnnotations.filter { it.personaId != null && it.note.isNotBlank() }
+        val blocksByChapter = companionRows.groupBy { it.chapterIndex }.mapValues { (_, chapterRows) ->
+            val multiPersona = chapterRows.mapNotNull { it.personaId }.distinct().size > 1
+            chapterRows.mapNotNull { note ->
+                val mark = marksById[note.id] ?: return@mapNotNull null
+                val personaColor = note.personaId?.let {
+                    com.mozhi.reader.core.database.entity.AnnotationColors.forPersona(it)
+                }
+                val barColor = com.mozhi.reader.feature.reader.render.AnnotationInk.inlineNoteBarColor(
+                    colorTag = state.inlineNoteBarColor,
+                    isDark = isDark,
+                    textColor = textArgb,
+                    accentColor = accentArgb,
+                    personaColorTag = personaColor,
+                    multiPersona = multiPersona
+                )
+                com.mozhi.reader.feature.reader.engine.InlineNoteBlock(
+                    anchor = (mark.endCharOffset - 1).coerceAtLeast(mark.startCharOffset),
+                    annotationIds = listOf(note.id),
+                    text = note.note,
+                    maxLines = maxLines,
+                    barColorArgb = barColor,
+                    textColorArgb = textColor,
+                    fontScale = state.inlineNoteFontScale
+                )
+            }
+        }
+        viewModel.contentController.setInlineNotes(blocksByChapter)
+    }
     val threadScope = if (companionState.spoilerProtectionEnabled) annotationScope.intersect(readFrontier)
         else com.mozhi.reader.core.retrieval.ReadingScope.WholeBook
     val threadAnnotations = screenState.annotationThread?.let { key ->
@@ -734,6 +789,7 @@ fun ReaderScreen(
             onPageModeChange = viewModel::setPageMode,
             onKeepScreenOnChange = viewModel::setKeepScreenOn,
             onImmersiveReadingChange = viewModel::setImmersiveReading,
+            onPageTurnHapticsChange = viewModel::setPageTurnHaptics,
             onVolumeKeysPageTurnChange = viewModel::setVolumeKeysPageTurn,
             onPhysicalKeyBindingsChange = viewModel::setPhysicalKeyBindings,
             onSelectionToolbarExtrasChange = viewModel::setSelectionToolbarExtras,
@@ -814,10 +870,17 @@ fun ReaderScreen(
                     }
                 val paneAnnotationClick: (List<Long>) -> Unit = { ids ->
                     viewModel.dismissAnnotationNotice()
-                    if (!autoReadBlockedByUi && !speechActive && autoRead.phase == AutoReadPhase.OFF &&
+                    if (state.annotationDisplay == AnnotationDisplay.COLLAPSED &&
+                        !autoReadBlockedByUi && !speechActive && autoRead.phase == AutoReadPhase.OFF &&
                         visibleAnnotations.any { it.id in ids && it.personaId != null && it.note.isNotBlank() &&
-                            com.mozhi.reader.ai.agent.discussionAnchorAllowed(it, threadScope) }) peek = ids
-                    else screenState.annotationThread = AnnotationThreadKey(ids.toSet())
+                            com.mozhi.reader.ai.agent.discussionAnchorAllowed(it, threadScope) }) {
+                        val anchorY = (if (scrollMode) viewModel.scrollPaneHolder.annotationAnchorFractionY(ids.toSet())
+                            else viewModel.paneHolder.annotationAnchorFractionY(ids.toSet())) ?: 0.25f
+                        peekDockedBottom = anchorY < 0.52f
+                        peek = ids
+                    } else {
+                        screenState.annotationThread = AnnotationThreadKey(ids.toSet())
+                    }
                 }
                 val paneIllustrationClick: (List<Long>) -> Unit = { ids ->
                     visibleIllustrations.firstOrNull { it.id in ids }?.let { illustration ->
@@ -1086,21 +1149,23 @@ fun ReaderScreen(
             autoRead.phase == AutoReadPhase.OFF && screenState.dictionaryHit == null
         val peekRows = visibleAnnotations.filter { it.id in peek && it.note.isNotBlank() &&
             com.mozhi.reader.ai.agent.discussionAnchorAllowed(it, threadScope) }
-        val viewportNotes = remember(visibleAnnotations, state.visibleSourceChapter, state.visibleSourceStart, state.visibleSourceEnd, readFrontier) {
-            visibleAnnotations.filter { it.personaId != null && it.note.isNotBlank() &&
-                it.chapterIndex == state.visibleSourceChapter && it.startCharOffset >= state.visibleSourceStart &&
-                it.endCharOffset <= state.visibleSourceEnd &&
-                com.mozhi.reader.core.retrieval.AnnotationVisibility.isVisible(it, readFrontier) }
-        }
-        val notes = peekRows.ifEmpty { viewportNotes.takeIf { state.annotationViewportReady }.orEmpty() }
         val budget = readerBudget?.takeIf { it.key != dismissedBudget }
         val topHint = Modifier.align(Alignment.TopCenter).padding(top = 44.dp, start = 16.dp, end = 16.dp)
+        val bottomHint = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 28.dp, start = 16.dp, end = 16.dp)
         LaunchedEffect(quiet) { if (!quiet) peek = emptyList() }
-        if (quiet && notes.isNotEmpty()) {
-            androidx.compose.runtime.key(bookId, state.currentChapterIndex, state.pageIndex, state.visibleSourceStart, state.visibleSourceEnd) {
-                ReaderNotePeek(notes, companionState.personas, palette, topHint, state.annotationDisplay, explicit = peekRows.isNotEmpty(),
-                    onDiscuss = { screenState.annotationThread = AnnotationThreadKey(notes.map { it.id }.toSet()); peek = emptyList() },
-                    onDismiss = { peek = emptyList() })
+        if (quiet && peekRows.isNotEmpty()) {
+            androidx.compose.runtime.key(bookId, state.currentChapterIndex, state.pageIndex, state.visibleSourceStart, state.visibleSourceEnd, peekDockedBottom) {
+                ReaderNotePeek(
+                    notes = peekRows,
+                    personas = companionState.personas,
+                    palette = palette,
+                    modifier = if (peekDockedBottom) bottomHint else topHint,
+                    display = state.annotationDisplay,
+                    explicit = true,
+                    dockedBottom = peekDockedBottom,
+                    onDiscuss = { screenState.annotationThread = AnnotationThreadKey(peekRows.map { it.id }.toSet()); peek = emptyList() },
+                    onDismiss = { peek = emptyList() }
+                )
             }
         } else if (quiet && budget != null) {
             ReaderAnnotationBudgetHint(budget, palette, topHint, viewModel::raiseToday) { dismissedBudget = budget.key }
@@ -1388,10 +1453,14 @@ fun ReaderScreen(
                 onSetCount = viewModel::setAnnotationAppendCount,
                 onDismiss = { screenState.activeSheet = null },
                 display = state.annotationDisplay,
+                barColor = state.inlineNoteBarColor,
+                inlineNoteFontScale = state.inlineNoteFontScale,
                 preparation = AnnotationPreparation.from(state.annotationLimits),
                 customAheadChapters = state.annotationLimits.aheadChapters,
                 bookId = bookId,
                 onSetDisplay = viewModel::setAnnotationDisplay,
+                onSetBarColor = viewModel::setInlineNoteBarColor,
+                onSetInlineNoteFontScale = viewModel::setInlineNoteFontScale,
                 onSetPreparation = viewModel::setAnnotationPreparation,
                 onOpenSettings = {
                     screenState.activeSheet = null

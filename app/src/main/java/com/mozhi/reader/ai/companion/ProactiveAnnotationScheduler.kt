@@ -102,9 +102,25 @@ class ProactiveAnnotationScheduler @Inject constructor(
     @ApplicationScope private val applicationScope: CoroutineScope
 ) {
     // The chat UI already chooses the first card for fresh installs. "Follow current companion"
-    // must mean the same thing for comments, even before the person opens the role picker.
+    // must mean the same thing for comments, even if a previously active persona was deleted.
     private suspend fun firstReaderPersona(): Long? = personas.getPersonas().firstOrNull()?.id
-    internal suspend fun currentReadingPersona(): Long? = settings.activePersonaId.first() ?: firstReaderPersona()
+    private suspend fun resolveReadingPersona(stored: Long?): Long? {
+        if (stored != null && personas.getPersona(stored) != null) return stored
+        val fallback = firstReaderPersona()
+        if (stored != null) runCatching { settings.setActivePersonaId(fallback) }
+        return fallback
+    }
+    internal suspend fun currentReadingPersona(): Long? = resolveReadingPersona(settings.activePersonaId.first())
+    private suspend fun resolveEffectivePolicy(
+        autonomy: CompanionAutonomySettings,
+        bookId: Long,
+        fallbackPersonaId: Long?
+    ): ProactiveBookPolicy {
+        val raw = autonomy.policyFor(bookId, fallbackPersonaId)
+        val validIds = raw.personaIds.filter { personas.getPersona(it) != null }
+        val effectiveIds = validIds.ifEmpty { listOfNotNull(fallbackPersonaId) }
+        return if (effectiveIds == raw.personaIds) raw else raw.copy(personaIds = effectiveIds)
+    }
 
     private data class Window(val chapter: Int, val start: Int, val end: Int)
     private data class Trigger(
@@ -145,8 +161,8 @@ class ProactiveAnnotationScheduler @Inject constructor(
         applicationScope.launch {
             val a = settings.companionAutonomySettings.first()
             val p = currentReadingPersona()
-            applyPolicy(a,p).forEach(::enqueue)
-            val policy = a.policyFor(bookId,p)
+            val policy = resolveEffectivePolicy(a, bookId, p)
+            applyPolicy(bookId, policy).forEach(::enqueue)
             synchronized(lock) {
                 val trigger = Trigger(bookId, view.chapter, policy.limits.timing, view, live = live)
                 if (!policy.enabled || !wanted(trigger) || observedPolicy != policy || trigger == active || trigger in pending) return@synchronized
@@ -159,7 +175,10 @@ class ProactiveAnnotationScheduler @Inject constructor(
 
     internal suspend fun generateManually(bookId: Long, request: ManualAnnotationRequest, approval: ManualAnnotationApproval?): ManualAnnotationResult {
         val work = synchronized(lock) {
-            if (readerBook != bookId || manualWork != null) return ManualAnnotationResult.Unavailable
+            if (readerBook != bookId || manualWork != null) return ManualAnnotationResult.Unavailable(
+                if (readerBook != bookId) ManualAnnotationUnavailableReason.CHAPTER_UNAVAILABLE
+                else ManualAnnotationUnavailableReason.BUSY
+            )
             ManualWork(bookId, request, approval).also { manualWork = it }
         }
         wake.trySend(Unit)
@@ -195,9 +214,11 @@ class ProactiveAnnotationScheduler @Inject constructor(
     init {
         applicationScope.launch {
             combine(settings.companionAutonomySettings, settings.activePersonaId) { autonomy, persona ->
-                autonomy to (persona ?: if (autonomy.anyAnnotationEnabled) firstReaderPersona() else null)
+                autonomy to resolveReadingPersona(persona)
             }.collect { (autonomy, persona) ->
-                applyPolicy(autonomy, persona).forEach(::enqueue)
+                val activeBook = synchronized(lock) { readerBook } ?: return@collect
+                val resolved = resolveEffectivePolicy(autonomy, activeBook, persona)
+                applyPolicy(activeBook, resolved).forEach(::enqueue)
             }
         }
         applicationScope.launch {
@@ -239,9 +260,8 @@ class ProactiveAnnotationScheduler @Inject constructor(
     }
 
     /** Also called by enqueue: a late collector cannot invalidate a just-enqueued new policy. */
-    private fun applyPolicy(autonomy: CompanionAutonomySettings, personaId: Long?): List<Trigger> = synchronized(lock) {
-        val bookId = readerBook ?: return@synchronized emptyList()
-        val resolved = autonomy.policyFor(bookId, personaId)
+    private fun applyPolicy(targetBookId: Long, resolved: ProactiveBookPolicy): List<Trigger> = synchronized(lock) {
+        if (readerBook != targetBookId) return@synchronized emptyList()
         if (observedPolicy == resolved) return@synchronized emptyList()
         if (observedPolicy?.enabled != resolved.enabled || observedPolicy?.personaIds != resolved.personaIds) noticeVersion++
         observedPolicy = resolved
@@ -262,7 +282,7 @@ class ProactiveAnnotationScheduler @Inject constructor(
                 lastEntered = null; lastCompleted = null; observedPolicy = null; viewport = null
                 priorityEntry = null; rounds.clear()
                 deferredChapter = null
-                manualWork?.result?.complete(ManualAnnotationResult.Unavailable)
+                manualWork?.result?.complete(ManualAnnotationResult.Unavailable(ManualAnnotationUnavailableReason.CHAPTER_UNAVAILABLE))
                 manualWork = null
             }
             readerBook = bookId
@@ -355,8 +375,8 @@ class ProactiveAnnotationScheduler @Inject constructor(
         applicationScope.launch {
             val autonomy = settings.companionAutonomySettings.first()
             val personaId = currentReadingPersona()
-            applyPolicy(autonomy, personaId).filter { it != trigger }.forEach(::enqueue)
-            val policy = autonomy.policyFor(trigger.bookId, personaId)
+            val policy = resolveEffectivePolicy(autonomy, trigger.bookId, personaId)
+            applyPolicy(trigger.bookId, policy).filter { it != trigger }.forEach(::enqueue)
             if (!policy.enabled || policy.limits.timing != trigger.timing) return@launch
             val version = synchronized(lock) { policyVersion to readerVersion }
             val reportedLast = (library.getBook(trigger.bookId)?.totalChapters ?: return@launch) - 1
@@ -462,7 +482,7 @@ class ProactiveAnnotationScheduler @Inject constructor(
     }
 
     private suspend fun run(trigger: Trigger) {
-        val policy = settings.companionAutonomySettings.first().policyFor(trigger.bookId, currentReadingPersona())
+        val policy = resolveEffectivePolicy(settings.companionAutonomySettings.first(), trigger.bookId, currentReadingPersona())
         val companions = annotationPersonaOrder(policy.personaIds, trigger.chapterIndex, policy.interplay)
             .mapNotNull { personas.getPersona(it) }.let { if (trigger.window != null) it.take(1) else it }
         for ((index, persona) in companions.withIndex()) {
@@ -473,15 +493,22 @@ class ProactiveAnnotationScheduler @Inject constructor(
 
     private suspend fun runManual(work: ManualWork): ManualAnnotationResult {
         val request = work.request
-        val book = library.getBook(work.bookId) ?: return ManualAnnotationResult.Unavailable
-        if (request.chapterIndex !in 0 until book.totalChapters) return ManualAnnotationResult.Unavailable
+        val book = library.getBook(work.bookId) ?: return ManualAnnotationResult.Unavailable(ManualAnnotationUnavailableReason.CHAPTER_UNAVAILABLE)
+        if (request.chapterIndex < 0 || library.getChapter(work.bookId, request.chapterIndex) == null) {
+            return ManualAnnotationResult.Unavailable(ManualAnnotationUnavailableReason.CHAPTER_UNAVAILABLE)
+        }
         val autonomy = settings.companionAutonomySettings.first()
         val personaId = currentReadingPersona()
-        applyPolicy(autonomy, personaId).forEach(::enqueue)
-        val policy = autonomy.policyFor(work.bookId, personaId)
-        if (policy.personaIds.none { personas.getPersona(it) != null }) return ManualAnnotationResult.Unavailable
+        val policy = resolveEffectivePolicy(autonomy, work.bookId, personaId)
+        applyPolicy(work.bookId, policy).forEach(::enqueue)
+        if (policy.personaIds.none { personas.getPersona(it) != null }) {
+            return ManualAnnotationResult.Unavailable(ManualAnnotationUnavailableReason.NO_PERSONA)
+        }
+        if (!service.isModelConfigured()) {
+            return ManualAnnotationResult.Unavailable(ManualAnnotationUnavailableReason.NO_MODEL)
+        }
         val plans = buildList {
-            val last = if (request.appendCount == null && request.includeNext) minOf(request.chapterIndex + 1, book.totalChapters - 1)
+            val last = if (request.appendCount == null && request.includeNext) maxOf(request.chapterIndex, minOf(request.chapterIndex + 1, book.totalChapters - 1))
                 else request.chapterIndex
             for (index in request.chapterIndex..last) {
                 val chapter = library.getChapter(work.bookId, index) ?: continue
@@ -538,7 +565,7 @@ class ProactiveAnnotationScheduler @Inject constructor(
         fun readerContextValid(): Boolean = synchronized(lock) {
             wanted(trigger) && (if (manual == null) version == (policyVersion to readerVersion) else manualWork === currentManual)
         }
-        val initial = settings.companionAutonomySettings.first().policyFor(trigger.bookId, currentReadingPersona())
+        val initial = resolveEffectivePolicy(settings.companionAutonomySettings.first(), trigger.bookId, currentReadingPersona())
         val pendingContextLimit = synchronized(lock) { pendingContextLimits[trigger.bookId] }
         val priorChapterLimit = listOfNotNull(initial.priorChapterLimit, pendingContextLimit).minOrNull()
         if (manual == null && (!initial.enabled || initial.limits.timing != trigger.timing)) return
@@ -638,7 +665,7 @@ class ProactiveAnnotationScheduler @Inject constructor(
         suspend fun valid(): Boolean {
             if (!readerContextValid()) return false
             if (synchronized(lock) { pendingContextLimits[trigger.bookId] }?.let { priorChapterLimit == null || it < priorChapterLimit } == true) return false
-            val currentPolicy = settings.companionAutonomySettings.first().policyFor(trigger.bookId, currentReadingPersona())
+            val currentPolicy = resolveEffectivePolicy(settings.companionAutonomySettings.first(), trigger.bookId, currentReadingPersona())
             if (currentPolicy != initial) return false
             if (library.getBook(trigger.bookId) == null || personas.getPersona(personaId) == null) return false
             val current = library.getChapter(trigger.bookId, trigger.chapterIndex) ?: return false

@@ -18,6 +18,7 @@ import com.mozhi.reader.core.library.QuoteLocation
 import com.mozhi.reader.core.text.QuoteMatcher
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -174,6 +175,15 @@ class ProactiveAnnotationService @Inject constructor(
     private val mediaService: AiMediaGenerationService,
     private val contextRepository: ProactiveAnnotationContextRepository
 ) {
+    internal suspend fun isModelConfigured(): Boolean =
+        try {
+            clientFactory.forRole(ModelRole.PROACTIVE_ANNOTATION, com.mozhi.reader.ai.client.AiTask.ANNOTATE)
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
     // Keep chapter context across fair-scheduling passes and companions, with revision validation.
     private val contextCache = linkedMapOf<Pair<Long, Int>, PreparedAnnotationContext>()
 

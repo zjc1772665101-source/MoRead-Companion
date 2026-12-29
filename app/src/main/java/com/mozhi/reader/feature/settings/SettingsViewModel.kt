@@ -366,6 +366,14 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { readerSettingsRepository.setAnnotationDisplay(display) }
     }
 
+    fun setInlineNoteBarColor(color: String) {
+        viewModelScope.launch { readerSettingsRepository.setInlineNoteBarColor(color) }
+    }
+
+    fun setInlineNoteFontScale(scale: Float) {
+        viewModelScope.launch { readerSettingsRepository.setInlineNoteFontScale(scale) }
+    }
+
     fun setAnnotationLiveDecision(enabled: Boolean) {
         viewModelScope.launch { readerSettingsRepository.setCompanionLiveDecision(enabled) }
     }

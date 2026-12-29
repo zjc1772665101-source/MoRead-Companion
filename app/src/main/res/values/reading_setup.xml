@@ -35,6 +35,7 @@
     <string name="reading_annotation_section_personas">伴读与表达</string>
     <string name="reading_annotation_personas_title">参与段评的伴读</string>
     <string name="reading_annotation_personas_follow">跟随当前伴读</string>
+    <string name="reading_annotation_personas_none">尚未创建伴读</string>
     <string name="reading_annotation_personas_count">已选择 %1$d 位伴读</string>
     <string name="reading_annotation_prompts_title">主动段评提示词</string>
     <string name="reading_annotation_prompts_enabled">%1$d 条启用</string>

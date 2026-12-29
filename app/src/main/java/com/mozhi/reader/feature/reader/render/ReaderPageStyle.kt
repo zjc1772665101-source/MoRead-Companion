@@ -116,7 +116,9 @@ class ReaderPageStyle(
         immersiveExtraTopPx = (contentTop - immersiveContentTop).coerceAtLeast(0f),
         immersiveExtraBottomPx = (immersiveContentBottom - contentBottom).coerceAtLeast(0f),
         wordGlosses = wordGlosses,
-        glossColorArgb = mutedColor
+        glossColorArgb = mutedColor,
+        inlineNoteMinSizePx = tipSizePx * (7f / 11f),
+        inlineNoteBarWidthPx = (contentSizePx * 0.085f).coerceAtLeast(2f)
     )
 
     val measure: AndroidTextMeasure = AndroidTextMeasure(

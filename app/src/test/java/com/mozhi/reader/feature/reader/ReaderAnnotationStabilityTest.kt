@@ -280,7 +280,7 @@ class ReaderAnnotationStabilityTest {
     }
 
     @Test
-    fun addingACommentOnlyChangesPixelsInsideTheLastMarkedCharacter() {
+    fun addingACommentDoesNotDrawTrailingDotAndLeavesPixelsUnchanged() {
         // The clock can cross a minute during the pixel comparison; this test owns annotation ink.
         mount(showFooter = false)
         lateinit var page: TextPage
@@ -296,20 +296,9 @@ class ReaderAnnotationStabilityTest {
                 compose.waitForIdle()
                 compose.runOnIdle {
                     val after = checkNotNull(holder.curBitmap)
-                    val line = page.lines.first { !it.isTitle && it.charLength > 8 }
-                    val lastMarked = line.columns.filter { it.sourceLength > 0 }[3]
-                    val origin = holder.visiblePages().first().second
-                    var changed = 0
-                    for (y in 0 until after.height) for (x in 0 until after.width) {
-                        if (before.getPixel(x, y) == after.getPixel(x, y)) continue
-                        changed++
-                        assertTrue("$style changed text outside the final character at $x,$y",
-                            x >= origin.x + lastMarked.start - 1 && x <= origin.x + lastMarked.end + 1 &&
-                                y >= origin.y + line.lineTop - 1 && y <= origin.y + line.lineBottom + 1)
-                    }
-                    assertTrue("$style comment dot is invisible", changed > 0)
+                    assertTrue("$style comment should not add a trailing dot", before.sameAs(after))
                     assertSame(page, (controller.curPage() as RenderPage.Laid).page)
-                    save(after, "style-${style.lowercase()}-dot")
+                    save(after, "style-${style.lowercase()}-no-dot")
                 }
             } finally { before.recycle() }
         }

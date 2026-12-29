@@ -2,6 +2,7 @@ package com.mozhi.reader.feature.reader
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -25,7 +26,9 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -36,24 +39,31 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -82,7 +92,11 @@ internal fun ReaderAnnotationActions(
     onSetPreparation: (AnnotationPreparation) -> Unit,
     onOpenSettings: () -> Unit,
     palette: ReaderPalette? = null,
-    bookId: Long? = null
+    bookId: Long? = null,
+    barColor: String = com.mozhi.reader.core.datastore.InlineNoteBarColors.SOFT,
+    onSetBarColor: (String) -> Unit = {},
+    inlineNoteFontScale: Float = com.mozhi.reader.core.datastore.DEFAULT_INLINE_NOTE_FONT_SCALE,
+    onSetInlineNoteFontScale: (Float) -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     val muted = palette?.muted ?: colors.onSurfaceVariant
@@ -145,13 +159,26 @@ internal fun ReaderAnnotationActions(
                             display,
                             onSetDisplay,
                             palette,
-                            scopeLabel = stringResource(R.string.annotation_upgrade_scope_global)
+                            scopeLabel = stringResource(R.string.annotation_upgrade_scope_global),
+                            footer = stringResource(R.string.annotation_upgrade_display_hint)
                         ) { option ->
                             when (option) {
                                 AnnotationDisplay.SMART -> R.string.annotation_upgrade_display_smart
                                 AnnotationDisplay.EXPANDED -> R.string.annotation_upgrade_display_expanded
                                 AnnotationDisplay.COLLAPSED -> R.string.annotation_upgrade_display_collapsed
                             }
+                        }
+                        if (display != AnnotationDisplay.COLLAPSED) {
+                            InlineNoteBarColorPicker(
+                                selected = barColor,
+                                onSelect = onSetBarColor,
+                                palette = palette
+                            )
+                            InlineNoteFontSizeControl(
+                                scale = inlineNoteFontScale,
+                                onSelect = onSetInlineNoteFontScale,
+                                palette = palette
+                            )
                         }
                         ReaderAnnotationChoices(
                             R.string.annotation_upgrade_preparation,
@@ -344,4 +371,172 @@ internal fun ReaderAnnotationOverageDialog(remaining: Int, planned: Int, onAnswe
         confirmButton = { TextButton(onClick = { onAnswer(true) }) { Text(stringResource(R.string.annotation_upgrade_overage_go)) } },
         dismissButton = { TextButton(onClick = { onAnswer(false) }) { Text(stringResource(android.R.string.cancel)) } }
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun InlineNoteBarColorPicker(
+    selected: String,
+    onSelect: (String) -> Unit,
+    palette: ReaderPalette? = null
+) {
+    val colors = MaterialTheme.colorScheme
+    val normalized = com.mozhi.reader.core.datastore.InlineNoteBarColors.normalize(selected)
+    val bg = palette?.background ?: colors.surface
+    val isDark = bg.red * 0.299f + bg.green * 0.587f + bg.blue * 0.114f < 0.5f
+    val fg = palette?.onBackground ?: colors.onSurface
+    val textArgb = android.graphics.Color.argb(255, (fg.red * 255).toInt(), (fg.green * 255).toInt(), (fg.blue * 255).toInt())
+    val accent = palette?.accent ?: colors.primary
+    val accentArgb = android.graphics.Color.argb(255, (accent.red * 255).toInt(), (accent.green * 255).toInt(), (accent.blue * 255).toInt())
+    val ringColor = palette?.accent ?: colors.primary
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            stringResource(R.string.annotation_inline_bar_color),
+            style = MaterialTheme.typography.labelLarge
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            com.mozhi.reader.core.datastore.InlineNoteBarColors.PRESETS.forEach { preset ->
+                val labelRes = when (preset) {
+                    com.mozhi.reader.core.datastore.InlineNoteBarColors.ACCENT -> R.string.annotation_inline_bar_accent
+                    com.mozhi.reader.core.datastore.InlineNoteBarColors.AMBER -> R.string.annotation_inline_bar_amber
+                    com.mozhi.reader.core.datastore.InlineNoteBarColors.BAMBOO -> R.string.annotation_inline_bar_bamboo
+                    com.mozhi.reader.core.datastore.InlineNoteBarColors.INDIGO -> R.string.annotation_inline_bar_indigo
+                    com.mozhi.reader.core.datastore.InlineNoteBarColors.ROSE -> R.string.annotation_inline_bar_rose
+                    else -> R.string.annotation_inline_bar_soft
+                }
+                val active = normalized == preset
+                val swatchArgb = com.mozhi.reader.feature.reader.render.AnnotationInk.inlineNoteSwatchColor(
+                    colorTag = preset,
+                    isDark = isDark,
+                    textColor = textArgb,
+                    accentColor = accentArgb
+                )
+                Surface(
+                    selected = active,
+                    onClick = { onSelect(preset) },
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                    color = if (active) (palette?.accentContainer ?: colors.secondaryContainer)
+                    else androidx.compose.ui.graphics.Color.Transparent,
+                    border = BorderStroke(
+                        width = if (active) 1.5.dp else 1.dp,
+                        color = if (active) ringColor else (palette?.glassBorder ?: colors.outlineVariant)
+                    ),
+                    modifier = Modifier.semantics {
+                        role = androidx.compose.ui.semantics.Role.RadioButton
+                    }
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            Modifier
+                                .size(12.dp)
+                                .background(androidx.compose.ui.graphics.Color(swatchArgb), androidx.compose.foundation.shape.CircleShape)
+                        )
+                        Text(
+                            stringResource(labelRes),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette?.onBackground ?: colors.onSurface
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun InlineNoteFontSizeControl(
+    scale: Float,
+    onSelect: (Float) -> Unit,
+    palette: ReaderPalette? = null
+) {
+    val colors = MaterialTheme.colorScheme
+    val min = com.mozhi.reader.core.datastore.MIN_INLINE_NOTE_FONT_SCALE
+    val max = com.mozhi.reader.core.datastore.MAX_INLINE_NOTE_FONT_SCALE
+    val normalized = com.mozhi.reader.core.datastore.normalizeInlineNoteFontScale(scale)
+    var sliderValue by remember(normalized) { mutableFloatStateOf(normalized) }
+    val percent = (sliderValue * 100f).roundToInt()
+    val accent = palette?.accent ?: colors.primary
+    val fg = palette?.onBackground ?: colors.onSurface
+    val muted = palette?.muted ?: colors.onSurfaceVariant
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                stringResource(R.string.annotation_inline_font_size),
+                style = MaterialTheme.typography.labelLarge,
+                color = fg
+            )
+            Text(
+                stringResource(R.string.annotation_inline_font_size_value, percent),
+                style = MaterialTheme.typography.bodySmall,
+                color = muted
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = {
+                    val next = com.mozhi.reader.core.datastore.normalizeInlineNoteFontScale(
+                        ((sliderValue - 0.05f) * 100f).roundToInt() / 100f
+                    )
+                    sliderValue = next
+                    onSelect(next)
+                },
+                enabled = sliderValue > min + 0.001f,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    Icons.Outlined.Remove,
+                    contentDescription = stringResource(R.string.annotation_inline_font_smaller),
+                    tint = if (sliderValue > min + 0.001f) fg else muted.copy(alpha = 0.4f)
+                )
+            }
+            Slider(
+                value = sliderValue,
+                onValueChange = { raw ->
+                    sliderValue = com.mozhi.reader.core.datastore.normalizeInlineNoteFontScale(
+                        (raw * 100f).roundToInt() / 100f
+                    )
+                },
+                onValueChangeFinished = { onSelect(sliderValue) },
+                valueRange = min..max,
+                modifier = Modifier.weight(1f),
+                colors = SliderDefaults.colors(
+                    thumbColor = accent,
+                    activeTrackColor = accent,
+                    inactiveTrackColor = palette?.glassBorder ?: colors.outlineVariant
+                )
+            )
+            IconButton(
+                onClick = {
+                    val next = com.mozhi.reader.core.datastore.normalizeInlineNoteFontScale(
+                        ((sliderValue + 0.05f) * 100f).roundToInt() / 100f
+                    )
+                    sliderValue = next
+                    onSelect(next)
+                },
+                enabled = sliderValue < max - 0.001f,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    Icons.Outlined.Add,
+                    contentDescription = stringResource(R.string.annotation_inline_font_larger),
+                    tint = if (sliderValue < max - 0.001f) fg else muted.copy(alpha = 0.4f)
+                )
+            }
+        }
+    }
 }

@@ -327,6 +327,18 @@ internal class EpubBoxLayoutBackend(
                 state.addLine(line, line.lineBottom - line.lineTop)
             }
         }
+        spec.inlineNotes.anchoredIn(start, end).forEach { block ->
+            val lines = inlineNoteLines(block, geometry.left, geometry.width, spec, measure, end)
+            if (lines.isNotEmpty()) {
+                state.addSpacing(inlineNoteTopGap(spec))
+                lines.forEach { line ->
+                    cancellationCheck()
+                    state.prepareForLine(line.lineBottom)
+                    line.moveInlineNoteTo(state.durY)
+                    state.addLine(line, line.lineBottom - line.lineTop)
+                }
+            }
+        }
         spec.embeddedArt.anchoredIn(start, end).forEach { art ->
             cancellationCheck()
             val lines = embeddedArtLines(art, geometry.left, geometry.width, spec, measure, end)

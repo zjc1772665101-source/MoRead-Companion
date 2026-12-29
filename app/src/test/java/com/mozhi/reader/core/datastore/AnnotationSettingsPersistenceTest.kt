@@ -333,4 +333,29 @@ class AnnotationSettingsPersistenceTest {
             assertEquals(true, store.data.first()[androidx.datastore.preferences.core.booleanPreferencesKey("companion_annotation_interplay")])
         } finally { scope.coroutineContext.job.cancelAndJoin() }
     }
+
+    @Test fun inlineNoteBarColorAndFontScalePersistAndClamp() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = createStore("inline-note-style.preferences_pb", scope)
+            val repo = ReaderSettingsRepository(store)
+            val defaults = repo.companionAutonomySettings.first()
+            assertEquals(InlineNoteBarColors.SOFT, defaults.inlineNoteBarColor)
+            assertEquals(0.74f, defaults.inlineNoteFontScale, 0.001f)
+
+            repo.setInlineNoteBarColor("AMBER")
+            repo.setInlineNoteFontScale(0.58f)
+            var restored = ReaderSettingsRepository(store).companionAutonomySettings.first()
+            assertEquals(InlineNoteBarColors.AMBER, restored.inlineNoteBarColor)
+            assertEquals(0.58f, restored.inlineNoteFontScale, 0.001f)
+
+            repo.setInlineNoteFontScale(1.80f)
+            assertEquals(1.20f, ReaderSettingsRepository(store).companionAutonomySettings.first().inlineNoteFontScale, 0.001f)
+            repo.setInlineNoteFontScale(0.20f)
+            assertEquals(0.55f, ReaderSettingsRepository(store).companionAutonomySettings.first().inlineNoteFontScale, 0.001f)
+            repo.setInlineNoteFontScale(Float.NaN)
+            restored = ReaderSettingsRepository(store).companionAutonomySettings.first()
+            assertEquals(0.74f, restored.inlineNoteFontScale, 0.001f)
+        } finally { scope.coroutineContext.job.cancelAndJoin() }
+    }
 }

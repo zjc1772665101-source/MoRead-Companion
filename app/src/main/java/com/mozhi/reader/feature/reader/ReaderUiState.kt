@@ -34,6 +34,8 @@ data class ReaderUiState(
     val annotationViewportReady: Boolean = false,
     val annotationNotice: ReaderAnnotationNotice? = null,
     val annotationDisplay: AnnotationDisplay = AnnotationDisplay.SMART,
+    val inlineNoteBarColor: String = com.mozhi.reader.core.datastore.InlineNoteBarColors.SOFT,
+    val inlineNoteFontScale: Float = com.mozhi.reader.core.datastore.DEFAULT_INLINE_NOTE_FONT_SCALE,
     val annotationLimits: ProactiveAnnotationLimits = ProactiveAnnotationLimits.READING_DEFAULT,
     val annotationAppendCount: Int = DEFAULT_ANNOTATION_APPEND_COUNT,
     val annotationGenerationRunning: Boolean = false,

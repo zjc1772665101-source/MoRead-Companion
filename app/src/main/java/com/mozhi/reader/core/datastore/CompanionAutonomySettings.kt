@@ -51,6 +51,8 @@ data class CompanionAutonomySettings(
     val decisionSeconds: Int? = null,
     val dailyDecisionLimit: Int? = null,
     val annotationDisplay: AnnotationDisplay = AnnotationDisplay.SMART,
+    val inlineNoteBarColor: String = InlineNoteBarColors.SOFT,
+    val inlineNoteFontScale: Float = DEFAULT_INLINE_NOTE_FONT_SCALE,
     val annotationAppendCount: Int = DEFAULT_ANNOTATION_APPEND_COUNT,
     val annotationContextBoundaries: Map<Long, Int> = emptyMap()
 ) {

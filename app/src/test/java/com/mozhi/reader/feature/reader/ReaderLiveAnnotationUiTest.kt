@@ -29,6 +29,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -269,6 +270,7 @@ class ReaderLiveAnnotationUiTest {
         var display by mutableStateOf(AnnotationDisplay.SMART)
         var preparation by mutableStateOf(AnnotationPreparation.CUSTOM)
         var appendCount by mutableIntStateOf(5)
+        var inlineNoteFontScale by mutableStateOf(0.74f)
         val requests = mutableListOf<Pair<Boolean, Boolean>>()
         var settingsOpened = 0
         compose.setContent {
@@ -305,7 +307,9 @@ class ReaderLiveAnnotationUiTest {
                         panelOpen = false
                         settingsOpened++
                     },
-                    palette = palette
+                    palette = palette,
+                    inlineNoteFontScale = inlineNoteFontScale,
+                    onSetInlineNoteFontScale = { inlineNoteFontScale = it }
                 )
             }
         }
@@ -334,17 +338,28 @@ class ReaderLiveAnnotationUiTest {
         current.assertTextEquals("再补 8 条")
         next.assertTextEquals("本章＋下章").performClick()
         openPanel()
-        compose.onNodeWithText("始终展开").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("完整夹批").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("自定义（提前 3 章）").performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("本章＋下章") and isSelectable())
             .performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("自定义（提前 3 章）").assertDoesNotExist()
+        compose.onNodeWithText("琥珀").performScrollTo().performClick()
+        compose.onNodeWithText("正文的 74%").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("增大夹批字号").performScrollTo().performClick()
+        compose.onNodeWithText("正文的 79%").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("减小夹批字号").performScrollTo().performClick()
+        compose.onNodeWithText("正文的 74%").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("减小夹批字号").performScrollTo().performClick()
+        compose.onNodeWithText("仅留标记").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("夹批字号").assertDoesNotExist()
+        compose.onNodeWithText("完整夹批").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("更多设置").performScrollTo().performClick()
         current.assertDoesNotExist()
         compose.runOnIdle {
             assertEquals(listOf(false to false, false to true, true to false), requests)
             assertEquals(8, appendCount)
             assertEquals(AnnotationDisplay.EXPANDED, display)
+            assertEquals(0.69f, inlineNoteFontScale, 0.001f)
             assertEquals(AnnotationPreparation.CURRENT_AND_NEXT, preparation)
             assertEquals(1, settingsOpened)
         }
@@ -432,5 +447,52 @@ class ReaderLiveAnnotationUiTest {
         }
         compose.runOnIdle { hasNextChapter.value = false }
         next.assertDoesNotExist()
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w411dp-h891dp-mdpi")
+    fun notePeekCardDismissesOnDirectionalAndHorizontalSwipe() {
+        val sample = listOf(
+            AnnotationEntity(
+                id = 42, bookId = 1, chapterIndex = 0, personaId = 7,
+                startCharOffset = 0, endCharOffset = 10, selectedText = "夜色渐深",
+                note = "这句话很安静。", createdAt = 1
+            )
+        )
+        val personas = listOf(PersonaEntity(id = 7, name = "知墨", personality = "", isRoleplay = false, createdAt = 0))
+        val dockedBottom = mutableStateOf(false)
+        var dismissed = 0
+        compose.setContent {
+            MoReadTheme(AppearanceSettings()) {
+                val palette = readerPalette(ReaderTheme.PAPER, systemDark = false, accent = Color(0xFF815400))
+                Box(Modifier.fillMaxSize()) {
+                    ReaderNotePeek(
+                        notes = sample,
+                        personas = personas,
+                        palette = palette,
+                        modifier = Modifier,
+                        display = AnnotationDisplay.COLLAPSED,
+                        explicit = true,
+                        dockedBottom = dockedBottom.value,
+                        onDiscuss = {},
+                        onDismiss = { dismissed++ }
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("这句话很安静。").performTouchInput {
+            down(center)
+            moveBy(Offset(140f, 0f))
+            up()
+        }
+        compose.runOnIdle {
+            assertEquals(1, dismissed)
+            dockedBottom.value = true
+        }
+        compose.onNodeWithText("这句话很安静。").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, 120f))
+            up()
+        }
+        compose.runOnIdle { assertTrue(dismissed >= 1) }
     }
 }

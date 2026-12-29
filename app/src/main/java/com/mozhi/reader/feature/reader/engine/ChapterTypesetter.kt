@@ -54,6 +54,10 @@ data class TypesetSpec(
     val paragraphTranslations: List<com.mozhi.reader.core.dictionary.ParagraphTranslation> = emptyList(),
     /** 排进段落之间的插图（读者生成的、伴读配的）；不占原文坐标。 */
     val embeddedArt: List<EmbeddedArt> = emptyList(),
+    /** 排进段落之间的纸书式伴读夹批；不占原文坐标。 */
+    val inlineNotes: List<InlineNoteBlock> = emptyList(),
+    val inlineNoteMinSizePx: Float = 0f,
+    val inlineNoteBarWidthPx: Float = 0f,
     val readerTitleAlignment: com.mozhi.reader.core.datastore.ReaderTitleAlignment = com.mozhi.reader.core.datastore.ReaderTitleAlignment.START,
     val readerTitleInset: Float = 0f,
     val readerTitlePadding: Float = 0f,
@@ -124,12 +128,14 @@ class ChapterTypesetter(
         epubLayout: EpubLayoutChapterBundle? = null,
         cancellationCheck: () -> Unit = {},
         translations: List<com.mozhi.reader.core.dictionary.ParagraphTranslation> = emptyList(),
-        art: List<EmbeddedArt> = emptyList()
+        art: List<EmbeddedArt> = emptyList(),
+        inlineNotes: List<InlineNoteBlock> = emptyList()
     ): TextChapter {
-        // 译文与插图都只属于这一章：带进一份本章专用的排版参数，三条排版路径从同一处读。
-        if (translations.isNotEmpty() || art.isNotEmpty()) return ChapterTypesetter(spec.copy(
+        // 译文、插图与段间夹批都只属于这一章：带进一份本章专用的排版参数，三条排版路径从同一处读。
+        if (translations.isNotEmpty() || art.isNotEmpty() || inlineNotes.isNotEmpty()) return ChapterTypesetter(spec.copy(
             paragraphTranslations = translations.filter { !it.hidden && it.matches(body) },
-            embeddedArt = art.filter { it.anchor in 0..body.length }
+            embeddedArt = art.filter { it.anchor in 0..body.length },
+            inlineNotes = inlineNotes.filter { it.anchor in 0..body.length && it.text.isNotBlank() }
         ), measure).typeset(chapterIndex, title, body, inlineImages, inlineMarkers, epubLayout, cancellationCheck)
         cancellationCheck()
         if (epubLayout != null && epubLayout.document.textLength == body.length) {
@@ -208,6 +214,7 @@ class ChapterTypesetter(
                         syntax = syntax, inlineMarkers = inlineMarkers, cancellationCheck = cancellationCheck
                     )
                     layoutTranslation(state, cursor, end, cancellationCheck)
+                    layoutInlineNotes(state, cursor, end, cancellationCheck)
                     layoutEmbeddedArt(state, cursor, end)
                     pendingGap = spec.paragraphSpacing
                 }
@@ -235,6 +242,21 @@ class ChapterTypesetter(
                 cancellationCheck()
                 state.prepareForLine(line.lineBottom)
                 line.moveTranslationTo(state.durY)
+                state.addLine(line, line.lineBottom - line.lineTop)
+            }
+        }
+    }
+
+    /** 这一段后面的纸书式夹批：零原文坐标占位，超限截断后整块紧贴上一段。 */
+    private fun layoutInlineNotes(state: LayoutState, start: Int, end: Int, cancellationCheck: () -> Unit) {
+        spec.inlineNotes.anchoredIn(start, end).forEach { block ->
+            val lines = inlineNoteLines(block, 0f, spec.visibleWidth, spec, measure, end)
+            if (lines.isEmpty()) return@forEach
+            state.addSpacing(inlineNoteTopGap(spec))
+            lines.forEach { line ->
+                cancellationCheck()
+                state.prepareForLine(line.lineBottom)
+                line.moveInlineNoteTo(state.durY)
                 state.addLine(line, line.lineBottom - line.lineTop)
             }
         }

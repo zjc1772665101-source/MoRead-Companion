@@ -2,6 +2,26 @@ package com.mozhi.reader.core.datastore
 
 enum class AnnotationDisplay { SMART, EXPANDED, COLLAPSED }
 
+object InlineNoteBarColors {
+    const val SOFT = ""
+    const val ACCENT = "accent"
+    const val AMBER = "amber"
+    const val BAMBOO = "bamboo"
+    const val INDIGO = "indigo"
+    const val ROSE = "rose"
+    val PRESETS = listOf(SOFT, ACCENT, AMBER, BAMBOO, INDIGO, ROSE)
+    private val HEX_REGEX = Regex("^#[0-9a-fA-F]{6}$")
+
+    fun normalize(raw: String?): String {
+        val value = raw?.trim()?.lowercase().orEmpty()
+        return when {
+            value in PRESETS -> value
+            HEX_REGEX.matches(value) -> value
+            else -> SOFT
+        }
+    }
+}
+
 enum class AnnotationPreparation {
     FOLLOW_READING, CURRENT_CHAPTER, CURRENT_AND_NEXT, CUSTOM;
 
@@ -29,6 +49,15 @@ enum class AnnotationPreparation {
             else -> CUSTOM
         }
     }
+}
+
+internal const val DEFAULT_INLINE_NOTE_FONT_SCALE = 0.74f
+internal const val MIN_INLINE_NOTE_FONT_SCALE = 0.55f
+internal const val MAX_INLINE_NOTE_FONT_SCALE = 1.20f
+
+internal fun normalizeInlineNoteFontScale(raw: Float?): Float {
+    val value = raw?.takeIf { it.isFinite() } ?: DEFAULT_INLINE_NOTE_FONT_SCALE
+    return value.coerceIn(MIN_INLINE_NOTE_FONT_SCALE, MAX_INLINE_NOTE_FONT_SCALE)
 }
 
 internal const val DEFAULT_ANNOTATION_APPEND_COUNT = 5

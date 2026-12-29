@@ -16,6 +16,7 @@ import com.mozhi.reader.feature.reader.engine.ReaderContentController
 import com.mozhi.reader.feature.reader.engine.RenderPage
 import com.mozhi.reader.feature.reader.engine.hitTextPos
 import com.mozhi.reader.feature.reader.engine.inlineMarkerLayout
+import com.mozhi.reader.feature.reader.engine.inlineNoteIdsAt
 import com.mozhi.reader.feature.reader.engine.ReaderPageImage
 import com.mozhi.reader.feature.reader.engine.imageAt
 import com.mozhi.reader.feature.reader.engine.ImmersiveArtworkFit
@@ -328,6 +329,8 @@ internal class ReaderPaneHolder(private val controller: ReaderContentController)
         val hit = hitAt(position) ?: return emptyList()
         val page = hit.page
         val local = hit.local
+        val inlineIds = page.page.inlineNoteIdsAt(local.x, local.y)
+        if (inlineIds.isNotEmpty()) return inlineIds
         // 热区与实际显示的批注版本一致，异步结果在翻页落定前不能提前变成可点击入口。
         val shownAnnotations = curBitmap?.let(renderedAnnotations::get) ?: annotations
         val markerRadius = (currentStyle.tipSizePx * 0.72f).coerceAtLeast(8f)
@@ -339,6 +342,27 @@ internal class ReaderPaneHolder(private val controller: ReaderContentController)
             maxRight = page.page.lineExtent(currentStyle.contentWidth, currentStyle.spec.visibleHeight)
         )
         return geometry.annotationIdsAt(local.x, local.y)
+    }
+
+    fun annotationAnchorFractionY(annotationIds: Set<Long>): Float? {
+        val currentStyle = style ?: return null
+        val pages = curBitmap?.let(renderedPages::get) ?: return null
+        val shownAnnotations = curBitmap?.let(renderedAnnotations::get) ?: annotations
+        val markerRadius = (currentStyle.tipSizePx * 0.72f).coerceAtLeast(8f)
+        for (item in pages) {
+            val page = item as? RenderPage.Laid ?: continue
+            val geometry = page.page.inlineMarkerLayout(
+                annotations = shownAnnotations.filter { it.chapterIndex == page.chapterIndex },
+                illustrations = illustrations.filter { it.chapterIndex == page.chapterIndex },
+                markerRadius = markerRadius,
+                markerGap = markerRadius * com.mozhi.reader.feature.reader.engine.INLINE_MARKER_GAP_RATIO,
+                maxRight = page.page.lineExtent(currentStyle.contentWidth, currentStyle.spec.visibleHeight)
+            )
+            val hit = geometry.highlights.firstOrNull { it.annotationId in annotationIds } ?: continue
+            val centerY = currentStyle.contentTop + (hit.top + hit.bottom) / 2f
+            return (centerY / viewHeight.coerceAtLeast(1)).coerceIn(0f, 1f)
+        }
+        return null
     }
 
     fun illustrationIdsAt(position: Offset): List<Long> {

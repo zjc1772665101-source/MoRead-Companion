@@ -123,6 +123,7 @@ class ReaderContentController(
     private var chapters: List<ChapterMeta> = emptyList()
     private var inlineMarkersByChapter: Map<Int, List<InlineMarkerReservation>> = emptyMap()
     private var embeddedArtByChapter: Map<Int, List<EmbeddedArt>> = emptyMap()
+    private var inlineNotesByChapter: Map<Int, List<InlineNoteBlock>> = emptyMap()
     private var cumulativeChars: LongArray = LongArray(0)
     private var totalChars: Long = 0
 
@@ -203,6 +204,17 @@ class ReaderContentController(
             art[it].orEmpty() != embeddedArtByChapter[it].orEmpty()
         }.toSet()
         embeddedArtByChapter = art.mapValues { it.value.toList() }
+        changed.forEach { markerVersions[it] = (markerVersions[it] ?: 0) + 1 }
+        relayoutVisibleSlots(slots = listOfNotNull(curSlot, nextSlot, prevSlot).filter { it.index in changed })
+    }
+
+    /** 排进段落之间的纸书式夹批；只重排真正变了的那几章。 */
+    fun setInlineNotes(notes: Map<Int, List<InlineNoteBlock>>) {
+        if (notes == inlineNotesByChapter) return
+        val changed = (notes.keys + inlineNotesByChapter.keys).filter {
+            notes[it].orEmpty() != inlineNotesByChapter[it].orEmpty()
+        }.toSet()
+        inlineNotesByChapter = notes.mapValues { it.value.toList() }
         changed.forEach { markerVersions[it] = (markerVersions[it] ?: 0) + 1 }
         relayoutVisibleSlots(slots = listOfNotNull(curSlot, nextSlot, prevSlot).filter { it.index in changed })
     }
@@ -687,6 +699,7 @@ class ReaderContentController(
                         epubLayout = content.epubLayout,
                         translations = if (translationsVisible) content.translations else emptyList(),
                         art = embeddedArtByChapter[index].orEmpty(),
+                        inlineNotes = inlineNotesByChapter[index].orEmpty(),
                         cancellationCheck = cancellationCheck
                     )
                 } catch (cancelled: CancellationException) {
@@ -702,6 +715,7 @@ class ReaderContentController(
                         epubLayout = null,
                         translations = if (translationsVisible) content.translations else emptyList(),
                         art = embeddedArtByChapter[index].orEmpty(),
+                        inlineNotes = inlineNotesByChapter[index].orEmpty(),
                         cancellationCheck = cancellationCheck
                     )
                 }

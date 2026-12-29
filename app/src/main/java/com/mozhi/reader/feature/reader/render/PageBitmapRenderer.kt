@@ -386,17 +386,6 @@ class PageBitmapRenderer(private val pageStyle: ReaderPageStyle) {
             val mark = markById[rect.annotationId]
             drawAnnotationInk(canvas, rect, mark)
         }
-        // 评论小点与划线一起垫在字形之下，保持原有字形、行高与文字边界。
-        geometry.markers.filter { it.annotationIds.isNotEmpty() }.forEach { marker ->
-            if (marker.centerY + marker.radius < clipTop || marker.centerY - marker.radius > clipBottom) {
-                return@forEach
-            }
-            val colorTag = markById[marker.annotationIds.first()]?.colorTag.orEmpty()
-            val paint = inkPaint("COMMENT_DOT", colorTag) {
-                color = AnnotationInk.lineColor(colorTag, pageStyle.isDark, pageStyle.accentColor)
-            }
-            canvas.drawCircle(marker.centerX, marker.centerY, marker.radius, paint)
-        }
         val contentPaint = pageStyle.measure.contentPaint
         val titlePaint = pageStyle.measure.titlePaint
         contentPaint.color = pageStyle.textColor

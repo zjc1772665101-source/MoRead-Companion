@@ -35,6 +35,7 @@
     <string name="reading_annotation_section_personas">Companions and style</string>
     <string name="reading_annotation_personas_title">Active companions</string>
     <string name="reading_annotation_personas_follow">Follow current companion</string>
+    <string name="reading_annotation_personas_none">No companion yet</string>
     <string name="reading_annotation_personas_count">%1$d companions selected</string>
     <string name="reading_annotation_prompts_title">Annotation prompts</string>
     <string name="reading_annotation_prompts_enabled">%1$d enabled</string>

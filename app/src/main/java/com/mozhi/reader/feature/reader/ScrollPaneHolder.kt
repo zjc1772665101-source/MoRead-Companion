@@ -16,6 +16,7 @@ import com.mozhi.reader.feature.reader.engine.RenderPage
 import com.mozhi.reader.feature.reader.engine.TextPage
 import com.mozhi.reader.feature.reader.engine.hitTextPos
 import com.mozhi.reader.feature.reader.engine.inlineMarkerLayout
+import com.mozhi.reader.feature.reader.engine.inlineNoteIdsAt
 import com.mozhi.reader.feature.reader.engine.ReaderPageImage
 import com.mozhi.reader.feature.reader.engine.imageAt
 import com.mozhi.reader.feature.reader.engine.linkAt
@@ -463,6 +464,8 @@ internal class ScrollPaneHolder(private val controller: ReaderContentController)
     fun annotationIdsAt(position: Offset): List<Long> {
         val currentStyle = style ?: return emptyList()
         val hit = resolve(position) ?: return emptyList()
+        val inlineIds = hit.page.inlineNoteIdsAt(hit.local.x, hit.local.y)
+        if (inlineIds.isNotEmpty()) return inlineIds
         val markerRadius = (currentStyle.tipSizePx * 0.72f).coerceAtLeast(8f)
         val geometry = hit.page.inlineMarkerLayout(
             annotations = annotations.filter { it.chapterIndex == hit.chapterIndex },
@@ -472,6 +475,42 @@ internal class ScrollPaneHolder(private val controller: ReaderContentController)
             maxRight = hit.page.lineExtent(currentStyle.contentWidth, currentStyle.spec.visibleHeight)
         )
         return geometry.annotationIdsAt(hit.local.x, hit.local.y)
+    }
+
+    fun annotationAnchorFractionY(annotationIds: Set<Long>): Float? {
+        val currentStyle = style ?: return null
+        val markerRadius = (currentStyle.tipSizePx * 0.72f).coerceAtLeast(8f)
+        val vh = viewportHeight.coerceAtLeast(1f)
+        for (block in visibleBlocks()) {
+            val strip = block.strip ?: continue
+            val blockTop = contentTop + block.originY
+            val chapter = strip.chapter
+            val chapterAnnotations = annotations.filter { it.chapterIndex == chapter.chapterIndex }
+            val chapterIllustrations = illustrations.filter { it.chapterIndex == chapter.chapterIndex }
+            for (pageIndex in chapter.pages.indices) {
+                val pageTop = blockTop + strip.pageTops[pageIndex]
+                val pageExtent = if (pageIndex + 1 < strip.pageTops.size) {
+                    strip.pageTops[pageIndex + 1] - strip.pageTops[pageIndex]
+                } else {
+                    strip.totalHeight - strip.pageTops[pageIndex]
+                }
+                if (pageTop + pageExtent < contentTop || pageTop > contentBottom) continue
+                val page = chapter.pages[pageIndex]
+                val geometry = page.inlineMarkerLayout(
+                    annotations = chapterAnnotations,
+                    illustrations = chapterIllustrations,
+                    markerRadius = markerRadius,
+                    markerGap = markerRadius * com.mozhi.reader.feature.reader.engine.INLINE_MARKER_GAP_RATIO,
+                    maxRight = page.lineExtent(currentStyle.contentWidth, currentStyle.spec.visibleHeight)
+                )
+                val hit = geometry.highlights.firstOrNull { it.annotationId in annotationIds }
+                if (hit != null) {
+                    val centerY = pageTop + (hit.top + hit.bottom) / 2f
+                    return (centerY / vh).coerceIn(0f, 1f)
+                }
+            }
+        }
+        return null
     }
 
     fun illustrationIdsAt(position: Offset): List<Long> {

@@ -114,6 +114,13 @@ internal fun PageTurnPage(
             style = MaterialTheme.typography.bodySmall, color = palette.muted)
     }
 
+    TypographySwitchRow(
+        androidx.compose.ui.res.stringResource(com.mozhi.reader.R.string.reader_page_turn_haptics),
+        androidx.compose.ui.res.stringResource(com.mozhi.reader.R.string.reader_page_turn_haptics_hint),
+        settings.pageTurnHaptics,
+        palette,
+        actions.onPageTurnHapticsChange
+    )
     HorizontalDivider(color = palette.glassBorder)
     ReaderKeySettingsControl(settings, palette, actions)
 }

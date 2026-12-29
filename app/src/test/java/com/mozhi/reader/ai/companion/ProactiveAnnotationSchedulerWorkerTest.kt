@@ -242,9 +242,13 @@ class ProactiveAnnotationSchedulerWorkerTest {
             every { database.annotationDao() } returns annotations
             every { settings.companionAutonomySettings } returns autonomy
             every { settings.activePersonaId } returns persona
+            coEvery { settings.setActivePersonaId(any()) } answers { persona.value = firstArg() }
             coEvery { personas.getPersona(any()) } answers {
                 PersonaEntity(id = firstArg(), name = "知墨", personality = "", isRoleplay = false, createdAt = 0)
             }
+            coEvery { personas.getPersonas() } returns listOf(
+                PersonaEntity(id = 3, name = "知墨", personality = "", isRoleplay = false, createdAt = 0)
+            )
             coEvery { library.getBook(any()) } answers { BookEntity(id = 1, title = "书", author = "", coverPath = null,
                 epubPath = "", sourceType = BookSourceType.TXT, importedAt = 0, totalChapters = totalChapters) }
             coEvery { library.getChapters(any()) } answers {
@@ -256,6 +260,7 @@ class ProactiveAnnotationSchedulerWorkerTest {
             coEvery { library.readChapterText(any(), any()) } answers { body }
             coEvery { quota.reserve(any(), any(), any(), any()) } returns ProactiveAnnotationAllowance(true, 2)
             coEvery { quota.recordCreated(any(), any(), any(), any()) } just Runs
+            coEvery { service.isModelConfigured() } returns true
             coEvery { service.generateForChapter(any(), any(), any(), any(), any(), any(), any()) } returns ProactiveAnnotationGenerationResult(false, false)
             scheduler = ProactiveAnnotationScheduler(database, library, personas, settings, quota, service, scope)
             scheduler.setReaderBook(1)
@@ -284,11 +289,42 @@ class ProactiveAnnotationSchedulerWorkerTest {
         val first = async { f.scheduler.generateManually(1, action, null) }
         runCurrent()
         assertEquals(listOf(0), requests.map { it.chapterIndex })
-        assertEquals(ManualAnnotationResult.Unavailable, f.scheduler.generateManually(1, action, null))
+        assertEquals(ManualAnnotationResult.Unavailable(ManualAnnotationUnavailableReason.BUSY), f.scheduler.generateManually(1, action, null))
         gate.complete(Unit)
         runCurrent()
         assertEquals(ManualAnnotationResult.Completed(0, false), first.await())
         coVerify(exactly = 0) { f.library.getChapter(1, 1) }
+    }
+
+    @Test fun deletedActivePersonaFallsBackAndUnavailableReportsExactReason() = runTest {
+        val f = Fixture(backgroundScope)
+        f.body = "A full sentence with useful detail."
+        val livePersona = PersonaEntity(id = 7, name = "新伴读", personality = "", isRoleplay = false, createdAt = 0)
+        f.persona.value = 999L
+        coEvery { f.personas.getPersona(999L) } returns null
+        coEvery { f.personas.getPersona(7L) } returns livePersona
+        coEvery { f.personas.getPersonas() } returns listOf(livePersona)
+        val requests = mutableListOf<ProactiveAnnotationRequest>()
+        coEvery { f.service.generateForChapter(capture(requests), any(), any(), any(), any(), any(), any()) } returns
+            ProactiveAnnotationGenerationResult(false, false)
+        val ok = f.scheduler.generateManually(1, ManualAnnotationRequest(0, 0), null)
+        assertEquals(ManualAnnotationResult.Completed(0, false), ok)
+        assertEquals(7L, f.persona.value)
+        assertEquals(7L, requests.single().persona.id)
+
+        coEvery { f.service.isModelConfigured() } returns false
+        assertEquals(
+            ManualAnnotationResult.Unavailable(ManualAnnotationUnavailableReason.NO_MODEL),
+            f.scheduler.generateManually(1, ManualAnnotationRequest(0, 0), null)
+        )
+
+        coEvery { f.personas.getPersona(any()) } returns null
+        coEvery { f.personas.getPersonas() } returns emptyList()
+        coEvery { f.service.isModelConfigured() } returns true
+        assertEquals(
+            ManualAnnotationResult.Unavailable(ManualAnnotationUnavailableReason.NO_PERSONA),
+            f.scheduler.generateManually(1, ManualAnnotationRequest(0, 0), null)
+        )
     }
 
     @Test fun overageDoesNothingUntilConfirmedAndAppendStartsNearTheReader() = runTest {

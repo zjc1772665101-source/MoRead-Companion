@@ -21,6 +21,8 @@ import com.mozhi.reader.feature.reader.engine.TextRubyPlacement
 import com.mozhi.reader.feature.reader.engine.VerticalOrientation
 import com.mozhi.reader.feature.reader.engine.addWordGlosses
 import com.mozhi.reader.feature.reader.engine.translationLines
+import com.mozhi.reader.feature.reader.engine.anchoredIn
+import com.mozhi.reader.feature.reader.engine.moveInlineNoteTo
 import com.mozhi.reader.feature.reader.engine.moveTranslationTo
 import kotlin.math.max
 import kotlin.math.min
@@ -171,7 +173,7 @@ internal class EpubInlineLayout(private val ctx: EpubLayoutContext) {
                 output.lines[lineIndex].paragraphLineCount = emitted
             }
         }
-        if (ctx.spec.paragraphTranslations.isNotEmpty() || ctx.spec.embeddedArt.isNotEmpty()) {
+        if (ctx.spec.paragraphTranslations.isNotEmpty() || ctx.spec.inlineNotes.isNotEmpty() || ctx.spec.embeddedArt.isNotEmpty()) {
             val originalLines = output.lines.drop(firstLineIndex).filter { it.paragraphId == paragraphId }.map { it.line }
             val sourceStart = originalLines.minOfOrNull { it.chapterPosition } ?: 0
             val sourceEnd = originalLines.maxOfOrNull { it.chapterPosition + it.charLength } ?: 0
@@ -186,6 +188,22 @@ internal class EpubInlineLayout(private val ctx: EpubLayoutContext) {
                     output.lines += FlowLine(line, translatedParagraphId, 1, 1, index, translated.size, false)
                     y = line.lineBottom
                     emitted++
+                }
+            }
+            if (sourceEnd > sourceStart) ctx.spec.inlineNotes.anchoredIn(sourceStart, sourceEnd).forEach { block ->
+                val noteLines = com.mozhi.reader.feature.reader.engine.inlineNoteLines(
+                    block, cb.left, cb.width, ctx.spec, ctx.measure, sourceEnd
+                )
+                if (noteLines.isNotEmpty()) {
+                    y += com.mozhi.reader.feature.reader.engine.inlineNoteTopGap(ctx.spec)
+                    y = max(y, bfc.bands.maxOfOrNull { it.bottom } ?: y)
+                    val noteParagraphId = output.nextParagraphId++
+                    noteLines.forEachIndexed { index, line ->
+                        line.moveInlineNoteTo(y)
+                        output.lines += FlowLine(line, noteParagraphId, 1, 1, index, noteLines.size, false)
+                        y = line.lineBottom
+                        emitted++
+                    }
                 }
             }
             // 只有真有文字的段落才带图：空的行内盒（sourceEnd == sourceStart）没有锚点可言。

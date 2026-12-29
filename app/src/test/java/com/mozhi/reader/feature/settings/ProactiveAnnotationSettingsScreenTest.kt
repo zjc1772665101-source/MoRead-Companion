@@ -75,6 +75,10 @@ class ProactiveAnnotationSettingsScreenTest {
                 )
             }, onSetDisplay = { display ->
                 state = state.copy(autonomy = state.autonomy.copy(annotationDisplay = display))
+            }, onSetBarColor = { color ->
+                state = state.copy(autonomy = state.autonomy.copy(inlineNoteBarColor = color))
+            }, onSetInlineNoteFontScale = { scale ->
+                state = state.copy(autonomy = state.autonomy.copy(inlineNoteFontScale = scale))
             }, onSetBookActivation = { id, enabled ->
                 val existing = state.autonomy.annotationLimitsByBook[id] ?: BookProactiveAnnotationLimits()
                 val next = existing.copy(activation = enabled)
@@ -275,12 +279,20 @@ class ProactiveAnnotationSettingsScreenTest {
         compose.onNode(hasScrollAction()).performScrollToNode(hasText(context.getString(R.string.annotation_ahead_title)))
         compose.onNodeWithText(context.getString(R.string.annotation_ahead_title)).assertExists()
 
-        // 展示方式原地切换
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText("收起"))
-        compose.onNodeWithText("收起").performClick()
+        // 展示方式原地切换（三档：字里行间 / 完整夹批 / 仅留标记）
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("夹批竖线颜色"))
+        compose.onNodeWithText("夹批竖线颜色").assertExists()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("夹批字号"))
+        compose.onNodeWithText("夹批字号").assertExists()
+        compose.onNodeWithContentDescription("增大夹批字号").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(0.79f, state.autonomy.inlineNoteFontScale, 0.001f) }
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("仅留标记"))
+        compose.onNodeWithText("仅留标记").performClick()
         compose.runOnIdle {
             assertEquals(AnnotationDisplay.COLLAPSED, state.autonomy.annotationDisplay)
         }
+        compose.onNodeWithText("夹批竖线颜色").assertDoesNotExist()
+        compose.onNodeWithText("夹批字号").assertDoesNotExist()
 
         // 即兴互动原地展开（含 5 秒最短间隔与模型选择行）
         val liveTitle = context.getString(R.string.dwell_improv)

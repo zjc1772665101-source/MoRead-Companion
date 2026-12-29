@@ -226,7 +226,9 @@ class TextLine(
     var rubyPlacements: List<TextRubyPlacement> = emptyList(),
     val isReaderTitle: Boolean = false,
     /** Synthetic translation rows retain their owner while consuming no source characters. */
-    val paragraphTranslation: com.mozhi.reader.core.dictionary.ParagraphTranslation? = null
+    val paragraphTranslation: com.mozhi.reader.core.dictionary.ParagraphTranslation? = null,
+    /** Synthetic inline companion note rows retain their owner annotation IDs while consuming no source characters. */
+    val inlineNoteIds: List<Long> = emptyList()
 )
 
 class TextPage(

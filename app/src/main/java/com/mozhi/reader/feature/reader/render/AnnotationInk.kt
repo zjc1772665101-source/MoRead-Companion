@@ -33,6 +33,42 @@ object AnnotationInk {
         return withAlpha(solidColor(colorTag, isDark, accentColor), alpha)
     }
 
+    /** 纸书段间夹批左侧细竖线色：默认柔和灰墨微色，也可切换主题或自定义色。 */
+    fun inlineNoteBarColor(
+        colorTag: String?,
+        isDark: Boolean,
+        textColor: Int,
+        accentColor: Int,
+        personaColorTag: String? = null,
+        multiPersona: Boolean = false
+    ): Int {
+        val tag = colorTag?.trim()?.lowercase().orEmpty()
+        return when {
+            tag.isEmpty() && multiPersona && !personaColorTag.isNullOrBlank() ->
+                withAlpha(solidColor(personaColorTag, isDark, accentColor), if (isDark) 74 else 70)
+            tag.isEmpty() ->
+                withAlpha(textColor, if (isDark) 62 else 56)
+            tag == "accent" ->
+                withAlpha(accentColor, if (isDark) 108 else 102)
+            else ->
+                withAlpha(solidColor(tag, isDark, accentColor), if (isDark) 118 else 112)
+        }
+    }
+
+    /** 纸书段间夹批正文字色：正文墨色的柔和次级色。 */
+    fun inlineNoteTextColor(textColor: Int, isDark: Boolean): Int =
+        withAlpha(textColor, if (isDark) 174 else 168)
+
+    /** 调色板圆点展示色，与实际夹批竖线一致但略提高可见度便于辨识。 */
+    fun inlineNoteSwatchColor(colorTag: String, isDark: Boolean, textColor: Int, accentColor: Int): Int {
+        val tag = colorTag.trim().lowercase()
+        return when {
+            tag.isEmpty() -> withAlpha(textColor, if (isDark) 110 else 96)
+            tag == "accent" -> withAlpha(accentColor, if (isDark) 210 else 200)
+            else -> withAlpha(solidColor(tag, isDark, accentColor), if (isDark) 220 else 210)
+        }
+    }
+
     /** 波浪线一个完整波形的段数（每段一个 quad）；保证短划线也至少一段。 */
     fun wavySegments(width: Float, period: Float): Int {
         if (width <= 0f || period <= 0f) return 0

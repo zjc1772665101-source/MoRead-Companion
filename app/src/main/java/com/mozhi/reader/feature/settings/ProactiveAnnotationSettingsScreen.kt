@@ -93,6 +93,8 @@ fun ProactiveAnnotationSettingsScreen(
         onSetBookActivation = viewModel::setBookAnnotationActivation,
         onDecisionLimits = viewModel::setLiveDecisionLimits,
         onSetDisplay = viewModel::setAnnotationDisplay,
+        onSetBarColor = viewModel::setInlineNoteBarColor,
+        onSetInlineNoteFontScale = viewModel::setInlineNoteFontScale,
         decisionsToday = decisionsToday,
         bookStatus = {
             bookViewModel?.let {
@@ -125,6 +127,8 @@ internal fun ProactiveAnnotationSettingsContent(
     onSetLiveDecision: (Boolean) -> Unit = {},
     onDecisionLimits: (Int?, Int?) -> Unit = { _, _ -> },
     onSetDisplay: (AnnotationDisplay) -> Unit = {},
+    onSetBarColor: (String) -> Unit = {},
+    onSetInlineNoteFontScale: (Float) -> Unit = {},
     decisionsToday: Int = 0,
     onSetBookActivation: (Long, Boolean?) -> Unit = { _, _ -> },
     bookStatus: @Composable () -> Unit = {},
@@ -314,6 +318,16 @@ internal fun ProactiveAnnotationSettingsContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (state.autonomy.annotationDisplay != AnnotationDisplay.COLLAPSED) {
+                                com.mozhi.reader.feature.reader.InlineNoteBarColorPicker(
+                                    selected = state.autonomy.inlineNoteBarColor,
+                                    onSelect = onSetBarColor
+                                )
+                                com.mozhi.reader.feature.reader.InlineNoteFontSizeControl(
+                                    scale = state.autonomy.inlineNoteFontScale,
+                                    onSelect = onSetInlineNoteFontScale
+                                )
+                            }
                         }
                     }
                     MoReadRowDivider()
@@ -375,6 +389,15 @@ internal fun ProactiveAnnotationSettingsContent(
                             footer = stringResource(R.string.reading_annotation_global_scope_hint)
                         ) {
                             globalInteractionContent()
+                            MoReadRowDivider()
+                            val selected = state.autonomy.annotationPersonaIds
+                            MoReadRow(
+                                icon = Icons.Outlined.Groups,
+                                title = stringResource(R.string.reading_annotation_personas_title),
+                                subtitle = if (selected.isEmpty()) stringResource(R.string.reading_annotation_personas_follow)
+                                else stringResource(R.string.reading_annotation_personas_count, selected.size),
+                                onClick = { page = "personas" }
+                            )
                         }
                     }
                 }
@@ -448,10 +471,13 @@ internal fun ProactiveAnnotationSettingsContent(
                 }
                 if (bookId != null) item(key = "book-companion-search") { bookSearch() }
             }
-            if (page == "personas" && bookId == null) item {
+            if (page == "personas") item {
                 val selected = state.autonomy.annotationPersonaIds
+                val followName = state.personas.firstOrNull { it.id == state.activePersonaId }?.name
+                    ?: state.personas.firstOrNull()?.name
+                    ?: stringResource(R.string.reading_annotation_personas_none)
                 MoReadSection(title = "选择伴读", footer = "可多选；每日额度由所有伴读共享。") {
-                    MoReadRow(title = "跟随当前伴读", subtitle = state.personas.firstOrNull { it.id == state.activePersonaId }?.name ?: "尚未选择伴读",
+                    MoReadRow(title = "跟随当前伴读", subtitle = followName,
                         onClick = { onSetPersonas(emptySet()) }, trailing = { RadioButton(selected.isEmpty(), { onSetPersonas(emptySet()) }) })
                     state.personas.forEach { persona ->
                         MoReadRowDivider()
@@ -465,7 +491,7 @@ internal fun ProactiveAnnotationSettingsContent(
                 }
             }
             // 只有一位伴读时没有「互相」可言，开关不出现。
-            if (page == "personas" && bookId == null && state.autonomy.annotationPersonaIds.size >= 2) item {
+            if (page == "personas" && state.autonomy.annotationPersonaIds.size >= 2) item {
                 MoReadSection(title = stringResource(R.string.annotation_interplay_section),
                     footer = stringResource(R.string.annotation_interplay_footer)) {
                     MoReadSwitchRow(title = stringResource(R.string.annotation_interplay),

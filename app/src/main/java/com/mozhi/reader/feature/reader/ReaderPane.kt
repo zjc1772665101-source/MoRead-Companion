@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,6 +109,7 @@ internal fun ReaderPane(
     val controlsPalette = readerControlsPalette(palette)
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
+    val pageTurnHapticsEnabled by rememberUpdatedState(settings.pageTurnHaptics)
     val bookmarkFeedback = remember { BookmarkPullFeedback() }
     val addBookmark by androidx.compose.runtime.rememberUpdatedState(onAddBookmark)
     val clipboard = LocalClipboardManager.current
@@ -171,7 +173,7 @@ internal fun ReaderPane(
                 override fun onBoundaryHit(direction: PageTurnDirection) = onBoundary(direction)
 
                 override fun onTurnCommitted() {
-                    if (holder.followRequest?.automatic != true) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (pageTurnHapticsEnabled && holder.followRequest?.automatic != true) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }
 
                 override fun onTurnStarted(direction: PageTurnDirection) {

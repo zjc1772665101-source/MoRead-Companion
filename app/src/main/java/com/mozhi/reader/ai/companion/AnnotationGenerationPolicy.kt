@@ -65,8 +65,15 @@ internal data class ManualAnnotationRequest(
 
 internal data class ManualAnnotationApproval(val day: Long, val maxNewNotes: Int, val revisions: Map<Int, String>)
 
+internal enum class ManualAnnotationUnavailableReason {
+    NO_PERSONA,
+    NO_MODEL,
+    BUSY,
+    CHAPTER_UNAVAILABLE
+}
+
 internal sealed interface ManualAnnotationResult {
     data class Completed(val created: Int, val failed: Boolean) : ManualAnnotationResult
     data class ConfirmOverage(val remaining: Int, val approval: ManualAnnotationApproval) : ManualAnnotationResult
-    data object Unavailable : ManualAnnotationResult
+    data class Unavailable(val reason: ManualAnnotationUnavailableReason = ManualAnnotationUnavailableReason.BUSY) : ManualAnnotationResult
 }

@@ -261,6 +261,8 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch {
             settingsRepository.companionAutonomySettings.collect { autonomy ->
                 mutableState.update { it.copy(annotationDisplay = autonomy.annotationDisplay,
+                    inlineNoteBarColor = autonomy.inlineNoteBarColor,
+                    inlineNoteFontScale = autonomy.inlineNoteFontScale,
                     annotationLimits = autonomy.annotationLimitsFor(bookId), annotationAppendCount = autonomy.annotationAppendCount) }
                 if (!autonomy.noticeActiveFor(bookId) ||
                     !autonomy.annotationDwell && mutableState.value.annotationNotice?.anchoredAnnotationId != null)
@@ -294,6 +296,22 @@ class ReaderViewModel @Inject constructor(
     fun setAnnotationDisplay(display: AnnotationDisplay) {
         if (mutableState.value.annotationDisplay == display) return
         viewModelScope.launch { settingsRepository.setAnnotationDisplay(display) }
+    }
+
+    fun setInlineNoteBarColor(color: String) {
+        val normalized = com.mozhi.reader.core.datastore.InlineNoteBarColors.normalize(color)
+        if (mutableState.value.inlineNoteBarColor == normalized) return
+        viewModelScope.launch { settingsRepository.setInlineNoteBarColor(normalized) }
+    }
+
+    fun setInlineNoteFontScale(scale: Float) {
+        val normalized = com.mozhi.reader.core.datastore.normalizeInlineNoteFontScale(scale)
+        if (kotlin.math.abs(mutableState.value.inlineNoteFontScale - normalized) < 0.001f) return
+        viewModelScope.launch { settingsRepository.setInlineNoteFontScale(normalized) }
+    }
+
+    fun setPageTurnHaptics(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setPageTurnHaptics(enabled) }
     }
 
     fun setAnnotationPreparation(mode: AnnotationPreparation) {
@@ -344,8 +362,18 @@ class ReaderViewModel @Inject constructor(
                     }
                     is ManualAnnotationResult.Completed -> eventChannel.send(ReaderEvent.ShowLocalizedMessage(UiText.of(
                         if (result.failed) R.string.annotation_upgrade_manual_failed else R.string.annotation_upgrade_manual_added, result.created)))
-                    ManualAnnotationResult.Unavailable -> if (readerVisible) {
-                        eventChannel.send(ReaderEvent.ShowLocalizedMessage(UiText.of(R.string.annotation_upgrade_manual_unavailable)))
+                    is ManualAnnotationResult.Unavailable -> if (readerVisible) {
+                        val messageRes = when (result.reason) {
+                            com.mozhi.reader.ai.companion.ManualAnnotationUnavailableReason.NO_PERSONA ->
+                                R.string.annotation_upgrade_manual_no_persona
+                            com.mozhi.reader.ai.companion.ManualAnnotationUnavailableReason.NO_MODEL ->
+                                R.string.annotation_upgrade_manual_no_model
+                            com.mozhi.reader.ai.companion.ManualAnnotationUnavailableReason.BUSY ->
+                                R.string.annotation_upgrade_manual_busy
+                            com.mozhi.reader.ai.companion.ManualAnnotationUnavailableReason.CHAPTER_UNAVAILABLE ->
+                                R.string.annotation_upgrade_manual_chapter_unavailable
+                        }
+                        eventChannel.send(ReaderEvent.ShowLocalizedMessage(UiText.of(messageRes)))
                     }
                 }
             } finally {
