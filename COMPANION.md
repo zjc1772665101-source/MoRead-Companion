@@ -8,7 +8,7 @@
 
 本分支的安装名称为「墨汁 · 共读」，包名 `com.mozhi.reader.companion`。安装后可以与原版并存，书库、阅读进度以及模型配置彼此独立，不会自动覆盖或迁移原版数据。
 
-前往 [Release 版本页](https://github.com/zjc1772665101-source/MoRead-Companion/releases/tag/v1.6.0-companion.7) 下载正式签名预览版 APK，或按照[首页的构建方法](README.md#从源码构建)自行生成。
+前往 [Release 版本页](https://github.com/zjc1772665101-source/MoRead-Companion/releases/tag/v1.6.0-companion.8) 下载正式签名预览版 APK，或按照[首页的构建方法](README.md#从源码构建)自行生成。
 
 如果已经安装过不同签名的共读 Debug 测试包，不能直接覆盖安装。请先确认书库、进度和配置已备份且可以恢复，再决定是否迁移；不要未经备份直接卸载。正式版可在「关于与诊断 → 应用更新」中检查共读仓库的新版本。
 

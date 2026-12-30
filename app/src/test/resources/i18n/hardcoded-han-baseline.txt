@@ -151,7 +151,7 @@ feature/review/ReviewExporter.kt	11
 feature/review/ReviewOptionsMenu.kt	25
 feature/review/ReviewTemplateEditor.kt	24
 feature/review/ReviewTypography.kt	5
-feature/settings/AiServiceScreen.kt	41
+feature/settings/AiServiceScreen.kt	37
 feature/settings/AiSettingsComponents.kt	10
 feature/settings/AnnotationPromptSettingsScreen.kt	9
 feature/settings/ApiLogScreen.kt	31

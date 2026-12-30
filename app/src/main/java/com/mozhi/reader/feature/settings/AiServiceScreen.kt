@@ -79,7 +79,7 @@ fun AiServiceScreen(
 @Composable
 internal fun AiServiceContent(
     state: SettingsUiState, onBack: () -> Unit, onOpenProvider: (Long) -> Unit,
-    onAssign: (ModelRole, Long?) -> Unit, onRetry: () -> Unit = {}, onRebuild: () -> Unit = {}
+    onAssign: (ModelRole, Long?, () -> Unit) -> Unit, onRetry: () -> Unit = {}, onRebuild: () -> Unit = {}
 ) {
     val modelsByProvider = remember(state.models) { state.models.groupBy(AiModelEntity::providerId) }
     var usage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -106,13 +106,7 @@ internal fun AiServiceContent(
             ProviderRow(provider, modelsByProvider[provider.id].orEmpty()) { onOpenProvider(provider.id) }
         }
         item { DashedAddRow(label = "添加供应商", onClick = { onOpenProvider(0) }) }
-        item {
-            Text("模型分配", style = MaterialTheme.typography.titleMedium)
-            Text("点击用途行选择模型，模型可以重复用于不同任务。", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        item { ModelAssignmentCard(state.providers, state.models, state.assignments, onAssign) }
-        item { TaskSettings(state) }
+        item { ModelAssignmentCard(state, onAssign) }
         item {
             Text(stringResource(R.string.ai_hint),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -141,33 +135,17 @@ private fun ProviderRow(provider: AiProviderEntity, models: List<AiModelEntity>,
 }
 
 @Composable
-internal fun ModelAssignmentCard(providers: List<AiProviderEntity>, models: List<AiModelEntity>,
-    assignments: Map<ModelRole, Long?>, onSelect: (ModelRole, Long?) -> Unit) {
-    val providersById = providers.associateBy { it.id }
-    val groups = listOf(
-        "阅读与伴读" to listOf(ModelRole.CHAT, ModelRole.TRANSLATION, ModelRole.CHEAP, ModelRole.PROACTIVE_ANNOTATION, ModelRole.SUGGESTION),
-        "检索与媒体" to listOf(ModelRole.EMBEDDING, ModelRole.RERANK, ModelRole.TTS, ModelRole.IMAGE)
-    )
+internal fun ModelAssignmentCard(state: SettingsUiState, onAssign: (ModelRole, Long?, () -> Unit) -> Unit) {
+    val providersById = remember(state.providers) { state.providers.associateBy { it.id } }
     Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        groups.forEach { (title, roles) ->
-            MoReadSection(title = title) {
-                roles.forEachIndexed { index, role ->
-                    if (index > 0) MoReadRowDivider()
-                    val eligible = models.filter { model -> model.type == role.requiredModelType() &&
-                        providersById[model.providerId]?.let { ProviderProtocolPolicy.isSupported(it, model) } == true }
-                    val fallback = when (role) {
-                        ModelRole.TRANSLATION -> eligible.firstOrNull { it.id == assignments[ModelRole.CHAT] }
-                        ModelRole.PROACTIVE_ANNOTATION -> eligible.firstOrNull { it.id == assignments[ModelRole.CHEAP] }
-                        ModelRole.SUGGESTION -> eligible.firstOrNull { it.id == assignments[ModelRole.CHEAP] }
-                            ?: eligible.firstOrNull { it.id == assignments[ModelRole.CHAT] }
-                        else -> null
-                    }
-                    ModelAssignmentRow(role, eligible, providersById, assignments[role], fallback) { onSelect(role, it) }
-                    val task = com.mozhi.reader.ai.client.AiTask.entries.firstOrNull { it.assignedByRole && it.role == role }
-                    if (task != null) {
-                        val model = eligible.firstOrNull { it.id == assignments[role] } ?: fallback.takeIf { assignments[role] == null }
-                        if (model != null) RoleEffort(task, model, providersById.getValue(model.providerId))
-                    }
+        ModelRoutingTree(state, onAssign)
+        MoReadSection(title = stringResource(R.string.ai_routing_media)) {
+            listOf(ModelRole.EMBEDDING, ModelRole.RERANK, ModelRole.TTS, ModelRole.IMAGE).forEachIndexed { index, role ->
+                if (index > 0) MoReadRowDivider()
+                val eligible = state.models.filter { model -> model.type == role.requiredModelType() &&
+                    providersById[model.providerId]?.let { ProviderProtocolPolicy.isSupported(it, model) } == true }
+                ModelAssignmentRow(role, eligible, providersById, state.assignments[role], null) {
+                    onAssign(role, it) {}
                 }
             }
         }
@@ -215,7 +193,7 @@ private fun ModelRole.unassignedLabel(): String = when (this) {
     else -> "选择模型"
 }
 
-private fun ModelRole.icon(): ImageVector = when (this) {
+internal fun ModelRole.icon(): ImageVector = when (this) {
     ModelRole.TRANSLATION -> Icons.Outlined.Translate
     ModelRole.CHAT -> Icons.Outlined.ChatBubbleOutline
     ModelRole.CHEAP -> Icons.Outlined.Bolt

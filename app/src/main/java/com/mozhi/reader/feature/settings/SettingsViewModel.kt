@@ -239,9 +239,12 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { readerSettingsRepository.setCompanionOrbVisible(visible) }
     }
 
-    fun assignModel(role: ModelRole, modelId: Long?) {
+    fun assignModel(role: ModelRole, modelId: Long?, onAssigned: () -> Unit = {}) {
         viewModelScope.launch {
-            runCatching { providerRepository.assign(role, modelId) }
+            runCatching {
+                providerRepository.assign(role, modelId)
+                onAssigned()
+            }
                 .onFailure { error ->
                     eventChannel.send(
                         SettingsEvent.ShowMessage(error.message ?: "该模型与角色能力不兼容")

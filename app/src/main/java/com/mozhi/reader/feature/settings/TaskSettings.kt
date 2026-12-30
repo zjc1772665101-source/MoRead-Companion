@@ -140,7 +140,7 @@ private fun rememberTaskRoutingSnapshot(task: AiTask): Pair<Long?, String?> {
     return state
 }
 
-private data class TaskRoutingHelper(
+internal data class TaskRoutingHelper(
     val providers: Map<Long, AiProviderEntity>,
     val models: List<AiModelEntity>
 ) {
@@ -164,7 +164,7 @@ private data class TaskRoutingHelper(
     } == ApiDialect.OPENAI_RESPONSES
 }
 
-private fun taskRoutingHelper(state: SettingsUiState): TaskRoutingHelper {
+internal fun taskRoutingHelper(state: SettingsUiState): TaskRoutingHelper {
     val providers = state.providers.associateBy { it.id }
     val models = state.models.filter { m ->
         m.type == AiModelType.CHAT && providers[m.providerId]?.let { ProviderProtocolPolicy.isSupported(it, m) } == true
@@ -178,7 +178,7 @@ internal fun SettingsUiState.resolvedStoryMapModelName(mapId: Long?): String? {
 }
 
 @Composable
-private fun effortName(value: String?): String = when (value) {
+internal fun effortName(value: String?): String = when (value) {
     "none" -> stringResource(R.string.ai_none)
     else -> ReasoningEffort.fromWire(value)?.label() ?: stringResource(R.string.ai_default)
 }
@@ -440,44 +440,85 @@ internal fun TaskOverrideRow(
     }
 }
 
+internal data class RoutingDialogAssignment(
+    val title: String,
+    val selectedId: Long?,
+    val inheritedId: Long?,
+    val followLabel: String,
+    val modelImpact: String?,
+    val onAssign: ((Long?, () -> Unit) -> Unit)?
+)
+
 @Composable
-private fun TaskOverrideDialog(
-    task: AiTask,
+internal fun TaskOverrideDialog(
+    task: AiTask?,
     state: SettingsUiState,
     includeMapPreset: Boolean,
+    assignment: RoutingDialogAssignment? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val helper = remember(state.providers, state.models) { taskRoutingHelper(state) }
     val missing = stringResource(R.string.ai_missing)
-    var id by remember(task) { mutableStateOf(task.modelId(context)) }
-    var effort by remember(task) { mutableStateOf(task.effort(context)) }
+    var id by remember(task) { mutableStateOf(if (assignment == null) task?.modelId(context) else assignment.selectedId) }
+    var effort by remember(task) { mutableStateOf(task?.effort(context)) }
     var limit by remember(task) { mutableIntStateOf(AiTask.mapLimit(context)) }
     var batch by remember(task) { mutableStateOf(AiTask.mapBatch(context)) }
     var preset by remember(task) { mutableStateOf(MapPreset.from(AiTask.mapPreset(context))) }
     var parameters by remember(task) { mutableStateOf(false) }
-    val m = helper.model(id ?: helper.fallback(context, state, task))
+    val inheritedId = if (assignment != null) assignment.inheritedId else task?.let { helper.fallback(context, state, it) }
+    val m = helper.model(id ?: inheritedId)
     val responses = helper.isResponses(m)
+    fun save(modelId: Long?, reasoning: String?) {
+        if (assignment?.onAssign != null) {
+            val saveEffort: () -> Unit = {
+                if (task != null && reasoning != task.effort(context)) task.save(context, null, reasoning)
+            }
+            if (modelId == assignment.selectedId) saveEffort() else assignment.onAssign.invoke(modelId, saveEffort)
+        } else {
+            task?.save(context, modelId, reasoning)
+        }
+        if (includeMapPreset && task == AiTask.MAP) {
+            if (preset == MapPreset.CUSTOM) {
+                AiTask.setMapLimit(context, limit)
+                AiTask.setMapBatch(context, batch.chapters, batch.chars)
+            }
+            AiTask.setMapPreset(context, preset.value)
+        }
+        onDismiss()
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(task.title)) },
+        title = { Text(assignment?.title ?: stringResource(requireNotNull(task).title)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                val follow = stringResource(
+                val follow = assignment?.followLabel ?: stringResource(
                     R.string.ai_task_inherit,
-                    helper.model(helper.fallback(context, state, task))?.modelName ?: missing
+                    helper.model(inheritedId)?.modelName ?: missing
                 )
                 SettingChoiceField(
                     stringResource(R.string.ai_task_model),
-                    if (id == null) follow else m?.modelName ?: missing,
+                    if (id == null) follow else m?.modelName ?: if (assignment == null) missing
+                    else stringResource(R.string.ai_routing_invalid),
                     id?.toString().orEmpty(),
                     listOf(SettingChoice("", follow, "")) + helper.models.map {
-                        SettingChoice(it.id.toString(), it.modelName, helper.providers[it.providerId]?.name.orEmpty())
+                        val provider = helper.providers[it.providerId]?.name.orEmpty()
+                        if (assignment == null) SettingChoice(it.id.toString(), it.modelName, provider)
+                        else SettingChoice(it.id.toString(), it.modelName, provider, it.type.icon(), modelBrand(it.modelName))
                     },
                     { id = it.toLongOrNull() }
                 )
-                EffortField(effort, stringResource(R.string.ai_follow, effortName(helper.inheritedEffort(m))), responses) {
-                    effort = it
+                if (task != null) {
+                    EffortField(effort, stringResource(R.string.ai_follow, effortName(helper.inheritedEffort(m))), responses) {
+                        effort = it
+                    }
+                } else {
+                    Text(stringResource(R.string.ai_routing_batch_effort), style = MaterialTheme.typography.bodySmall)
+                }
+                if (assignment != null && task != null && task != AiTask.CHAT && (id != null || effort != null)) {
+                    TextButton(onClick = { save(null, null) }) {
+                        Text(stringResource(R.string.ai_routing_reset))
+                    }
                 }
                 if (includeMapPreset && task == AiTask.MAP) {
                     val effective = preset.policy(batch, limit)
@@ -499,21 +540,14 @@ private fun TaskOverrideDialog(
                         }
                     }
                 }
-                Text(stringResource(R.string.ai_task_hint), style = MaterialTheme.typography.bodySmall)
+                val hint = assignment?.modelImpact ?: if (assignment == null) stringResource(R.string.ai_task_hint) else null
+                if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {
-            TextButton(enabled = (id == null || m != null) && (effort != "none" || responses), onClick = {
-                task.save(context, id, effort)
-                if (includeMapPreset && task == AiTask.MAP) {
-                    if (preset == MapPreset.CUSTOM) {
-                        AiTask.setMapLimit(context, limit)
-                        AiTask.setMapBatch(context, batch.chapters, batch.chars)
-                    }
-                    AiTask.setMapPreset(context, preset.value)
-                }
-                onDismiss()
-            }) { Text(stringResource(android.R.string.ok)) }
+            TextButton(enabled = (id == null || m != null) && (effort != "none" || responses), onClick = { save(id, effort) }) {
+                Text(stringResource(android.R.string.ok))
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
