@@ -23,6 +23,26 @@ internal data class DrawnSourceBoundary(
             (chapterIndex == previous.chapterIndex && source == previous.source && displayEnd >= previous.displayEnd)
 }
 
+/**
+ * Exact exclusive body offset of the last drawn source character on this page.
+ * Unlike `chapterPosition + charLength`, this accounts for inter-paragraph newlines and blank lines
+ * skipped between lines, while falling back cleanly on synthetic-only pages (such as an overflowed
+ * inline note page whose lines carry `chapterPosition = paragraphEnd` and `charLength = 0`).
+ */
+internal fun TextPage.drawnSourceEnd(): Int =
+    lines.asSequence()
+        .filter { it.charLength > 0 }
+        .maxOfOrNull { it.chapterPosition + it.charLength }
+        ?: (chapterPosition + charLength)
+
+internal fun List<RenderPage.Laid>.drawnSourceEnd(): Int =
+    asSequence()
+        .flatMap { it.page.lines.asSequence() }
+        .filter { it.charLength > 0 }
+        .maxOfOrNull { it.chapterPosition + it.charLength }
+        ?: lastOrNull()?.page?.drawnSourceEnd()
+        ?: 0
+
 /** Only fully drawn source lines/glyphs may extend the scroll viewport's spoiler boundary. */
 internal fun TextPage.visibleReadEnd(clipTop: Float, clipBottom: Float): Int? {
     var end: Int? = null

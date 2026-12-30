@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.mozhi.reader.feature.reader.engine.ReaderContentController
 import com.mozhi.reader.feature.reader.engine.RenderPage
+import com.mozhi.reader.feature.reader.engine.drawnSourceEnd
 import com.mozhi.reader.feature.reader.engine.hitTextPos
 import com.mozhi.reader.feature.reader.engine.selectionBodyRange
 import com.mozhi.reader.feature.reader.engine.selectionRects
@@ -190,7 +191,7 @@ internal class ReaderSelectionController(
         origin: Offset,
         startSide: Boolean
     ): Pair<Offset, Offset>? {
-        val pageEnd = page.chapterPosition + page.charLength
+        val pageEnd = page.drawnSourceEnd()
         if (offset !in page.chapterPosition until pageEnd) return null
         val pos = page.textPosAtBodyOffset(offset) ?: return null
         val line = page.lines[pos.lineIndex]

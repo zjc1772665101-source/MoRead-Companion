@@ -19,6 +19,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.mozhi.reader.R
 import com.mozhi.reader.core.datastore.AnnotationContextMode
 import com.mozhi.reader.core.datastore.AnnotationDisplay
+import com.mozhi.reader.core.datastore.AnnotationGenerationMode
+import com.mozhi.reader.core.datastore.AnnotationOpenTrigger
 import com.mozhi.reader.core.datastore.AnnotationPreparation
 import com.mozhi.reader.core.datastore.BookProactiveAnnotationLimits
 import com.mozhi.reader.core.datastore.ProactiveAnnotationContextSettings
@@ -85,6 +87,10 @@ class ProactiveAnnotationSettingsScreenTest {
                 state = state.copy(autonomy = state.autonomy.copy(annotationLimitsByBook =
                     if (!next.enabled && next.activation == null) state.autonomy.annotationLimitsByBook - id
                     else state.autonomy.annotationLimitsByBook + (id to next)))
+            }, onSetOpenTrigger = { trigger ->
+                state = state.copy(autonomy = state.autonomy.copy(annotationOpenTrigger = trigger))
+            }, onSetGenerationMode = { mode ->
+                state = state.copy(autonomy = state.autonomy.copy(annotationGenerationMode = mode))
             })
         }
     }
@@ -293,6 +299,24 @@ class ProactiveAnnotationSettingsScreenTest {
         }
         compose.onNodeWithText("夹批竖线颜色").assertDoesNotExist()
         compose.onNodeWithText("夹批字号").assertDoesNotExist()
+
+        // 批注打开方式默认双击，可原地切换为单击
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("批注打开方式"))
+        compose.runOnIdle { assertEquals(AnnotationOpenTrigger.DOUBLE_TAP, state.autonomy.annotationOpenTrigger) }
+        compose.onNodeWithText("单击").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(AnnotationOpenTrigger.SINGLE_TAP, state.autonomy.annotationOpenTrigger) }
+        compose.onNodeWithText("双击").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(AnnotationOpenTrigger.DOUBLE_TAP, state.autonomy.annotationOpenTrigger) }
+
+        // 批注生成方式默认整章一次，可切换缓存逐段/经典逐段
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("批注生成方式"))
+        compose.runOnIdle { assertEquals(AnnotationGenerationMode.CHAPTER_BATCH, state.autonomy.annotationGenerationMode) }
+        compose.onNodeWithText("缓存逐段").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(AnnotationGenerationMode.CACHED_PER_PARAGRAPH, state.autonomy.annotationGenerationMode) }
+        compose.onNodeWithText("经典逐段").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(AnnotationGenerationMode.PER_PARAGRAPH, state.autonomy.annotationGenerationMode) }
+        compose.onNodeWithText("整章一次").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(AnnotationGenerationMode.CHAPTER_BATCH, state.autonomy.annotationGenerationMode) }
 
         // 即兴互动原地展开（含 5 秒最短间隔与模型选择行）
         val liveTitle = context.getString(R.string.dwell_improv)

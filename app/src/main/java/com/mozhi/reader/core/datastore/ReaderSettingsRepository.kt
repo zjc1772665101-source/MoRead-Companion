@@ -1286,6 +1286,12 @@ class ReaderSettingsRepository @Inject constructor(
                 ?: DEFAULT_LIVE_DECISION_CAP.takeIf { useNewCadence },
             annotationDisplay = AnnotationDisplay.entries.firstOrNull { it.name == preferences[Keys.AnnotationDisplayMode] }
                 ?: AnnotationDisplay.SMART,
+            annotationOpenTrigger = AnnotationOpenTrigger.entries.firstOrNull {
+                it.name == preferences[Keys.AnnotationOpenTriggerMode]
+            } ?: AnnotationOpenTrigger.DOUBLE_TAP,
+            annotationGenerationMode = AnnotationGenerationMode.entries.firstOrNull {
+                it.name == preferences[Keys.AnnotationGenerationModeKey]
+            } ?: AnnotationGenerationMode.CHAPTER_BATCH,
             inlineNoteBarColor = InlineNoteBarColors.normalize(preferences[Keys.InlineNoteBarColor]),
             inlineNoteFontScale = normalizeInlineNoteFontScale(preferences[Keys.InlineNoteFontScale]),
             annotationAppendCount = (preferences[Keys.AnnotationAppendCount] ?: DEFAULT_ANNOTATION_APPEND_COUNT).coerceIn(ANNOTATION_APPEND_COUNTS),
@@ -1333,6 +1339,14 @@ class ReaderSettingsRepository @Inject constructor(
 
     suspend fun setAnnotationDisplay(value: AnnotationDisplay) {
         dataStore.edit { it[Keys.AnnotationDisplayMode] = value.name }
+    }
+
+    suspend fun setAnnotationOpenTrigger(value: AnnotationOpenTrigger) {
+        dataStore.edit { it[Keys.AnnotationOpenTriggerMode] = value.name }
+    }
+
+    suspend fun setAnnotationGenerationMode(value: AnnotationGenerationMode) {
+        dataStore.edit { it[Keys.AnnotationGenerationModeKey] = value.name }
     }
 
     suspend fun setInlineNoteBarColor(value: String) {
@@ -1617,6 +1631,8 @@ class ReaderSettingsRepository @Inject constructor(
         val IndependentLiveDecision = booleanPreferencesKey("companion_annotation_independent_live_decision")
         val LastLiveDecision = longPreferencesKey("companion_live_last")
         val AnnotationDisplayMode = stringPreferencesKey("companion_annotation_display")
+        val AnnotationOpenTriggerMode = stringPreferencesKey("companion_annotation_open_trigger")
+        val AnnotationGenerationModeKey = stringPreferencesKey("companion_annotation_generation_mode")
         val InlineNoteBarColor = stringPreferencesKey("companion_inline_note_bar_color")
         val InlineNoteFontScale = floatPreferencesKey("companion_inline_note_font_scale")
         val AnnotationAppendCount = intPreferencesKey("companion_annotation_append_count")

@@ -271,6 +271,8 @@ class ReaderLiveAnnotationUiTest {
         var preparation by mutableStateOf(AnnotationPreparation.CUSTOM)
         var appendCount by mutableIntStateOf(5)
         var inlineNoteFontScale by mutableStateOf(0.74f)
+        var openTrigger by mutableStateOf(AnnotationOpenTrigger.DOUBLE_TAP)
+        var generationMode by mutableStateOf(AnnotationGenerationMode.CHAPTER_BATCH)
         val requests = mutableListOf<Pair<Boolean, Boolean>>()
         var settingsOpened = 0
         compose.setContent {
@@ -309,7 +311,11 @@ class ReaderLiveAnnotationUiTest {
                     },
                     palette = palette,
                     inlineNoteFontScale = inlineNoteFontScale,
-                    onSetInlineNoteFontScale = { inlineNoteFontScale = it }
+                    onSetInlineNoteFontScale = { inlineNoteFontScale = it },
+                    openTrigger = openTrigger,
+                    onSetOpenTrigger = { openTrigger = it },
+                    generationMode = generationMode,
+                    onSetGenerationMode = { generationMode = it }
                 )
             }
         }
@@ -353,12 +359,19 @@ class ReaderLiveAnnotationUiTest {
         compose.onNodeWithText("仅留标记").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("夹批字号").assertDoesNotExist()
         compose.onNodeWithText("完整夹批").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("双击").performScrollTo().assertIsSelected()
+        compose.onNodeWithText("单击").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("整章一次").performScrollTo().assertIsSelected()
+        compose.onNodeWithText("缓存逐段").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("经典逐段").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("更多设置").performScrollTo().performClick()
         current.assertDoesNotExist()
         compose.runOnIdle {
             assertEquals(listOf(false to false, false to true, true to false), requests)
             assertEquals(8, appendCount)
             assertEquals(AnnotationDisplay.EXPANDED, display)
+            assertEquals(AnnotationOpenTrigger.SINGLE_TAP, openTrigger)
+            assertEquals(AnnotationGenerationMode.PER_PARAGRAPH, generationMode)
             assertEquals(0.69f, inlineNoteFontScale, 0.001f)
             assertEquals(AnnotationPreparation.CURRENT_AND_NEXT, preparation)
             assertEquals(1, settingsOpened)

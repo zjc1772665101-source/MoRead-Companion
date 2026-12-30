@@ -2,6 +2,14 @@ package com.mozhi.reader.core.datastore
 
 enum class AnnotationDisplay { SMART, EXPANDED, COLLAPSED }
 
+enum class AnnotationOpenTrigger { DOUBLE_TAP, SINGLE_TAP }
+
+enum class AnnotationGenerationMode {
+    CHAPTER_BATCH,
+    CACHED_PER_PARAGRAPH,
+    PER_PARAGRAPH
+}
+
 object InlineNoteBarColors {
     const val SOFT = ""
     const val ACCENT = "accent"

@@ -105,7 +105,9 @@ fun ProactiveAnnotationSettingsScreen(
                 )
             }
         },
-        bookSearch = { bookViewModel?.let { BookCompanionSearch(it) } }
+        bookSearch = { bookViewModel?.let { BookCompanionSearch(it) } },
+        onSetOpenTrigger = viewModel::setAnnotationOpenTrigger,
+        onSetGenerationMode = viewModel::setAnnotationGenerationMode
     )
 }
 
@@ -132,7 +134,9 @@ internal fun ProactiveAnnotationSettingsContent(
     decisionsToday: Int = 0,
     onSetBookActivation: (Long, Boolean?) -> Unit = { _, _ -> },
     bookStatus: @Composable () -> Unit = {},
-    bookSearch: @Composable () -> Unit = {}
+    bookSearch: @Composable () -> Unit = {},
+    onSetOpenTrigger: (com.mozhi.reader.core.datastore.AnnotationOpenTrigger) -> Unit = {},
+    onSetGenerationMode: (com.mozhi.reader.core.datastore.AnnotationGenerationMode) -> Unit = {}
 ) {
     val global = state.autonomy.annotationLimits
     val override = bookId?.let { state.autonomy.annotationLimitsByBook[it] }
@@ -328,6 +332,69 @@ internal fun ProactiveAnnotationSettingsContent(
                                     onSelect = onSetInlineNoteFontScale
                                 )
                             }
+                        }
+                    }
+                    MoReadRowDivider()
+                    MoReadBlock(title = stringResource(R.string.annotation_open_trigger)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val triggerLabels = com.mozhi.reader.core.datastore.AnnotationOpenTrigger.entries.associateWith {
+                                stringResource(
+                                    when (it) {
+                                        com.mozhi.reader.core.datastore.AnnotationOpenTrigger.DOUBLE_TAP ->
+                                            R.string.annotation_open_trigger_double_tap
+                                        com.mozhi.reader.core.datastore.AnnotationOpenTrigger.SINGLE_TAP ->
+                                            R.string.annotation_open_trigger_single_tap
+                                    }
+                                )
+                            }
+                            MoReadSegmented(
+                                options = com.mozhi.reader.core.datastore.AnnotationOpenTrigger.entries,
+                                selected = state.autonomy.annotationOpenTrigger,
+                                onSelect = onSetOpenTrigger,
+                                label = triggerLabels::getValue
+                            )
+                            Text(
+                                text = stringResource(R.string.annotation_open_trigger_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    MoReadRowDivider()
+                    MoReadBlock(title = stringResource(R.string.annotation_generation_mode)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val modeLabels = com.mozhi.reader.core.datastore.AnnotationGenerationMode.entries.associateWith {
+                                stringResource(
+                                    when (it) {
+                                        com.mozhi.reader.core.datastore.AnnotationGenerationMode.CHAPTER_BATCH ->
+                                            R.string.annotation_generation_mode_batch
+                                        com.mozhi.reader.core.datastore.AnnotationGenerationMode.CACHED_PER_PARAGRAPH ->
+                                            R.string.annotation_generation_mode_cached
+                                        com.mozhi.reader.core.datastore.AnnotationGenerationMode.PER_PARAGRAPH ->
+                                            R.string.annotation_generation_mode_per_paragraph
+                                    }
+                                )
+                            }
+                            MoReadSegmented(
+                                options = com.mozhi.reader.core.datastore.AnnotationGenerationMode.entries,
+                                selected = state.autonomy.annotationGenerationMode,
+                                onSelect = onSetGenerationMode,
+                                label = modeLabels::getValue
+                            )
+                            Text(
+                                text = stringResource(
+                                    when (state.autonomy.annotationGenerationMode) {
+                                        com.mozhi.reader.core.datastore.AnnotationGenerationMode.CHAPTER_BATCH ->
+                                            R.string.annotation_generation_mode_batch_hint
+                                        com.mozhi.reader.core.datastore.AnnotationGenerationMode.CACHED_PER_PARAGRAPH ->
+                                            R.string.annotation_generation_mode_cached_hint
+                                        com.mozhi.reader.core.datastore.AnnotationGenerationMode.PER_PARAGRAPH ->
+                                            R.string.annotation_generation_mode_per_paragraph_hint
+                                    }
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                     MoReadRowDivider()

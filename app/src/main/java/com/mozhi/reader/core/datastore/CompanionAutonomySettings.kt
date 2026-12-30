@@ -51,6 +51,8 @@ data class CompanionAutonomySettings(
     val decisionSeconds: Int? = null,
     val dailyDecisionLimit: Int? = null,
     val annotationDisplay: AnnotationDisplay = AnnotationDisplay.SMART,
+    val annotationOpenTrigger: AnnotationOpenTrigger = AnnotationOpenTrigger.DOUBLE_TAP,
+    val annotationGenerationMode: AnnotationGenerationMode = AnnotationGenerationMode.CHAPTER_BATCH,
     val inlineNoteBarColor: String = InlineNoteBarColors.SOFT,
     val inlineNoteFontScale: Float = DEFAULT_INLINE_NOTE_FONT_SCALE,
     val annotationAppendCount: Int = DEFAULT_ANNOTATION_APPEND_COUNT,

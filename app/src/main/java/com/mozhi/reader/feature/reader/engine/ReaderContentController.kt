@@ -183,7 +183,55 @@ class ReaderContentController(
         return if (turn.forward) moveToNextPage() else moveToPrevPage()
     }
 
+    private data class PendingRelayout(
+        val slot: Slot,
+        val chapter: TextChapter,
+        val environmentVersion: Int,
+        val sourceVersion: Int,
+        val markerVersion: Int?
+    )
+
+    private var turnInProgress = false
+    private val pendingRelayouts = HashMap<Int, PendingRelayout>()
     private val layoutMutex = Mutex()
+
+    /**
+     * 翻页手势/动画进行期间暂存增量重排结果（如夹批/插图标记），防止后台重排中途替换
+     * [Slot.chapter] 导致 [canCommitTurn] 拒绝提交而意外回弹。翻页落定后立即发布。
+     *
+     * @return 本次解除暂存时是否发布了当前章重排，供调用方跳过重复的当前页位图刷新。
+     */
+    fun setTurnInProgress(inProgress: Boolean): Boolean {
+        if (turnInProgress == inProgress) return false
+        turnInProgress = inProgress
+        return if (!inProgress) flushPendingRelayouts() else false
+    }
+
+    private fun flushPendingRelayouts(): Boolean {
+        if (pendingRelayouts.isEmpty()) return false
+        val queued = pendingRelayouts.values.toList()
+        pendingRelayouts.clear()
+        var refreshedCurrent = false
+        for (pending in queued) {
+            if (publishRelayout(pending) && pending.slot.index == chapterIndex) {
+                refreshedCurrent = true
+            }
+        }
+        return refreshedCurrent
+    }
+
+    private fun publishRelayout(pending: PendingRelayout): Boolean {
+        val index = pending.slot.index
+        if (pending.environmentVersion != environmentVersion ||
+            pending.sourceVersion != sourceVersion ||
+            pending.markerVersion != markerVersions[index] ||
+            slotFor(index) !== pending.slot
+        ) return false
+        pending.slot.chapter = pending.chapter
+        layoutGeneration++
+        notifySlotChanged(index)
+        return true
+    }
 
     val isReady: Boolean get() = curSlot?.chapter != null
 
@@ -271,6 +319,7 @@ class ReaderContentController(
         val relayoutSourceVersion = sourceVersion
         for (slot in slots) {
             relayoutJobs.remove(slot.index)?.cancel()
+            pendingRelayouts.remove(slot.index)
             if (clearLayouts) slot.chapter = null
             val markerVersion = markerVersions[slot.index]
             // Keep the old immutable chapter visible until this chapter's replacement is ready.
@@ -280,9 +329,12 @@ class ReaderContentController(
                     if (version != environmentVersion || relayoutSourceVersion != sourceVersion ||
                         markerVersion != markerVersions[slot.index] || slotFor(slot.index) !== slot
                     ) return@launch
-                    slot.chapter = laid
-                    layoutGeneration++
-                    notifySlotChanged(slot.index)
+                    val pending = PendingRelayout(slot, laid, version, relayoutSourceVersion, markerVersion)
+                    if (turnInProgress && !clearLayouts) {
+                        pendingRelayouts[slot.index] = pending
+                        return@launch
+                    }
+                    publishRelayout(pending)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
@@ -333,6 +385,7 @@ class ReaderContentController(
         pendingScroll = null
         relayoutJobs.values.forEach { it.cancel() }
         relayoutJobs.clear()
+        pendingRelayouts.clear()
         layoutGeneration++
         environmentVersion++
         this.chapterIndex = chapterIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
@@ -491,15 +544,15 @@ class ReaderContentController(
         if (laid.any { it.chapterIndex != last.chapterIndex }) return null
         val source = chapterSource(last.chapterIndex) ?: return null
         return ReaderVisibleReadSnapshot(layoutGeneration, last.chapterIndex, laid,
-            last.page.chapterPosition + last.page.charLength, source)
+            laid.drawnSourceEnd(), source)
     }
 
     /** Unchanged current ink may be rebased after a neighbor-only load, but never after reflow. */
     fun rebaseDrawnSnapshot(snapshot: ReaderVisibleReadSnapshot): ReaderVisibleReadSnapshot? {
         if (!isReady || snapshot.chapterIndex != chapterIndex) return null
         val visible = if (spreadMode) curSpread().toList() else listOf(curPage())
-        val last = snapshot.pages.lastOrNull()?.page ?: return null
-        if (snapshot.displayEnd != last.chapterPosition + last.charLength ||
+        if (snapshot.pages.isEmpty()) return null
+        if (snapshot.displayEnd != snapshot.pages.drawnSourceEnd() ||
             snapshot.pages != visible.filterIsInstance<RenderPage.Laid>() ||
             snapshot.source != chapterSource(chapterIndex)
         ) return null
@@ -629,6 +682,9 @@ class ReaderContentController(
     private fun trimRelayoutJobs() {
         relayoutJobs.keys.filter { it !in (chapterIndex - 1)..(chapterIndex + 1) }.forEach {
             relayoutJobs.remove(it)?.cancel()
+        }
+        pendingRelayouts.keys.filter { it !in (chapterIndex - 1)..(chapterIndex + 1) }.forEach {
+            pendingRelayouts.remove(it)
         }
     }
 

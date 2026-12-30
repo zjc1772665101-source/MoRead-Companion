@@ -3,6 +3,7 @@ package com.mozhi.reader.feature.reader.engine
 import com.mozhi.reader.core.datastore.InlineNoteBarColors
 import com.mozhi.reader.feature.reader.render.AnnotationInk
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -135,5 +136,117 @@ class InlineNoteLayoutTest {
         )
         assertEquals(listOf(listOf(1L)), blocks.anchoredIn(0, 20).map { it.annotationIds })
         assertEquals(listOf(listOf(2L)), blocks.anchoredIn(20, 40).map { it.annotationIds })
+    }
+
+    @Test fun drawnSourceEndIncludesInterParagraphNewlinesAndFallsBackOnNoteOnlyPage() {
+        val body = "第一段文字内容\n\n第二段文字内容"
+        val chapter = ChapterTypesetter(spec(), measure).typeset(
+            chapterIndex = 0,
+            title = "",
+            body = body
+        )
+        val page = chapter.pages.first()
+        // 漏算中间两个 '\n' 时 chapterPosition + charLength 会小于 body.length
+        assertTrue(page.chapterPosition + page.charLength < body.length)
+        assertEquals(body.length, page.drawnSourceEnd())
+
+        val overflowNote = inlineNoteLines(
+            block = InlineNoteBlock(
+                anchor = 4,
+                annotationIds = listOf(99),
+                text = "一段很长的溢出夹批",
+                barColorArgb = 0x38202020,
+                textColorArgb = 0xA8202020.toInt()
+            ),
+            left = 0f,
+            width = 240f,
+            spec = spec(),
+            measure = measure,
+            paragraphEnd = 42
+        )
+        val noteOnlyPage = TextPage(index = 1, lines = overflowNote, chapterPosition = 42, charLength = 0, height = 40f)
+        assertEquals(42, noteOnlyPage.drawnSourceEnd())
+    }
+
+    @Test fun selfContainedNotesStayVisibleAndCrossParagraphNotesLatchWithinSamePage() {
+        val body = "第一段正文内容足够长。\n第二段正文内容也很长。\n第三段正文。"
+        val firstParagraphEnd = body.indexOf('\n')
+        val selfContained = com.mozhi.reader.core.database.entity.AnnotationEntity(
+            id = 1, bookId = 1, personaId = 7, chapterIndex = 0,
+            startCharOffset = 0, endCharOffset = 5, selectedText = body.substring(0, 5),
+            note = "段内夹批", proactiveJobId = 10,
+            sourceScopeChapterIndex = 0, sourceScopeCharOffset = firstParagraphEnd, createdAt = 1
+        )
+        val crossParagraph = selfContained.copy(
+            id = 2, note = "引用后文的夹批", sourceScopeCharOffset = body.length
+        )
+        assertTrue(isParagraphSelfContainedAnnotation(selfContained, body))
+        assertFalse(isParagraphSelfContainedAnnotation(crossParagraph, body))
+
+        val admission = InlineNoteAdmission()
+        val beforeReach = admission.admit(
+            listOf(selfContained, crossParagraph),
+            currentChapter = 0, currentCharOffset = 0,
+            readFrontier = com.mozhi.reader.core.retrieval.ReadingScope.upto(0, 0),
+            chapterSourceBody = { body }
+        )
+        assertEquals(listOf(1L), beforeReach.map { it.id })
+
+        val afterReach = admission.admit(
+            listOf(selfContained, crossParagraph),
+            currentChapter = 0, currentCharOffset = 0,
+            readFrontier = com.mozhi.reader.core.retrieval.ReadingScope.upto(0, body.length),
+            chapterSourceBody = { body }
+        )
+        assertEquals(listOf(1L, 2L), afterReach.map { it.id })
+
+        // 同一页因夹批展开挤走后行导致 visibleSourceEnd 缩减时，已展开的跨段批注不反悔
+        val shrunkSamePage = admission.admit(
+            listOf(selfContained, crossParagraph),
+            currentChapter = 0, currentCharOffset = 0,
+            readFrontier = com.mozhi.reader.core.retrieval.ReadingScope.upto(0, firstParagraphEnd - 1),
+            chapterSourceBody = { body }
+        )
+        assertEquals(listOf(1L, 2L), shrunkSamePage.map { it.id })
+
+        // 真正往回翻或换章后重置锁存
+        val turnedBack = admission.admit(
+            listOf(selfContained, crossParagraph),
+            currentChapter = 0, currentCharOffset = 10,
+            readFrontier = com.mozhi.reader.core.retrieval.ReadingScope.upto(0, firstParagraphEnd - 1),
+            chapterSourceBody = { body }
+        )
+        assertEquals(listOf(1L, 2L), turnedBack.map { it.id })
+        val afterBackward = admission.admit(
+            listOf(selfContained, crossParagraph),
+            currentChapter = 0, currentCharOffset = 0,
+            readFrontier = com.mozhi.reader.core.retrieval.ReadingScope.upto(0, firstParagraphEnd - 1),
+            chapterSourceBody = { body }
+        )
+        assertEquals(listOf(1L), afterBackward.map { it.id })
+    }
+
+    @Test fun bottomAlignShiftsInlineNoteDecorationBarWithItsLine() {
+        val body = "第一段正文用来撑满页面。\n".repeat(12) + "最后一段正文。"
+        val noteSpec = spec(fontPx = 20f).copy(visibleHeight = 320f, bottomAlign = true)
+        val chapter = ChapterTypesetter(noteSpec, measure).typeset(
+            chapterIndex = 0,
+            title = "",
+            body = body,
+            inlineNotes = listOf(
+                InlineNoteBlock(
+                    anchor = 5,
+                    annotationIds = listOf(7),
+                    text = "夹批竖线对齐验证",
+                    barColorArgb = 0x38202020,
+                    textColorArgb = 0xA8202020.toInt()
+                )
+            )
+        )
+        val noteLine = chapter.pages.first().lines.first { it.inlineNoteIds.isNotEmpty() }
+        val bar = noteLine.inlineDecorations.single()
+        assertTrue(bar.top >= noteLine.lineTop - 0.1f)
+        assertTrue(bar.bottom <= noteLine.lineBottom + 0.1f)
+        assertTrue(bar.bottom > bar.top)
     }
 }

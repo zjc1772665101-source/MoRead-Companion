@@ -11,6 +11,8 @@ import com.mozhi.reader.core.database.entity.ChapterEntity
 import com.mozhi.reader.core.database.entity.IllustrationEntity
 import com.mozhi.reader.core.datastore.PendingReaderFont
 import com.mozhi.reader.core.datastore.AnnotationDisplay
+import com.mozhi.reader.core.datastore.AnnotationGenerationMode
+import com.mozhi.reader.core.datastore.AnnotationOpenTrigger
 import com.mozhi.reader.core.datastore.DEFAULT_ANNOTATION_APPEND_COUNT
 import com.mozhi.reader.core.datastore.ProactiveAnnotationLimits
 import com.mozhi.reader.core.datastore.ReaderSettings
@@ -34,6 +36,8 @@ data class ReaderUiState(
     val annotationViewportReady: Boolean = false,
     val annotationNotice: ReaderAnnotationNotice? = null,
     val annotationDisplay: AnnotationDisplay = AnnotationDisplay.SMART,
+    val annotationOpenTrigger: AnnotationOpenTrigger = AnnotationOpenTrigger.DOUBLE_TAP,
+    val annotationGenerationMode: AnnotationGenerationMode = AnnotationGenerationMode.CHAPTER_BATCH,
     val inlineNoteBarColor: String = com.mozhi.reader.core.datastore.InlineNoteBarColors.SOFT,
     val inlineNoteFontScale: Float = com.mozhi.reader.core.datastore.DEFAULT_INLINE_NOTE_FONT_SCALE,
     val annotationLimits: ProactiveAnnotationLimits = ProactiveAnnotationLimits.READING_DEFAULT,

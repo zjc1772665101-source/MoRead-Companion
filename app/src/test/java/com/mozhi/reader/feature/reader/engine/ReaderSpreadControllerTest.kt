@@ -516,4 +516,50 @@ class ReaderSpreadControllerTest {
         assertEquals(1, controller.chapterIndex)
         assertEquals(20, controller.charOffset)
     }
+
+    @Test
+    fun `captureVisibleRead returns exact drawnSourceEnd across paragraphs with newlines`() = runTest {
+        val multiPara = "一二三四\n\n五六七八"
+        val controller = controller(count = 1) { ReaderChapterContent(multiPara) }
+        controller.updateEnvironment(spec, FakeMeasure())
+        finishLayouts()
+        val snapshot = controller.captureVisibleRead(listOf(controller.curPage()))!!
+        assertEquals(multiPara.length, snapshot.displayEnd)
+        assertTrue(controller.isCurrentVisibleRead(snapshot))
+        assertNotNull(controller.rebaseDrawnSnapshot(snapshot))
+    }
+
+    @Test
+    fun `incremental inline note relayout defers during active turn so commit succeeds`() = runTest {
+        val controller = controller(count = 2)
+        controller.updateEnvironment(spec, FakeMeasure())
+        finishLayouts()
+        val initialGeneration = controller.layoutGeneration
+        val frozenTurn = controller.captureTurn(forward = true)
+        controller.setTurnInProgress(true)
+        controller.setInlineNotes(
+            mapOf(
+                0 to listOf(
+                    InlineNoteBlock(
+                        anchor = 4,
+                        annotationIds = listOf(42),
+                        text = "翻页期间抵达的夹批内容",
+                        barColorArgb = 0x38202020,
+                        textColorArgb = 0xA8202020.toInt()
+                    )
+                )
+            )
+        )
+        finishLayouts()
+        // 重排结果暂存，进行中翻页仍可正常提交而不被拒绝回弹
+        assertEquals(initialGeneration, controller.layoutGeneration)
+        assertTrue(controller.canCommitTurn(frozenTurn))
+        assertTrue(controller.commitTurn(frozenTurn))
+        // 翻页落定后才正式发布暂存的增量重排
+        controller.setTurnInProgress(false)
+        assertTrue(controller.layoutGeneration > initialGeneration)
+        assertTrue(controller.curPage().let { (it as RenderPage.Laid).page }.let { true })
+        val laidChapter = controller.laidChapter(0)!!
+        assertTrue(laidChapter.pages.any { page -> page.lines.any { 42L in it.inlineNoteIds } })
+    }
 }

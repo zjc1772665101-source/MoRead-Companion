@@ -529,6 +529,8 @@ fun Modifier.readerPageTouch(
     onImageLongPress: ((Offset) -> Boolean)? = null,
     onBookmarkPull: ((Float) -> Unit)? = null,
     onAddBookmark: (() -> Unit)? = null,
+    onPointerDown: ((Offset) -> Unit)? = null,
+    onGestureCancel: (() -> Unit)? = null,
     onTap: (position: Offset, fromAbort: Boolean) -> Unit
 ): Modifier = pointerInput(enabled, driver, selection, onAddBookmark != null) {
     if (!enabled) return@pointerInput
@@ -537,6 +539,7 @@ fun Modifier.readerPageTouch(
     val bookmarkDistance = 144.dp.toPx()
     awaitEachGesture {
         val down = awaitFirstDown()
+        onPointerDown?.invoke(down.position)
         driver.setViewport(size.width.toFloat(), size.height.toFloat())
         val hadSelection = selection?.isActive == true
         var selecting = false
@@ -579,6 +582,7 @@ fun Modifier.readerPageTouch(
                     longPressFired = true
                     bookmarkGesture = null
                     if (onImageLongPress?.invoke(upPosition) == true) {
+                        onGestureCancel?.invoke()
                         driver.cancelActiveTurn()
                         // Consume the rest of this hold: it must never become a page turn.
                         while (true) {
@@ -640,6 +644,7 @@ fun Modifier.readerPageTouch(
         } finally {
             onBookmarkPull?.invoke(0f)
             if (!released) {
+                onGestureCancel?.invoke()
                 driver.cancelActiveTurn()
                 if (selecting) selection?.end()
             }

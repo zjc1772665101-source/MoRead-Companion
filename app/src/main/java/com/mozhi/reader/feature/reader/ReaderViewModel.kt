@@ -26,6 +26,8 @@ import com.mozhi.reader.core.database.entity.BookTocEntryEntity
 import com.mozhi.reader.core.database.entity.ChapterEntity
 import com.mozhi.reader.core.database.entity.IllustrationEntity
 import com.mozhi.reader.core.datastore.AnnotationDisplay
+import com.mozhi.reader.core.datastore.AnnotationGenerationMode
+import com.mozhi.reader.core.datastore.AnnotationOpenTrigger
 import com.mozhi.reader.core.datastore.AnnotationPreparation
 import com.mozhi.reader.core.datastore.BookProactiveAnnotationLimits
 import com.mozhi.reader.core.datastore.ChineseConversionMode
@@ -57,6 +59,7 @@ import com.mozhi.reader.core.text.ChineseTextConverter
 import com.mozhi.reader.feature.importer.TxtChapterSplitter
 import com.mozhi.reader.feature.importer.TxtTocRuleLoader
 import com.mozhi.reader.feature.reader.engine.ChapterMeta
+import com.mozhi.reader.feature.reader.engine.drawnSourceEnd
 import com.mozhi.reader.feature.reader.engine.ChineseChapterPresenter
 import com.mozhi.reader.feature.reader.engine.InlineImageSource
 import com.mozhi.reader.feature.reader.engine.ReaderChapterContent
@@ -261,6 +264,8 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch {
             settingsRepository.companionAutonomySettings.collect { autonomy ->
                 mutableState.update { it.copy(annotationDisplay = autonomy.annotationDisplay,
+                    annotationOpenTrigger = autonomy.annotationOpenTrigger,
+                    annotationGenerationMode = autonomy.annotationGenerationMode,
                     inlineNoteBarColor = autonomy.inlineNoteBarColor,
                     inlineNoteFontScale = autonomy.inlineNoteFontScale,
                     annotationLimits = autonomy.annotationLimitsFor(bookId), annotationAppendCount = autonomy.annotationAppendCount) }
@@ -296,6 +301,16 @@ class ReaderViewModel @Inject constructor(
     fun setAnnotationDisplay(display: AnnotationDisplay) {
         if (mutableState.value.annotationDisplay == display) return
         viewModelScope.launch { settingsRepository.setAnnotationDisplay(display) }
+    }
+
+    fun setAnnotationOpenTrigger(trigger: AnnotationOpenTrigger) {
+        if (mutableState.value.annotationOpenTrigger == trigger) return
+        viewModelScope.launch { settingsRepository.setAnnotationOpenTrigger(trigger) }
+    }
+
+    fun setAnnotationGenerationMode(mode: AnnotationGenerationMode) {
+        if (mutableState.value.annotationGenerationMode == mode) return
+        viewModelScope.launch { settingsRepository.setAnnotationGenerationMode(mode) }
     }
 
     fun setInlineNoteBarColor(color: String) {
@@ -1360,7 +1375,7 @@ class ReaderViewModel @Inject constructor(
         contentController.spreadMode && contentController.hasNextSpread() &&
             contentController.nextSpread().toList().filterIsInstance<RenderPage.Laid>().any {
                 it.chapterIndex == chapterIndex && charOffset >= it.page.chapterPosition &&
-                    charOffset < it.page.chapterPosition + it.page.charLength
+                    charOffset < it.page.drawnSourceEnd()
             }
 
     fun focusReadingPosition(chapterIndex: Int, charOffset: Int) {

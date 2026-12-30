@@ -116,45 +116,66 @@ internal class PreparedAnnotationContext(
 ) {
     suspend fun forParagraph(body: String, paragraph: ProactiveAnnotationParagraph, budgetChars: Int): AnnotationReadingContext =
         withContext(Dispatchers.Default) {
-            val context = currentCoroutineContext()
             val budget = budgetChars.coerceIn(ProactiveAnnotationContextSettings.MIN_CHARS, ProactiveAnnotationContextSettings.MAX_CHARS)
             val target = body.substring(paragraph.start, paragraph.end)
             // Target is repeated for reliable quote grounding. Its two copies both consume budget.
             val backgroundBudget = ((budget - target.length * 2).coerceAtLeast(0) * 0.45).toInt()
             val query = ProactiveAnnotationParagraphs.prefix(body, paragraph, target.length + 400)
-            val leaves = outlines.map { it.leaf }
-            val routed = (selectChapters?.invoke(query) ?: StoryMap.route(leaves, query)).toSet()
-            // Also search unindexed chapters; the absence of a chapter abstract isn't evidence.
-            val indexed = leaves.mapTo(hashSetOf()) { it.chapter }
-            val focus = if (loadRouted != null)
-                loadRouted.invoke(routed.toList(),query)
-                else if (routed.isEmpty()) candidates else candidates.filter { it.chapterIndex in routed || it.chapterIndex !in indexed }
-            val routeHits = Bm25LexicalRecall.rank(focus, query, 48) { context.ensureActive() }
-            val ranked = when {
-                routeHits.isEmpty() && loadRouted != null && routed.isNotEmpty() ->
-                    Bm25LexicalRecall.rank(loadRouted.invoke(emptyList(),query),query,48) { context.ensureActive() }
-                routeHits.isEmpty() && focus.size<candidates.size ->
-                    Bm25LexicalRecall.rank(candidates, query, 48) { context.ensureActive() }
-                else -> routeHits
-            }
-            val best = ranked.firstOrNull()?.lexicalScore ?: 0.0
-            val hits = RetrievalSelection.select(
-                ranked.filter { (it.lexicalScore ?: 0.0) >= best * 0.35 },
-                topK = 12, maxPerChapter = 2, literalKeys = emptySet(), literalReserve = 0
-            ).selected
-            fun chapterLabel(index: Int): String = "第 "+ (index + 1) + " 章" +
-                titles[index]?.takeIf { it.isNotBlank() }?.let { "「" + it.take(80) + "」" }.orEmpty()
-            val chronology = StoryMap.spine(leaves, maxOf(titles.keys.maxOrNull() ?: -1, leaves.maxOfOrNull { it.chapter } ?: -1), backgroundBudget * 3 / 5 - 12)
-            val summaries = if (chronology.isBlank()) "" else "梗概（以原文为准）：\n" + chronology
-            val snippets = packAnnotationBackground(hits.map {
-                chapterLabel(it.chapterIndex) + "原文（偏移 ${it.startCharOffset}）：\n" + it.text
-            }, (backgroundBudget - summaries.length - 2).coerceAtLeast(0))
-            val warning = if (partial) "前文检索只覆盖部分正文；未命中不代表书中没有。"
-                else if (loadRouted != null) "前文原文按相关线索选取；未命中不代表书中没有。" else ""
-            val background = packAnnotationBackground(listOf(warning, summaries, snippets), backgroundBudget)
+            val background = buildBackground(query, backgroundBudget)
             val prefix = ProactiveAnnotationParagraphs.prefix(body, paragraph, budget - target.length - background.length)
             AnnotationReadingContext(prefix, target, background)
         }
+
+    /** 整章共享的前文资料：供「缓存逐段」与「整章一次」复用，保证同一章内背景字节级稳定。 */
+    suspend fun forChapterShared(
+        body: String,
+        startAt: Int,
+        budgetChars: Int,
+        backgroundRatio: Double = 0.35
+    ): String = withContext(Dispatchers.Default) {
+        val budget = budgetChars.coerceIn(ProactiveAnnotationContextSettings.MIN_CHARS, ProactiveAnnotationContextSettings.MAX_CHARS)
+        val backgroundBudget = (budget * backgroundRatio).toInt().coerceAtLeast(0)
+        if (backgroundBudget <= 0 || body.isEmpty()) return@withContext ""
+        val from = startAt.coerceIn(0, body.length)
+        var end = minOf(from + 1_200, body.length)
+        if (end < body.length && end > 0 && body[end - 1].isHighSurrogate() && body[end].isLowSurrogate()) end--
+        val query = body.substring(from, end).ifBlank { body.take(1_200) }
+        buildBackground(query, backgroundBudget)
+    }
+
+    private suspend fun buildBackground(query: String, backgroundBudget: Int): String {
+        val context = currentCoroutineContext()
+        val leaves = outlines.map { it.leaf }
+        val routed = (selectChapters?.invoke(query) ?: StoryMap.route(leaves, query)).toSet()
+        // Also search unindexed chapters; the absence of a chapter abstract isn't evidence.
+        val indexed = leaves.mapTo(hashSetOf()) { it.chapter }
+        val focus = if (loadRouted != null)
+            loadRouted.invoke(routed.toList(), query)
+        else if (routed.isEmpty()) candidates else candidates.filter { it.chapterIndex in routed || it.chapterIndex !in indexed }
+        val routeHits = Bm25LexicalRecall.rank(focus, query, 48) { context.ensureActive() }
+        val ranked = when {
+            routeHits.isEmpty() && loadRouted != null && routed.isNotEmpty() ->
+                Bm25LexicalRecall.rank(loadRouted.invoke(emptyList(), query), query, 48) { context.ensureActive() }
+            routeHits.isEmpty() && focus.size < candidates.size ->
+                Bm25LexicalRecall.rank(candidates, query, 48) { context.ensureActive() }
+            else -> routeHits
+        }
+        val best = ranked.firstOrNull()?.lexicalScore ?: 0.0
+        val hits = RetrievalSelection.select(
+            ranked.filter { (it.lexicalScore ?: 0.0) >= best * 0.35 },
+            topK = 12, maxPerChapter = 2, literalKeys = emptySet(), literalReserve = 0
+        ).selected
+        fun chapterLabel(index: Int): String = "第 " + (index + 1) + " 章" +
+            titles[index]?.takeIf { it.isNotBlank() }?.let { "「" + it.take(80) + "」" }.orEmpty()
+        val chronology = StoryMap.spine(leaves, maxOf(titles.keys.maxOrNull() ?: -1, leaves.maxOfOrNull { it.chapter } ?: -1), backgroundBudget * 3 / 5 - 12)
+        val summaries = if (chronology.isBlank()) "" else "梗概（以原文为准）：\n" + chronology
+        val snippets = packAnnotationBackground(hits.map {
+            chapterLabel(it.chapterIndex) + "原文（偏移 ${it.startCharOffset}）：\n" + it.text
+        }, (backgroundBudget - summaries.length - 2).coerceAtLeast(0))
+        val warning = if (partial) "前文检索只覆盖部分正文；未命中不代表书中没有。"
+        else if (loadRouted != null) "前文原文按相关线索选取；未命中不代表书中没有。" else ""
+        return packAnnotationBackground(listOf(warning, summaries, snippets), backgroundBudget)
+    }
 }
 
 /** Clip on a UTF-16 boundary; labels and separators count against the same reading budget. */

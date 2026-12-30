@@ -96,7 +96,13 @@ internal fun ReaderAnnotationActions(
     barColor: String = com.mozhi.reader.core.datastore.InlineNoteBarColors.SOFT,
     onSetBarColor: (String) -> Unit = {},
     inlineNoteFontScale: Float = com.mozhi.reader.core.datastore.DEFAULT_INLINE_NOTE_FONT_SCALE,
-    onSetInlineNoteFontScale: (Float) -> Unit = {}
+    onSetInlineNoteFontScale: (Float) -> Unit = {},
+    openTrigger: com.mozhi.reader.core.datastore.AnnotationOpenTrigger =
+        com.mozhi.reader.core.datastore.AnnotationOpenTrigger.DOUBLE_TAP,
+    onSetOpenTrigger: (com.mozhi.reader.core.datastore.AnnotationOpenTrigger) -> Unit = {},
+    generationMode: com.mozhi.reader.core.datastore.AnnotationGenerationMode =
+        com.mozhi.reader.core.datastore.AnnotationGenerationMode.CHAPTER_BATCH,
+    onSetGenerationMode: (com.mozhi.reader.core.datastore.AnnotationGenerationMode) -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     val muted = palette?.muted ?: colors.onSurfaceVariant
@@ -179,6 +185,49 @@ internal fun ReaderAnnotationActions(
                                 onSelect = onSetInlineNoteFontScale,
                                 palette = palette
                             )
+                        }
+                        ReaderAnnotationChoices(
+                            R.string.annotation_open_trigger,
+                            com.mozhi.reader.core.datastore.AnnotationOpenTrigger.entries,
+                            openTrigger,
+                            onSetOpenTrigger,
+                            palette,
+                            scopeLabel = stringResource(R.string.annotation_upgrade_scope_global),
+                            footer = stringResource(R.string.annotation_open_trigger_hint)
+                        ) { option ->
+                            when (option) {
+                                com.mozhi.reader.core.datastore.AnnotationOpenTrigger.DOUBLE_TAP ->
+                                    R.string.annotation_open_trigger_double_tap
+                                com.mozhi.reader.core.datastore.AnnotationOpenTrigger.SINGLE_TAP ->
+                                    R.string.annotation_open_trigger_single_tap
+                            }
+                        }
+                        ReaderAnnotationChoices(
+                            R.string.annotation_generation_mode,
+                            com.mozhi.reader.core.datastore.AnnotationGenerationMode.entries,
+                            generationMode,
+                            onSetGenerationMode,
+                            palette,
+                            scopeLabel = stringResource(R.string.annotation_upgrade_scope_global),
+                            footer = stringResource(
+                                when (generationMode) {
+                                    com.mozhi.reader.core.datastore.AnnotationGenerationMode.CHAPTER_BATCH ->
+                                        R.string.annotation_generation_mode_batch_hint
+                                    com.mozhi.reader.core.datastore.AnnotationGenerationMode.CACHED_PER_PARAGRAPH ->
+                                        R.string.annotation_generation_mode_cached_hint
+                                    com.mozhi.reader.core.datastore.AnnotationGenerationMode.PER_PARAGRAPH ->
+                                        R.string.annotation_generation_mode_per_paragraph_hint
+                                }
+                            )
+                        ) { option ->
+                            when (option) {
+                                com.mozhi.reader.core.datastore.AnnotationGenerationMode.CHAPTER_BATCH ->
+                                    R.string.annotation_generation_mode_batch
+                                com.mozhi.reader.core.datastore.AnnotationGenerationMode.CACHED_PER_PARAGRAPH ->
+                                    R.string.annotation_generation_mode_cached
+                                com.mozhi.reader.core.datastore.AnnotationGenerationMode.PER_PARAGRAPH ->
+                                    R.string.annotation_generation_mode_per_paragraph
+                            }
                         }
                         ReaderAnnotationChoices(
                             R.string.annotation_upgrade_preparation,

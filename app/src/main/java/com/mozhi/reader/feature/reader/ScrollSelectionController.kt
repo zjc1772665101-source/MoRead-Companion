@@ -8,6 +8,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.mozhi.reader.feature.reader.engine.drawnSourceEnd
 import com.mozhi.reader.feature.reader.engine.hitTextPos
 import com.mozhi.reader.feature.reader.engine.selectionBodyRange
 import com.mozhi.reader.feature.reader.engine.selectionRects
@@ -116,7 +117,7 @@ internal class ScrollSelectionController(
 
     private fun endpointGeometry(chapterIndex: Int, offset: Int, startSide: Boolean): Endpoint? {
         holder.visiblePages(chapterIndex).forEach { visible ->
-            val pageEnd = visible.page.chapterPosition + visible.page.charLength
+            val pageEnd = visible.page.drawnSourceEnd()
             if (offset !in visible.page.chapterPosition until pageEnd) return@forEach
             val pos = visible.page.textPosAtBodyOffset(offset) ?: return@forEach
             val line = visible.page.lines[pos.lineIndex]

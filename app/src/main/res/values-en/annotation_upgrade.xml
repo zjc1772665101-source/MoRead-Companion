@@ -16,6 +16,17 @@
     <string name="annotation_upgrade_display_expanded">Full inline</string>
     <string name="annotation_upgrade_display_collapsed">Marks only</string>
     <string name="annotation_upgrade_display_hint">Inline notes typeset short companion remarks between paragraphs without covering text. Marks only keeps highlights and opens a swipeable card away from the line.</string>
+    <string name="annotation_open_trigger">Open annotations</string>
+    <string name="annotation_open_trigger_double_tap">Double-tap</string>
+    <string name="annotation_open_trigger_single_tap">Single-tap</string>
+    <string name="annotation_open_trigger_hint">Double-tap highlights or inline notes to open discussions without triggering them while turning pages. Taps outside notes respond immediately.</string>
+    <string name="annotation_generation_mode">Generation mode</string>
+    <string name="annotation_generation_mode_batch">Whole chapter</string>
+    <string name="annotation_generation_mode_cached">Cached per-para</string>
+    <string name="annotation_generation_mode_per_paragraph">Per paragraph</string>
+    <string name="annotation_generation_mode_batch_hint">Generate a chapter’s notes in one model call to minimize token usage. Notes still appear as you reach each passage.</string>
+    <string name="annotation_generation_mode_cached_hint">Generates per paragraph without spoilers while keeping a stable system and chapter prefix to maximize prompt-cache savings.</string>
+    <string name="annotation_generation_mode_per_paragraph_hint">Retrieves prior context and calls the model separately for each note. Highest context precision, highest token cost.</string>
     <string name="annotation_inline_bar_color">Note bar color</string>
     <string name="annotation_inline_bar_soft">Soft</string>
     <string name="annotation_inline_bar_accent">Accent</string>

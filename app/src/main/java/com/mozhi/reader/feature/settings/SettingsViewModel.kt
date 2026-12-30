@@ -366,6 +366,14 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { readerSettingsRepository.setAnnotationDisplay(display) }
     }
 
+    fun setAnnotationOpenTrigger(trigger: com.mozhi.reader.core.datastore.AnnotationOpenTrigger) {
+        viewModelScope.launch { readerSettingsRepository.setAnnotationOpenTrigger(trigger) }
+    }
+
+    fun setAnnotationGenerationMode(mode: com.mozhi.reader.core.datastore.AnnotationGenerationMode) {
+        viewModelScope.launch { readerSettingsRepository.setAnnotationGenerationMode(mode) }
+    }
+
     fun setInlineNoteBarColor(color: String) {
         viewModelScope.launch { readerSettingsRepository.setInlineNoteBarColor(color) }
     }

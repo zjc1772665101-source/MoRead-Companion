@@ -80,14 +80,17 @@ internal data class ProactiveBookPolicy(
     val cadence: com.mozhi.reader.core.datastore.LiveCadence = com.mozhi.reader.core.datastore.LiveCadence.BALANCED,
     val decisionCap: Int = cadence.maxDecisions,
     val decisionPause: Long = cadence.pauseMs,
-    val priorChapterLimit: Int? = null
+    val priorChapterLimit: Int? = null,
+    val generationMode: com.mozhi.reader.core.datastore.AnnotationGenerationMode =
+        com.mozhi.reader.core.datastore.AnnotationGenerationMode.CHAPTER_BATCH
 )
 
 internal fun CompanionAutonomySettings.policyFor(bookId: Long, personaId: Long?) = ProactiveBookPolicy(
     annotationEnabledFor(bookId), annotationPersonasFor(personaId), annotationLimitsFor(bookId).copy(dailyMax = todayCap(bookId, false)).normalized(),
     annotationVoiceFor(bookId), annotationImageFor(bookId), annotationPrompts.filter { it.enabled },
     annotationInterplay && annotationPersonasFor(personaId).size > 1,
-    annotationLiveDecision, liveCadence, todayCap(bookId, true), decisionPause, annotationContextBoundaries[bookId]
+    annotationLiveDecision, liveCadence, todayCap(bookId, true), decisionPause, annotationContextBoundaries[bookId],
+    generationMode = annotationGenerationMode
 )
 
 /** One worker for the entire process. Queue is bounded to six chapters of the visible book. */
@@ -729,7 +732,9 @@ class ProactiveAnnotationScheduler @Inject constructor(
                             candidateIdentity,
                             initial.decisionCap,
                             System.currentTimeMillis(), initial.decisionPause) && readerContextValid()
-                    } }),
+                    } },
+                    generationMode = initial.generationMode,
+                    maxNewAnnotations = share),
                 allowance = { allowance() },
                 recordMedia = { voices, images ->
                     check(valid()) { "generation_context_changed_before_media_charge" }
@@ -738,7 +743,7 @@ class ProactiveAnnotationScheduler @Inject constructor(
                 imageFailed = { runCatching { quota.recordImageFailure() } },
                 commit = { row, end, illustration ->
                     // Finish a paid paragraph before yielding to a newly entered chapter.
-                    if (end in done || allowance(preferCurrent = false) == null) false
+                    if ((manual == null && end in done) || allowance(preferCurrent = false) == null) false
                     else {
                         // Source validation, SHA, DataStore and JSON encoding are outside SQLite's write lock.
                         val updated = job.copy(doneParagraphEnds = Json.encodeToString((done + end).sorted()), updatedAt = System.currentTimeMillis())

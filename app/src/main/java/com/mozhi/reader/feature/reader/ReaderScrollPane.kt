@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -104,7 +105,9 @@ internal fun ReaderScrollPane(
     readTrackingEnabled: Boolean = true,
     modifier: Modifier = Modifier,
     /** 页眉页脚可选显示书名。 */
-    bookTitle: String = ""
+    bookTitle: String = "",
+    annotationOpenTrigger: com.mozhi.reader.core.datastore.AnnotationOpenTrigger =
+        com.mozhi.reader.core.datastore.AnnotationOpenTrigger.DOUBLE_TAP
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -118,6 +121,27 @@ internal fun ReaderScrollPane(
     val flingDecay = rememberSplineBasedDecay<Float>()
     val visiblePagesCallback by androidx.compose.runtime.rememberUpdatedState(onVisiblePagesDrawn)
     val trackVisibleRead by androidx.compose.runtime.rememberUpdatedState(readTrackingEnabled)
+    val openTrigger by rememberUpdatedState(annotationOpenTrigger)
+    val latestSettings by rememberUpdatedState(settings)
+    val latestOnAnnotationClick by rememberUpdatedState(onAnnotationClick)
+    val latestOnIllustrationClick by rememberUpdatedState(onIllustrationClick)
+    val latestOnLinkClick by rememberUpdatedState(onLinkClick)
+    val latestOnDictionaryLookup by rememberUpdatedState(onDictionaryLookup)
+    val latestOnTapAction by rememberUpdatedState(onTapAction)
+    val latestOnCenterTap by rememberUpdatedState(onCenterTap)
+    val latestEnabled by rememberUpdatedState(enabled)
+    val annotationTapDispatcher = remember(scope, density) {
+        AnnotationTapDispatcher(
+            scope = scope,
+            doubleTapSlopPx = with(density) { AnnotationTapDispatcher.DEFAULT_DOUBLE_TAP_SLOP_DP.dp.toPx() }
+        )
+    }
+    DisposableEffect(annotationTapDispatcher) {
+        onDispose { annotationTapDispatcher.cancel() }
+    }
+    LaunchedEffect(enabled, annotationOpenTrigger) {
+        annotationTapDispatcher.cancel()
+    }
     var frameTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(readTrackingEnabled) {
@@ -131,6 +155,7 @@ internal fun ReaderScrollPane(
         ScrollSelectionController(
             holder = holder,
             onSelectionStarted = {
+                annotationTapDispatcher.cancel()
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             },
             onSelectionChanged = { frameTick++ }
@@ -296,6 +321,7 @@ internal fun ReaderScrollPane(
     DisposableEffect(controller) {
         registerContentHook { relativePosition ->
             if (relativePosition == 0) {
+                annotationTapDispatcher.cancel()
                 selection.clear()
                 holder.onContentRefreshed()
             }
@@ -367,6 +393,7 @@ internal fun ReaderScrollPane(
                     val handleGrabRadius = 24.dp.toPx()
                     awaitEachGesture {
                         val down = awaitFirstDown()
+                        annotationTapDispatcher.onPointerDown(down.position)
                         val interruptedFling = holder.flinging
                         holder.interruptScroll()
                         val hadSelection = selection.isActive
@@ -384,6 +411,8 @@ internal fun ReaderScrollPane(
                         var lastY = down.position.y
                         var lastUptime = down.uptimeMillis
                         var boundaryHit: PageTurnDirection? = null
+                        var released = false
+                        try {
                         while (true) {
                             val event = if (
                                 !longPressFired && !slopCrossed && !hadSelection && !selecting
@@ -401,6 +430,7 @@ internal fun ReaderScrollPane(
                                 }
                                 val image = holder.imageAt(upPosition)
                                 if (translation != null || image != null) {
+                                    annotationTapDispatcher.cancel()
                                     selection.clear()
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     if (translation != null) onTranslationLongPress(translation)
@@ -418,7 +448,10 @@ internal fun ReaderScrollPane(
                             val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                             upPosition = change.position
                             lastUptime = change.uptimeMillis
-                            if (!change.pressed) break
+                            if (!change.pressed) {
+                                released = true
+                                break
+                            }
                             if (change.positionChanged()) {
                                 if (selecting) {
                                     selection.drag(change.position)
@@ -431,6 +464,7 @@ internal fun ReaderScrollPane(
                                     deltaX * deltaX + deltaY * deltaY > slop * slop
                                 ) {
                                     slopCrossed = true
+                                    annotationTapDispatcher.cancel()
                                     onScrollSupersedesNavigation()
                                     holder.dragging = true
                                     // 起步吃掉 slop：从跨过阈值那一刻起内容一比一跟手。
@@ -447,10 +481,12 @@ internal fun ReaderScrollPane(
                             }
                         }
                         if (selecting) {
+                            annotationTapDispatcher.cancel()
                             selection.end()
                             return@awaitEachGesture
                         }
                         if (slopCrossed) {
+                            annotationTapDispatcher.cancel()
                             holder.dragging = false
                             holder.syncPosition()
                             frameTick++
@@ -462,49 +498,69 @@ internal fun ReaderScrollPane(
                             return@awaitEachGesture
                         }
                         holder.dragging = false
-                        if (hadSelection || longPressFired) return@awaitEachGesture
-                        // 纯点击：先批注热区，再左右滚屏分区，最后中央呼出 chrome。
+                        if (hadSelection || longPressFired) {
+                            annotationTapDispatcher.cancel()
+                            return@awaitEachGesture
+                        }
+                        } finally {
+                            if (!released) annotationTapDispatcher.cancel()
+                        }
+                        // 纯点击：先插图按钮，再批注热区（默认双击），最后 links/查词/左右滚屏/中央 chrome。
                         val illustrationIds = holder.illustrationIdsAt(upPosition)
                         if (illustrationIds.isNotEmpty()) {
+                            annotationTapDispatcher.cancel()
                             selection.clear()
-                            onIllustrationClick(illustrationIds)
+                            latestOnIllustrationClick(illustrationIds)
                             return@awaitEachGesture
+                        }
+                        fun performNonAnnotationTap() {
+                            holder.linkAt(upPosition)?.let { link ->
+                                selection.clear()
+                                latestOnLinkClick(link)
+                                return
+                            }
+                            val currentSettings = latestSettings
+                            if (currentSettings.englishLearningEnabled && currentSettings.wordAnnotationMode == com.mozhi.reader.core.dictionary.WordAnnotationMode.POPUP && !interruptedFling) {
+                                holder.englishWordAt(upPosition)?.takeIf { hit -> currentSettings.vocabulary.any {
+                                    !it.learned && it.word == com.mozhi.reader.core.dictionary.EnglishWords.normalize(hit.word)
+                                } }?.let { latestOnDictionaryLookup(it); return }
+                            }
+                            val pageStep = holder.viewportHeight * PAGE_STEP_FRACTION
+                            val customAction = currentSettings.tapZones?.actionAt(upPosition.x, upPosition.y,
+                                size.width.toFloat(), size.height.toFloat())
+                            if (customAction != null) {
+                                when (customAction) {
+                                    com.mozhi.reader.core.datastore.ReaderTapAction.PREVIOUS_PAGE -> animateScrollBy(-pageStep)
+                                    com.mozhi.reader.core.datastore.ReaderTapAction.NEXT_PAGE -> animateScrollBy(pageStep)
+                                    com.mozhi.reader.core.datastore.ReaderTapAction.NONE -> Unit
+                                    else -> if (!interruptedFling) latestOnTapAction(customAction)
+                                }
+                                return
+                            }
+                            val fraction = upPosition.x / size.width.coerceAtLeast(1)
+                            when {
+                                fraction < PREV_TAP_ZONE -> animateScrollBy(-pageStep)
+                                fraction > NEXT_TAP_ZONE -> animateScrollBy(pageStep)
+                                !interruptedFling -> latestOnCenterTap()
+                                else -> Unit
+                            }
                         }
                         val annotationIds = holder.annotationIdsAt(upPosition)
-                        if (annotationIds.isNotEmpty()) {
-                            selection.clear()
-                            onAnnotationClick(annotationIds)
-                            return@awaitEachGesture
-                        }
-                        holder.linkAt(upPosition)?.let { link ->
-                            selection.clear()
-                            onLinkClick(link)
-                            return@awaitEachGesture
-                        }
-                        if (settings.englishLearningEnabled && settings.wordAnnotationMode == com.mozhi.reader.core.dictionary.WordAnnotationMode.POPUP && !interruptedFling) {
-                            holder.englishWordAt(upPosition)?.takeIf { hit -> settings.vocabulary.any {
-                                !it.learned && it.word == com.mozhi.reader.core.dictionary.EnglishWords.normalize(hit.word)
-                            } }?.let { onDictionaryLookup(it); return@awaitEachGesture }
-                        }
-                        val pageStep = holder.viewportHeight * PAGE_STEP_FRACTION
-                        val customAction = settings.tapZones?.actionAt(upPosition.x, upPosition.y,
-                            size.width.toFloat(), size.height.toFloat())
-                        if (customAction != null) {
-                            when (customAction) {
-                                com.mozhi.reader.core.datastore.ReaderTapAction.PREVIOUS_PAGE -> animateScrollBy(-pageStep)
-                                com.mozhi.reader.core.datastore.ReaderTapAction.NEXT_PAGE -> animateScrollBy(pageStep)
-                                com.mozhi.reader.core.datastore.ReaderTapAction.NONE -> Unit
-                                else -> if (!interruptedFling) onTapAction(customAction)
+                        annotationTapDispatcher.dispatch(
+                            trigger = openTrigger,
+                            position = upPosition,
+                            annotationIds = annotationIds,
+                            bypassDoubleTap = interruptedFling,
+                            onOpenAnnotation = { ids ->
+                                selection.clear()
+                                latestOnAnnotationClick(ids)
+                            },
+                            onFallback = {
+                                if (latestEnabled && !holder.dragging && !selection.isActive) {
+                                    performNonAnnotationTap()
+                                }
                             }
-                            return@awaitEachGesture
-                        }
-                        val fraction = upPosition.x / size.width.coerceAtLeast(1)
-                        when {
-                            fraction < PREV_TAP_ZONE -> animateScrollBy(-pageStep)
-                            fraction > NEXT_TAP_ZONE -> animateScrollBy(pageStep)
-                            !interruptedFling -> onCenterTap()
-                            else -> Unit
-                        }
+                        )
                     }
                 }
                 .drawBehind {

@@ -160,3 +160,68 @@ fun TextPage.inlineNoteIdsAt(x: Float, y: Float): List<Long> =
         val end = line.columns.lastOrNull()?.end ?: line.startX
         x >= line.startX - 12f && x <= end + 16f
     }?.inlineNoteIds.orEmpty()
+
+/**
+ * 判断一条伴读批注的来源边界是否完全落在本段及之前（不超过锚定段落的换行结尾）。
+ *
+ * 纸书式夹批永远排在所评段落正下方；对于自包含的段内批注，读者看到夹批前必然已读完整个锚定段落，
+ * 天然不剧透。将其直接纳入章节预排可彻底切断“可见前沿变化→夹批展开挤走后段→可见前沿回退→
+ * 夹批收起”的震荡闭环，并避免翻页落地后才重排顶开正文。
+ */
+internal fun isParagraphSelfContainedAnnotation(
+    annotation: com.mozhi.reader.core.database.entity.AnnotationEntity,
+    chapterSourceBody: String?
+): Boolean {
+    if (annotation.proactiveJobId == null) return true
+    val scopeChapter = annotation.sourceScopeChapterIndex ?: return false
+    val scopeOffset = annotation.sourceScopeCharOffset ?: return false
+    if (scopeChapter < 0 || scopeOffset < 0) return false
+    if (scopeChapter < annotation.chapterIndex) return true
+    if (scopeChapter > annotation.chapterIndex) return false
+    val body = chapterSourceBody ?: return false
+    if (body.isEmpty()) return false
+    val anchor = (annotation.endCharOffset - 1)
+        .coerceAtLeast(annotation.startCharOffset)
+        .coerceIn(0, body.lastIndex)
+    val paragraphEnd = body.indexOf('\n', anchor).let { if (it < 0) body.length else it }
+    return scopeOffset <= paragraphEnd
+}
+
+/**
+ * 筛选可排入段间夹批的批注集合，并对少数跨段引用后文的主动批注做同页单调锁存：
+ * 只要用户停留在同一页（或继续向前翻页）而非退回更早位置，已合法展开的跨段夹批不会因
+ * 自身排版挤走页尾行而反悔收起。
+ */
+internal class InlineNoteAdmission {
+    private var chapter = Int.MIN_VALUE
+    private var lastAnchorOffset = 0
+    private val latchedIds = HashSet<Long>()
+
+    fun admit(
+        annotations: List<com.mozhi.reader.core.database.entity.AnnotationEntity>,
+        currentChapter: Int,
+        currentCharOffset: Int,
+        readFrontier: com.mozhi.reader.core.retrieval.ReadingScope,
+        chapterSourceBody: (Int) -> String?
+    ): List<com.mozhi.reader.core.database.entity.AnnotationEntity> {
+        if (currentChapter != chapter || currentCharOffset < lastAnchorOffset) {
+            chapter = currentChapter
+            latchedIds.clear()
+        }
+        lastAnchorOffset = currentCharOffset
+        val presentIds = annotations.mapTo(HashSet()) { it.id }
+        latchedIds.retainAll(presentIds)
+        return annotations.filter { note ->
+            if (note.personaId == null || note.note.isBlank()) return@filter false
+            if (isParagraphSelfContainedAnnotation(note, chapterSourceBody(note.chapterIndex))) {
+                return@filter true
+            }
+            if (com.mozhi.reader.core.retrieval.AnnotationVisibility.isVisible(note, readFrontier)) {
+                latchedIds += note.id
+                true
+            } else {
+                note.id in latchedIds
+            }
+        }
+    }
+}

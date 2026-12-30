@@ -102,7 +102,9 @@ internal fun ReaderPane(
     readTrackingEnabled: Boolean = true,
     modifier: Modifier = Modifier,
     /** 页眉页脚可选显示书名。 */
-    bookTitle: String = ""
+    bookTitle: String = "",
+    annotationOpenTrigger: com.mozhi.reader.core.datastore.AnnotationOpenTrigger =
+        com.mozhi.reader.core.datastore.AnnotationOpenTrigger.DOUBLE_TAP
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -129,6 +131,24 @@ internal fun ReaderPane(
         viewport.width.toFloat(), viewport.height.toFloat(), with(density) { SpreadLayoutPolicy.GUTTER_DP.dp.toPx() }
     ) else null
     val visiblePagesCallback by androidx.compose.runtime.rememberUpdatedState(onVisiblePagesDrawn)
+    val openTrigger by rememberUpdatedState(annotationOpenTrigger)
+    val latestSettings by rememberUpdatedState(settings)
+    val latestOnAnnotationClick by rememberUpdatedState(onAnnotationClick)
+    val latestOnIllustrationClick by rememberUpdatedState(onIllustrationClick)
+    val latestOnLinkClick by rememberUpdatedState(onLinkClick)
+    val latestOnDictionaryLookup by rememberUpdatedState(onDictionaryLookup)
+    val latestOnTapAction by rememberUpdatedState(onTapAction)
+    val latestOnCenterTap by rememberUpdatedState(onCenterTap)
+    val latestEnabled by rememberUpdatedState(enabled)
+    val annotationTapDispatcher = remember(scope, density) {
+        AnnotationTapDispatcher(
+            scope = scope,
+            doubleTapSlopPx = with(density) { AnnotationTapDispatcher.DEFAULT_DOUBLE_TAP_SLOP_DP.dp.toPx() }
+        )
+    }
+    DisposableEffect(annotationTapDispatcher) {
+        onDispose { annotationTapDispatcher.cancel() }
+    }
     // The first bitmap can be drawn before the entry transition/lifecycle permits read tracking.
     // Enabling the callback alone does not invalidate drawBehind, so the read watermark (and AI
     // notes filtered by it) used to remain stale until a page turn caused another draw.
@@ -138,8 +158,12 @@ internal fun ReaderPane(
     LaunchedEffect(spreadMode) { onSpreadModeChanged(spreadMode) }
     val selection = remember(controller) {
         ReaderSelectionController(controller, holder) {
+            annotationTapDispatcher.cancel()
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         }
+    }
+    LaunchedEffect(enabled, annotationOpenTrigger) {
+        annotationTapDispatcher.cancel()
     }
 
     val refreshQueue = remember(controller, holder) { PageWindowRefreshQueue() }
@@ -177,12 +201,16 @@ internal fun ReaderPane(
                 }
 
                 override fun onTurnStarted(direction: PageTurnDirection) {
+                    annotationTapDispatcher.cancel()
+                    controller.setTurnInProgress(true)
                     holder.startTurn()
                 }
 
                 override fun onTurnFinished() {
-                    refreshQueue.finishTurn()?.let { relativePosition ->
-                        holder.refresh(relativePosition)
+                    val deferred = refreshQueue.finishTurn()
+                    val refreshedCurrent = controller.setTurnInProgress(false)
+                    if (deferred != null && !refreshedCurrent) {
+                        holder.refresh(deferred)
                         frameTick++
                     }
                 }
@@ -351,12 +379,16 @@ internal fun ReaderPane(
 
     DisposableEffect(controller) {
         registerContentHook { relativePosition ->
-            if (relativePosition == 0 && !selection.consumePreservedPageChange()) selection.clear()
+            if (relativePosition == 0) {
+                annotationTapDispatcher.cancel()
+                if (!selection.consumePreservedPageChange()) selection.clear()
+            }
             refreshSafely(relativePosition)
         }
         onDispose {
             registerContentHook(null)
             driver.cancelActiveTurn()
+            controller.setTurnInProgress(false)
             // The reader entry still owns this cache while chat is on top. Drop UI callbacks,
             // not full-screen bitmaps/typesetting; ViewModel.onCleared releases the resources.
             holder.detach()
@@ -443,49 +475,65 @@ internal fun ReaderPane(
                         }
                         bookmarkFeedback.progress = progress
                     },
-                    onAddBookmark = { addBookmark() }
+                    onAddBookmark = { addBookmark() },
+                    onPointerDown = { annotationTapDispatcher.onPointerDown(it) },
+                    onGestureCancel = { annotationTapDispatcher.cancel() }
                 ) { position, fromAbort ->
                     val illustrationIds = holder.illustrationIdsAt(position)
                     if (illustrationIds.isNotEmpty()) {
+                        annotationTapDispatcher.cancel()
                         selection.clear()
-                        onIllustrationClick(illustrationIds)
+                        latestOnIllustrationClick(illustrationIds)
                         return@readerPageTouch
+                    }
+                    fun performNonAnnotationTap() {
+                        holder.linkAt(position)?.let { link ->
+                            selection.clear()
+                            latestOnLinkClick(link)
+                            return
+                        }
+                        val currentSettings = latestSettings
+                        if (currentSettings.englishLearningEnabled && currentSettings.wordAnnotationMode == com.mozhi.reader.core.dictionary.WordAnnotationMode.POPUP && !fromAbort) {
+                            holder.englishWordAt(position)?.takeIf { hit -> currentSettings.vocabulary.any {
+                                !it.learned && it.word == com.mozhi.reader.core.dictionary.EnglishWords.normalize(hit.word)
+                            } }?.let { latestOnDictionaryLookup(it); return }
+                        }
+                        val customAction = currentSettings.tapZones?.actionAt(position.x, position.y,
+                            holder.viewWidth.toFloat(), holder.viewHeight.toFloat())
+                        if (customAction != null) {
+                            when (customAction) {
+                                com.mozhi.reader.core.datastore.ReaderTapAction.PREVIOUS_PAGE -> driver.turnByTap(PageTurnDirection.PREVIOUS)
+                                com.mozhi.reader.core.datastore.ReaderTapAction.NEXT_PAGE -> driver.turnByTap(PageTurnDirection.NEXT)
+                                com.mozhi.reader.core.datastore.ReaderTapAction.NONE -> Unit
+                                else -> if (!fromAbort) latestOnTapAction(customAction)
+                            }
+                            return
+                        }
+                        val tapDirection = readerTapDirection(
+                            if (rightToLeft()) holder.viewWidth - position.x else position.x,
+                            holder.viewWidth.toFloat(), holder.spread,
+                            minimumChromeWidthPx = with(density) { SpreadLayoutPolicy.CHROME_TOUCH_DP.dp.toPx() }
+                        )
+                        if (tapDirection != null) driver.turnByTap(tapDirection)
+                        // Legado suppresses only the chrome action after an aborted settle.
+                        else if (!fromAbort) latestOnCenterTap()
                     }
                     val annotationIds = holder.annotationIdsAt(position)
-                    if (annotationIds.isNotEmpty()) {
-                        selection.clear()
-                        onAnnotationClick(annotationIds)
-                        return@readerPageTouch
-                    }
-                    holder.linkAt(position)?.let { link ->
-                        selection.clear()
-                        onLinkClick(link)
-                        return@readerPageTouch
-                    }
-                    if (settings.englishLearningEnabled && settings.wordAnnotationMode == com.mozhi.reader.core.dictionary.WordAnnotationMode.POPUP && !fromAbort) {
-                        holder.englishWordAt(position)?.takeIf { hit -> settings.vocabulary.any {
-                            !it.learned && it.word == com.mozhi.reader.core.dictionary.EnglishWords.normalize(hit.word)
-                        } }?.let { onDictionaryLookup(it); return@readerPageTouch }
-                    }
-                    val customAction = settings.tapZones?.actionAt(position.x, position.y,
-                        holder.viewWidth.toFloat(), holder.viewHeight.toFloat())
-                    if (customAction != null) {
-                        when (customAction) {
-                            com.mozhi.reader.core.datastore.ReaderTapAction.PREVIOUS_PAGE -> driver.turnByTap(PageTurnDirection.PREVIOUS)
-                            com.mozhi.reader.core.datastore.ReaderTapAction.NEXT_PAGE -> driver.turnByTap(PageTurnDirection.NEXT)
-                            com.mozhi.reader.core.datastore.ReaderTapAction.NONE -> Unit
-                            else -> if (!fromAbort) onTapAction(customAction)
+                    annotationTapDispatcher.dispatch(
+                        trigger = openTrigger,
+                        position = position,
+                        annotationIds = annotationIds,
+                        bypassDoubleTap = fromAbort,
+                        onOpenAnnotation = { ids ->
+                            selection.clear()
+                            latestOnAnnotationClick(ids)
+                        },
+                        onFallback = {
+                            if (latestEnabled && !driver.isRunning && !selection.isActive) {
+                                performNonAnnotationTap()
+                            }
                         }
-                        return@readerPageTouch
-                    }
-                    val tapDirection = readerTapDirection(
-                        if (rightToLeft()) holder.viewWidth - position.x else position.x,
-                        holder.viewWidth.toFloat(), holder.spread,
-                        minimumChromeWidthPx = with(density) { SpreadLayoutPolicy.CHROME_TOUCH_DP.dp.toPx() }
                     )
-                    if (tapDirection != null) driver.turnByTap(tapDirection)
-                    // Legado suppresses only the chrome action after an aborted settle.
-                    else if (!fromAbort) onCenterTap()
                 }
                 .drawBehind {
                     frameTick // draw-phase read: content/style changes invalidate this scope

@@ -358,4 +358,32 @@ class AnnotationSettingsPersistenceTest {
             assertEquals(0.74f, restored.inlineNoteFontScale, 0.001f)
         } finally { scope.coroutineContext.job.cancelAndJoin() }
     }
+
+    @Test fun annotationOpenTriggerDefaultsToDoubleTapAndPersists() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = createStore("annotation-open-trigger.preferences_pb", scope)
+            val repo = ReaderSettingsRepository(store)
+            assertEquals(AnnotationOpenTrigger.DOUBLE_TAP, repo.companionAutonomySettings.first().annotationOpenTrigger)
+            repo.setAnnotationOpenTrigger(AnnotationOpenTrigger.SINGLE_TAP)
+            assertEquals(AnnotationOpenTrigger.SINGLE_TAP, ReaderSettingsRepository(store).companionAutonomySettings.first().annotationOpenTrigger)
+            repo.setAnnotationOpenTrigger(AnnotationOpenTrigger.DOUBLE_TAP)
+            assertEquals(AnnotationOpenTrigger.DOUBLE_TAP, ReaderSettingsRepository(store).companionAutonomySettings.first().annotationOpenTrigger)
+        } finally { scope.coroutineContext.job.cancelAndJoin() }
+    }
+
+    @Test fun annotationGenerationModeDefaultsToChapterBatchAndPersists() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = createStore("annotation-generation-mode.preferences_pb", scope)
+            val repo = ReaderSettingsRepository(store)
+            assertEquals(AnnotationGenerationMode.CHAPTER_BATCH, repo.companionAutonomySettings.first().annotationGenerationMode)
+            repo.setAnnotationGenerationMode(AnnotationGenerationMode.CACHED_PER_PARAGRAPH)
+            assertEquals(AnnotationGenerationMode.CACHED_PER_PARAGRAPH, ReaderSettingsRepository(store).companionAutonomySettings.first().annotationGenerationMode)
+            repo.setAnnotationGenerationMode(AnnotationGenerationMode.PER_PARAGRAPH)
+            assertEquals(AnnotationGenerationMode.PER_PARAGRAPH, ReaderSettingsRepository(store).companionAutonomySettings.first().annotationGenerationMode)
+            repo.setAnnotationGenerationMode(AnnotationGenerationMode.CHAPTER_BATCH)
+            assertEquals(AnnotationGenerationMode.CHAPTER_BATCH, ReaderSettingsRepository(store).companionAutonomySettings.first().annotationGenerationMode)
+        } finally { scope.coroutineContext.job.cancelAndJoin() }
+    }
 }

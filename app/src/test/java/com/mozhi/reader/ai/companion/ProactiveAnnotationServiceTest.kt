@@ -779,4 +779,245 @@ class ProactiveAnnotationServiceTest {
         assertEquals(listOf(second), rows.map { it.selectedText })
         coVerify(exactly = 1) { contextRepository.prepare(1, 3) }
     }
+
+    @Test fun chapterBatchGeneratesMultipleAnnotationsInASingleModelCallWithPerParagraphProvenance() = runTest {
+        val p1 = "第一段关于黎明的河岸，微风吹动芦苇，远处的雾渐渐散开。"
+        val p2 = "第二段她拾起那枚旧铜铃，想起多年前失落的信件与承诺。"
+        val p3 = "第三段天色忽然阴沉下来，石阶上的脚步声由远及近回荡着。"
+        val p4 = "第四段门被缓缓推开，屋内的油灯轻轻晃了一下照亮来人。"
+        val chapterBody = listOf(p1, p2, p3, p4).joinToString("\n")
+        val paragraphs = ProactiveAnnotationParagraphs.split(chapterBody)
+        val requests = mutableListOf<List<ChatMessage>>()
+        coEvery { client.chat(capture(requests), any()) } returns """
+            {"annotations":[
+              {"paragraph":1,"quote":"微风吹动芦苇，远处的雾渐渐散开","note":"开场氛围很克制。","style":"HIGHLIGHT"},
+              {"paragraph":1,"quote":"石阶上的脚步声由远及近回荡着","note":"转折前奏很紧。","style":"UNDERLINE"}
+            ]}
+        """.trimIndent()
+        val rows = mutableListOf<AnnotationEntity>()
+        val ends = mutableListOf<Int>()
+        val skipped = mutableSetOf<Int>()
+        val batchRequest = request.copy(
+            body = chapterBody,
+            candidateLimit = 4,
+            generationMode = com.mozhi.reader.core.datastore.AnnotationGenerationMode.CHAPTER_BATCH,
+            maxNewAnnotations = 4
+        )
+        val result = service.generateForChapter(
+            batchRequest,
+            { ProactiveAnnotationAllowance(true, maxAnnotations = 4, minAnnotations = 2) },
+            { _, _ -> },
+            { row, end, _ -> rows += row; ends += end; true },
+            skip = { skipped += it }
+        )
+        assertFalse(result.failed)
+        assertFalse(result.stopped)
+        assertFalse(result.hasMore)
+        assertEquals(1, requests.size)
+        assertEquals(2, rows.size)
+        assertEquals(listOf(paragraphs[0].end, paragraphs[2].end), ends)
+        assertEquals(ends, rows.map { it.sourceScopeCharOffset })
+        assertEquals(setOf(paragraphs[1].end, paragraphs[3].end), skipped)
+    }
+
+    @Test fun chapterBatchExplicitEmptyDoesNotFailAndSkipsCoveredParagraphs() = runTest {
+        val paragraphs = ProactiveAnnotationParagraphs.split(body)
+        val skipped = mutableSetOf<Int>()
+        coEvery { client.chat(any(), any()) } returns """{"annotations":[]}"""
+        val result = service.generateForChapter(
+            request.copy(generationMode = com.mozhi.reader.core.datastore.AnnotationGenerationMode.CHAPTER_BATCH),
+            { permit }, { _, _ -> }, { _, _, _ -> error("must not commit") },
+            skip = { skipped += it }
+        )
+        assertFalse(result.failed)
+        assertFalse(result.stopped)
+        assertEquals(paragraphs.map { it.end }.toSet(), skipped)
+    }
+
+    @Test fun chapterBatchUnparseableResponseFailsWithoutSkipping() = runTest {
+        var skipCalls = 0
+        coEvery { client.chat(any(), any()) } returns "这不是合法的 JSON 输出"
+        val result = service.generateForChapter(
+            request.copy(generationMode = com.mozhi.reader.core.datastore.AnnotationGenerationMode.CHAPTER_BATCH),
+            { permit }, { _, _ -> }, { _, _, _ -> error("must not commit") },
+            skip = { skipCalls++ }
+        )
+        assertTrue(result.failed)
+        assertFalse(result.stopped)
+        assertEquals(0, skipCalls)
+    }
+
+    @Test fun chapterBatchSupportsPeerReplyAndRespectsImageCapInOneCall() = runTest {
+        val p1 = "第一段月光洒在桥面上，微风轻拂着河边的柳枝与灯火。"
+        val p2 = "第二段大雪落在青石长街的屋檐下，她披着黑斗篷抬头仰望夜空。"
+        val p3 = "第三段屋外的风声渐渐平息，远山笼罩在一片静谧的蓝色暮色里。"
+        val chapterBody = listOf(p1, p2, p3).joinToString("\n")
+        val paragraphs = ProactiveAnnotationParagraphs.split(chapterBody)
+        val peerNote = peer(paragraphs[0])
+        val replies = mutableListOf<String>()
+        val rows = mutableListOf<AnnotationEntity>()
+        val mediaImages = mutableListOf<String>()
+        coEvery { media.generateIllustration(any(), any(), any(), any(), any(), any(), any(), any(), any()) } answers {
+            val prompt = arg<String>(4)
+            mediaImages += prompt
+            com.mozhi.reader.core.database.entity.IllustrationEntity(
+                id = mediaImages.size.toLong(), bookId = 1, prompt = prompt, imagePath = "/tmp/img-${mediaImages.size}.png", createdAt = 0
+            )
+        }
+        coEvery { client.chat(any(), any()) } returns """
+            {"annotations":[
+              {"reply_to":1,"note":"我也觉得这里很像伏笔。"},
+              {"paragraph":2,"quote":"大雪落在青石长街的屋檐下","note":"雪景很有画面感。","style":"HIGHLIGHT","image_prompt":"雪夜长街屋檐下披斗篷仰望"},
+              {"paragraph":3,"quote":"远山笼罩在一片静谧的蓝色暮色里","note":"收束得很安静。","style":"UNDERLINE","image_prompt":"第二张图不应生成"}
+            ]}
+        """.trimIndent()
+        val result = service.generateForChapter(
+            request.copy(
+                body = chapterBody,
+                candidateLimit = 4,
+                imagesPerChapter = 1,
+                interplay = true,
+                peers = listOf(peerNote),
+                knownSpans = listOf(peerNote.start until peerNote.end),
+                generationMode = com.mozhi.reader.core.datastore.AnnotationGenerationMode.CHAPTER_BATCH,
+                maxNewAnnotations = 4
+            ),
+            { ProactiveAnnotationAllowance(true, maxAnnotations = 4, maxImages = 2) },
+            { _, _ -> },
+            { row, _, _ -> rows += row; true },
+            commitReply = { _, text, _ -> replies += text; true }
+        )
+        assertFalse(result.failed)
+        assertEquals(listOf("我也觉得这里很像伏笔。"), replies)
+        assertEquals(2, rows.size)
+        assertEquals(listOf("雪夜长街屋檐下披斗篷仰望"), mediaImages)
+    }
+
+    @Test fun cachedPerParagraphKeepsIdenticalSystemAndStableMonotonicUserPrefixWithoutSpoilers() = runTest {
+        val p1 = "第一段月光洒在湖面上，她站在木桥边安静地听着水声与钟鸣。"
+        val p2 = "第二段大雪忽然落在长街屋檐上，他披着黑斗篷抬头仰望漆黑夜空。"
+        val p3 = "第三段信封里的秘密终于揭晓，原来钥匙一直藏在渡口老屋梁上。"
+        val chapterBody = listOf(p1, p2, p3).joinToString("\n")
+        val paragraphs = ProactiveAnnotationParagraphs.split(chapterBody)
+        val requests = mutableListOf<List<ChatMessage>>()
+        coEvery { client.chat(capture(requests), any()) } answers {
+            val target = requests.last().last().content.orEmpty()
+                .substringAfter("唯一目标段落：\n").substringBefore("\n\n本段附加选项：")
+            """{"quote":"$target","note":"缓存模式段评"}"""
+        }
+        val rows = mutableListOf<AnnotationEntity>()
+        val result = service.generateForChapter(
+            request.copy(
+                body = chapterBody,
+                candidateLimit = 3,
+                imagesPerChapter = 1,
+                generationMode = com.mozhi.reader.core.datastore.AnnotationGenerationMode.CACHED_PER_PARAGRAPH
+            ),
+            { ProactiveAnnotationAllowance(true, maxAnnotations = 3, maxImages = 1, minAnnotations = 1) },
+            { _, _ -> },
+            { row, _, _ -> rows += row; true }
+        )
+        assertFalse(result.failed)
+        assertEquals(3, requests.size)
+        val systems = requests.map { it.first().content.orEmpty() }
+        assertEquals(systems[0], systems[1])
+        assertEquals(systems[1], systems[2])
+
+        val users = requests.map { it.last().content.orEmpty() }
+        // 严格防剧透：前两段不包含后续段落内容
+        assertFalse(users[0].contains(p2))
+        assertFalse(users[0].contains(p3))
+        assertFalse(users[1].contains(p3))
+        // 严格前缀递增：前一段的「背景+正文前缀」必须是后一段 USER 消息的字节前缀
+        val prefix0 = users[0].substringBefore("\n\n唯一目标段落：\n")
+        val prefix1 = users[1].substringBefore("\n\n唯一目标段落：\n")
+        assertTrue(users[1].startsWith(prefix0))
+        assertTrue(users[2].startsWith(prefix1))
+        assertEquals(paragraphs.map { it.end }, rows.map { it.sourceScopeCharOffset })
+    }
+
+    @Test fun chapterBatchParsesPrefixedStringParagraphAndReplyIndicesAndSurvivesBadSiblingItem() = runTest {
+        val p1 = "第一段月光洒在河岸上，她低头看着石阶上的青苔与灯影。"
+        val p2 = "第二段远处传来低沉的钟声，仿佛提醒着所有人夜已经很深。"
+        val chapterBody = listOf(p1, p2).joinToString("\n")
+        val paragraphs = ProactiveAnnotationParagraphs.split(chapterBody)
+        val peerNote = peer(paragraphs[1])
+        val replies = mutableListOf<String>()
+        val rows = mutableListOf<AnnotationEntity>()
+        coEvery { client.chat(any(), any()) } returns """
+            {"annotations":[
+              {"paragraph":"P1","quote":"她低头看着石阶上的青苔与灯影","note":"字符串编号也应命中。","style":"WAVY"},
+              "broken-item",
+              {"reply_to":"R1","note":"接上同伴的观察。"}
+            ]}
+        """.trimIndent()
+        val result = service.generateForChapter(
+            request.copy(
+                body = chapterBody,
+                candidateLimit = 4,
+                interplay = true,
+                peers = listOf(peerNote),
+                knownSpans = listOf(peerNote.start until peerNote.end),
+                generationMode = com.mozhi.reader.core.datastore.AnnotationGenerationMode.CHAPTER_BATCH,
+                maxNewAnnotations = 4
+            ),
+            { ProactiveAnnotationAllowance(true, maxAnnotations = 4) },
+            { _, _ -> },
+            { row, _, _ -> rows += row; true },
+            commitReply = { _, text, _ -> replies += text; true }
+        )
+        assertFalse(result.failed)
+        assertEquals(1, rows.size)
+        assertEquals(paragraphs[0].end, rows.single().sourceScopeCharOffset)
+        assertEquals(listOf("接上同伴的观察。"), replies)
+    }
+
+    @Test fun chapterBatchAllUnmatchedQuotesFailsWithoutSkipping() = runTest {
+        var skipCalls = 0
+        coEvery { client.chat(any(), any()) } returns """
+            {"annotations":[
+              {"paragraph":1,"quote":"完全不存在于本章正文里的虚构句子","note":"不应被标记跳过。"}
+            ]}
+        """.trimIndent()
+        val result = service.generateForChapter(
+            request.copy(generationMode = com.mozhi.reader.core.datastore.AnnotationGenerationMode.CHAPTER_BATCH),
+            { permit }, { _, _ -> }, { _, _, _ -> error("must not commit") },
+            skip = { skipCalls++ }
+        )
+        assertTrue(result.failed)
+        assertFalse(result.stopped)
+        assertEquals(0, skipCalls)
+    }
+
+    @Test fun chapterBatchManualAppendIgnoresSkippedDoneLedgerAndKeepsNearestParagraphs() = runTest {
+        val p1 = "第一段晨光越过墙头，院子里的竹影轻轻摇晃着。"
+        val p2 = "第二段她把旧钥匙放进抽屉，转身走下窄窄的木楼梯。"
+        val chapterBody = listOf(p1, p2).joinToString("\n")
+        val paragraphs = ProactiveAnnotationParagraphs.split(chapterBody)
+        val rows = mutableListOf<AnnotationEntity>()
+        val skipped = mutableSetOf<Int>()
+        coEvery { client.chat(any(), any()) } returns """
+            {"annotations":[
+              {"paragraph":2,"quote":"她把旧钥匙放进抽屉，转身走下窄窄的木楼梯","note":"手动续补应命中。"}
+            ]}
+        """.trimIndent()
+        val result = service.generateForChapter(
+            request.copy(
+                body = chapterBody,
+                candidateLimit = 2,
+                doneParagraphEnds = paragraphs.map { it.end }.toSet(),
+                orderedCandidates = listOf(paragraphs[1], paragraphs[0]),
+                generationMode = com.mozhi.reader.core.datastore.AnnotationGenerationMode.CHAPTER_BATCH,
+                maxNewAnnotations = 2
+            ),
+            { ProactiveAnnotationAllowance(true, maxAnnotations = 2) },
+            { _, _ -> },
+            { row, _, _ -> rows += row; true },
+            skip = { skipped += it }
+        )
+        assertFalse(result.failed)
+        assertEquals(1, rows.size)
+        assertEquals(paragraphs[1].end, rows.single().sourceScopeCharOffset)
+        assertTrue(skipped.isEmpty())
+    }
 }

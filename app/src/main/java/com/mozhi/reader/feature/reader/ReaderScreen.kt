@@ -477,15 +477,46 @@ fun ReaderScreen(
     val readFrontier = if (state.visibleSourceChapter == state.currentChapterIndex)
         com.mozhi.reader.core.retrieval.ReadingScope.upto(state.visibleSourceChapter, state.visibleSourceEnd)
         else com.mozhi.reader.core.retrieval.ReadingScope.upto(state.currentChapterIndex, 0)
-    val visibleAnnotations = remember(state.annotations, state.showAiAnnotations, readFrontier) {
+    val displayAnnotations = remember(state.annotations, state.showAiAnnotations) {
         com.mozhi.reader.core.retrieval.AnnotationVisibility.forDisplay(state.annotations, state.showAiAnnotations)
+    }
+    val visibleAnnotations = remember(displayAnnotations, readFrontier) {
+        displayAnnotations
             .filter { it.proactiveJobId == null || com.mozhi.reader.core.retrieval.AnnotationVisibility.isVisible(it, readFrontier) }
     }
     val markKey = conversionMode
-    val annotationMarks = rememberReaderAnnotationMarks(
-        visibleAnnotations, state.repliedAnnotationIds, state.currentChapterIndex,
+    val displayAnnotationMarks = rememberReaderAnnotationMarks(
+        displayAnnotations, state.repliedAnnotationIds, state.currentChapterIndex,
         state.contentRevision, conversionMode, viewModel.contentController, viewModel::resolveAnnotationRange
     )
+    val annotationMarks = remember(displayAnnotationMarks, visibleAnnotations) {
+        val visibleIds = visibleAnnotations.mapTo(HashSet()) { it.id }
+        displayAnnotationMarks.filter { it.id in visibleIds }
+    }
+    val inlineNoteAdmission = remember(bookId) {
+        com.mozhi.reader.feature.reader.engine.InlineNoteAdmission()
+    }
+    val inlineNoteAnnotations = remember(
+        displayAnnotations,
+        state.showAiAnnotations,
+        state.annotationDisplay,
+        state.currentChapterIndex,
+        state.currentCharOffset,
+        state.contentRevision,
+        readFrontier
+    ) {
+        if (!state.showAiAnnotations || state.annotationDisplay == AnnotationDisplay.COLLAPSED) {
+            emptyList()
+        } else {
+            inlineNoteAdmission.admit(
+                annotations = displayAnnotations,
+                currentChapter = state.currentChapterIndex,
+                currentCharOffset = state.currentCharOffset,
+                readFrontier = readFrontier,
+                chapterSourceBody = { chapter -> viewModel.contentController.chapterSource(chapter)?.body }
+            )
+        }
+    }
     val visibleIllustrations = remember(state.illustrations, state.annotations, annotationScope, readFrontier) {
         state.illustrations.filter {
             com.mozhi.reader.core.retrieval.AnnotationVisibility.isIllustrationVisible(it, state.annotations, annotationScope.intersect(readFrontier),
@@ -538,8 +569,8 @@ fun ReaderScreen(
         viewModel.contentController.setEmbeddedArt(art)
     }
     LaunchedEffect(
-        visibleAnnotations,
-        annotationMarks,
+        inlineNoteAnnotations,
+        displayAnnotationMarks,
         state.showAiAnnotations,
         state.annotationDisplay,
         state.inlineNoteBarColor,
@@ -557,10 +588,9 @@ fun ReaderScreen(
         val ac = contentPalette.accent
         val accentArgb = android.graphics.Color.argb(255, (ac.red * 255).toInt(), (ac.green * 255).toInt(), (ac.blue * 255).toInt())
         val textColor = com.mozhi.reader.feature.reader.render.AnnotationInk.inlineNoteTextColor(textArgb, isDark)
-        val marksById = annotationMarks.associateBy { it.id }
+        val marksById = displayAnnotationMarks.associateBy { it.id }
         val maxLines = if (state.annotationDisplay == AnnotationDisplay.SMART) 3 else Int.MAX_VALUE
-        val companionRows = visibleAnnotations.filter { it.personaId != null && it.note.isNotBlank() }
-        val blocksByChapter = companionRows.groupBy { it.chapterIndex }.mapValues { (_, chapterRows) ->
+        val blocksByChapter = inlineNoteAnnotations.groupBy { it.chapterIndex }.mapValues { (_, chapterRows) ->
             val multiPersona = chapterRows.mapNotNull { it.personaId }.distinct().size > 1
             chapterRows.mapNotNull { note ->
                 val mark = marksById[note.id] ?: return@mapNotNull null
@@ -585,7 +615,7 @@ fun ReaderScreen(
                     fontScale = state.inlineNoteFontScale
                 )
             }
-        }
+        }.filterValues { it.isNotEmpty() }
         viewModel.contentController.setInlineNotes(blocksByChapter)
     }
     val threadScope = if (companionState.spoilerProtectionEnabled) annotationScope.intersect(readFrontier)
@@ -971,7 +1001,8 @@ fun ReaderScreen(
                         onVisiblePagesDrawn = { snapshot ->
                             if (contentVisible && readerResumed) viewModel.markVisibleScrollRead(snapshot)
                         },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
+                        annotationOpenTrigger = state.annotationOpenTrigger
                     )
                 } else {
                     ReaderPane(
@@ -1009,7 +1040,8 @@ fun ReaderScreen(
                         onTranslationLongPress = { screenState.paragraphTranslation = it },
                         onDictionaryLookup = { screenState.dictionaryHit = it; screenState.activeSheet = ReaderSheet.DICTIONARY },
                         onBoundary = viewModel::onBoundaryHit,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
+                        annotationOpenTrigger = state.annotationOpenTrigger
                     )
                 }
             }
@@ -1466,7 +1498,11 @@ fun ReaderScreen(
                     screenState.activeSheet = null
                     onOpenBookCompanion(bookId)
                 },
-                palette = palette
+                palette = palette,
+                openTrigger = state.annotationOpenTrigger,
+                onSetOpenTrigger = viewModel::setAnnotationOpenTrigger,
+                generationMode = state.annotationGenerationMode,
+                onSetGenerationMode = viewModel::setAnnotationGenerationMode
             )
         }
         ReaderSheet.CONTENTS -> com.mozhi.reader.ui.components.NavigationSheet(

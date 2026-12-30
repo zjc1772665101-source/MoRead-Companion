@@ -80,6 +80,7 @@ class ProactiveAnnotationLookaheadTest {
             every { settings.activePersonaId } returns MutableStateFlow(3L)
             every { settings.companionAutonomySettings } returns MutableStateFlow(CompanionAutonomySettings(
                 proactiveAnnotationsEnabled = true,
+                annotationGenerationMode = AnnotationGenerationMode.PER_PARAGRAPH,
                 annotationLimits = ProactiveAnnotationLimits(timing = ProactiveAnnotationTiming.ON_CHAPTER_ENTRY,
                     aheadChapters = 1, maxPerChapter = ProactiveAnnotationLimits.UNLIMITED, dailyMax = ProactiveAnnotationLimits.UNLIMITED)))
             val quota = mockk<ProactiveAnnotationQuota>()

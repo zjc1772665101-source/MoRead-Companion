@@ -645,6 +645,9 @@ class ChapterTypesetter(
                 lines[index].lineTop += shift
                 lines[index].lineBase += shift
                 lines[index].lineBottom += shift
+                lines[index].inlineDecorations = lines[index].inlineDecorations.map { decoration ->
+                    decoration.copy(top = decoration.top + shift, bottom = decoration.bottom + shift)
+                }
                 lines[index].rubyPlacements = lines[index].rubyPlacements.map { it.copy(baseline = it.baseline + shift) }
             }
         }
