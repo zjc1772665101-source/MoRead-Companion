@@ -1,0 +1,21 @@
+[Unit]
+Description=ACP Bridge
+After=network.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__PREFIX__/bridge
+ExecStart=__NODE__ __PREFIX__/bridge/src/server.mjs --config __PREFIX__/bridge/config.json
+Environment=PATH=__PATH__
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=__PREFIX__
+PrivateTmp=true
+MemoryMax=512M
+UMask=0077
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -79,7 +79,9 @@ class CompanionContextBuilder @Inject constructor(
         memoryQuery: String? = null,
         readingScope: ReadingScope,
         conversationShape: ConversationShape = ConversationShape(),
-        budgetChars: Int = DEFAULT_BUDGET_CHARS
+        budgetChars: Int = DEFAULT_BUDGET_CHARS,
+        acpLocalContext: Boolean = false,
+        deferBookTools: Boolean = false
     ): String {
         val progress = bookId?.let { id ->
             libraryRepository.getBook(id)?.let { book ->
@@ -120,7 +122,7 @@ class CompanionContextBuilder @Inject constructor(
         val userMask = userMaskStore.activeMask()
         val memorySettings = settingsRepository.companionMemorySettings.first()
         val memories = if (
-            persona != null &&
+            !acpLocalContext && persona != null &&
             persona.memoryEnabled &&
             memorySettings.longTermEnabled &&
             !memoryQuery.isNullOrBlank()
@@ -153,7 +155,7 @@ class CompanionContextBuilder @Inject constructor(
             // 书内会话，否则其中偶然混入的其他书信息会绕过记忆的 bookId 过滤。
             userProfile = persona
                 ?.takeIf {
-                    it.memoryEnabled && memorySettings.longTermEnabled &&
+                    !acpLocalContext && it.memoryEnabled && memorySettings.longTermEnabled &&
                         (bookId == null || (memorySettings.crossBookEnabled && readingScope.isWholeBook))
                 }
                 ?.userProfile
@@ -162,7 +164,10 @@ class CompanionContextBuilder @Inject constructor(
             conversationShape = conversationShape,
             // 关键词触发的世界书条目拿「场景原文 + 用户最新输入」当命中材料。
             loreTrigger = listOfNotNull(scene, memoryQuery).joinToString("\n"),
-            budgetChars = budgetChars
+            budgetChars = budgetChars,
+            bookToolsAvailable = !acpLocalContext,
+            deferBookTools = acpLocalContext && deferBookTools,
+            sceneMaxChars = if (acpLocalContext) 8_000 else SCENE_MAX_CHARS
         )
     }
 
@@ -215,7 +220,10 @@ class CompanionContextBuilder @Inject constructor(
             conversationShape: ConversationShape = ConversationShape(),
             loreTrigger: String = "",
             budgetChars: Int = DEFAULT_BUDGET_CHARS,
-            storyMemory: String = ""
+            storyMemory: String = "",
+            bookToolsAvailable: Boolean = true,
+            sceneMaxChars: Int = SCENE_MAX_CHARS,
+            deferBookTools: Boolean = false
         ): String {
             val genUiBlock = com.mozhi.reader.ai.genui.GenUiPrompt.section(conversationShape.genUi)
             val fixedBlocks = listOfNotNull(
@@ -237,18 +245,23 @@ class CompanionContextBuilder @Inject constructor(
                 if (progress != null) {
                     append("\n如需逐字引用书中原文，只能使用格式")
                     append("〔原文 第N章〕「逐字引文」；")
-                    append("仅可标记从当前场景或书籍工具结果中逐字复制、确认存在的内容，")
+                    append(if (deferBookTools) "仅可标记本轮实际取得、能逐字核对的原文，" else if (bookToolsAvailable) "仅可标记从当前场景或书籍工具结果中逐字复制、确认存在的内容，" else "仅可标记从本轮已提供的原文证据中逐字复制、确认存在的内容，")
                     append("转述、概括、角色对白示例和普通强调不得使用此标记。")
-                    append("\n前情先查 read_story_memory；原文、别名用 search_book 核实；字面定位与计数用 grep_book。")
-                    append("只有 grep_book 的 complete/exact 才能报告确切次数；partial 只是下界，字面次数不等于事件数量。")
-                    append("检索候选是待核验的证据，不表示问题前提已被证实；无候选或零字面命中也不能证明事件不存在。")
-                    append("\n互不依赖的查询同轮并行调用，依赖前一步结果的查询分轮。")
+                    if (bookToolsAvailable) {
+                        append("\n前情先查 read_story_memory；原文、别名用 search_book 核实；字面定位与计数用 grep_book。")
+                        append("只有 grep_book 的 complete/exact 才能报告确切次数；partial 只是下界，字面次数不等于事件数量。")
+                        append("检索候选是待核验的证据，不表示问题前提已被证实；无候选或零字面命中也不能证明事件不存在。")
+                        append("\n互不依赖的查询同轮并行调用，依赖前一步结果的查询分轮。")
+                    } else if (!deferBookTools) {
+                        append("\n本轮仅收到客户端提供的已读上下文与本地检索证据；没有直接访问手机书库、未读正文或客户端书籍工具的能力。证据不足时明确说明，不编造引文或声称已经完整检索。")
+                        append("检索候选是待核验的证据，不表示问题前提已被证实；无候选或零字面命中也不能证明事件不存在。")
+                    }
                 }
             }
             var storyBlock: String? = storyMemory.takeIf { it.isNotBlank() }?.let { "【截至读到此处的故事地图：梗概和读者观点不是原文】\n$it" }
             var memoryBlock = memoryBlock(memories)
             var annotationBlock = annotationBlock(annotations)
-            var sceneBlock = sceneBlock(scene, SCENE_MAX_CHARS)
+            var sceneBlock = sceneBlock(scene, sceneMaxChars)
 
             fun render(): String =
                 (fixedBlocks + listOfNotNull(storyBlock, memoryBlock, annotationBlock, sceneBlock) + closing)

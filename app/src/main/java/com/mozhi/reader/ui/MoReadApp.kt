@@ -272,7 +272,8 @@ fun MoReadApp(
                             },
                             onCreatePersona = { navController.navigate("persona/0") },
                             onOpenLibraryChat = { navController.navigate("library-companion") },
-                            onOpenStats = { navController.navigate("companion-stats") }
+                            onOpenStats = { navController.navigate("companion-stats") },
+                            onOpenAcpChat = { navController.navigate("acp-chat") }
                         )
                     }
                 }
@@ -358,7 +359,8 @@ fun MoReadApp(
                         viewModel = hiltViewModel<SettingsViewModel>(settingsEntry),
                         onOpenChatDisplay = { navController.navigate("settings-chat-display") },
                         onOpenProactive = { navController.navigate("settings-proactive") },
-                        onOpenMemory = { navController.navigate("settings-memory") }
+                        onOpenMemory = { navController.navigate("settings-memory") },
+                        onOpenAcpConnections = { navController.navigate("acp-connections") }
                     )
                 }
                 settingsComposable("settings-chat-display", navController) { entry ->
@@ -691,6 +693,23 @@ fun MoReadApp(
                             }
                         )
                     }
+                }
+                settingsComposable("acp-connections", navController) {
+                    com.mozhi.reader.feature.acp.AcpConnectionsScreen(
+                        onBack = navController::popBackStack,
+                        onChat = { navController.navigate("acp-chat?profileId=${android.net.Uri.encode(it)}") }
+                    )
+                }
+                pushComposable("acp-chat?profileId={profileId}", arguments = listOf(navArgument("profileId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                })) { entry ->
+                    com.mozhi.reader.feature.acp.AcpChatScreen(
+                        profileId = entry.arguments?.getString("profileId"),
+                        onBack = navController::popBackStack,
+                        onManage = { navController.navigate("acp-connections") }
+                    )
                 }
                 pushComposable("library-companion") {
                     com.mozhi.reader.feature.companion.LibraryCompanionScreen(

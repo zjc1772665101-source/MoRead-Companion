@@ -36,6 +36,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import com.mozhi.reader.R
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mozhi.reader.core.database.entity.PersonaEntity
@@ -56,11 +58,12 @@ fun CompanionScreen(
     onCreatePersona: () -> Unit,
     onOpenLibraryChat: () -> Unit = {},
     onOpenStats: () -> Unit = {},
-    viewModel: CompanionViewModel = hiltViewModel()
+    viewModel: CompanionViewModel = hiltViewModel(),
+    onOpenAcpChat: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     if (com.mozhi.reader.ui.rememberMoReadWindowWidth() == com.mozhi.reader.ui.MoReadWindowWidth.EXPANDED) {
-        TabletCompanionHome(state, contentPadding, viewModel::activate, onEditPersona, onCreatePersona, onOpenLibraryChat, onOpenStats)
+        TabletCompanionHome(state, contentPadding, viewModel::activate, onEditPersona, onCreatePersona, onOpenLibraryChat, onOpenStats, onOpenAcpChat)
         return
     }
 
@@ -84,8 +87,17 @@ fun CompanionScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f).padding(start = 10.dp)
                     )
+                    IconButton(onClick = onOpenAcpChat) { Icon(Icons.Outlined.AutoAwesome, stringResource(R.string.acp_chat)) }
                     IconButton(onClick = onOpenStats) { Icon(Icons.Outlined.CalendarMonth, "陪伴足迹") }
                     IconButton(onClick = onCreatePersona) { Icon(Icons.Outlined.Add, "新建角色") }
+                }
+            }
+            item {
+                Surface(onClick = onOpenAcpChat, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(stringResource(R.string.acp_chat), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.acp_settings_summary), style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
             if (!state.longTermMemoryEnabled && state.personas.isNotEmpty()) {

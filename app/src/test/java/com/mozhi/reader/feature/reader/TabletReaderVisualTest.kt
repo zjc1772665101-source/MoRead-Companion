@@ -84,6 +84,10 @@ class TabletReaderVisualTest {
         every { translationModel.error } returns MutableStateFlow(null)
         val persona = PersonaEntity(id = 3, name = "知秋", personality = "慢慢读，也慢慢聊。", isRoleplay = false, createdAt = 1)
         val companionModel = mockk<ReaderCompanionViewModel>(relaxed = true)
+        every { companionModel.bookEngine } returns MutableStateFlow(ReaderCompanionViewModel.BookEngine(ready = true))
+        every { companionModel.bookAcpConfig } returns MutableStateFlow(null)
+        every { companionModel.bookLookupStatus } returns MutableStateFlow(null)
+        every { companionModel.acpReaderPermission } returns MutableStateFlow(null)
         every { companionModel.genUiSettings } returns MutableStateFlow(com.mozhi.reader.core.datastore.CompanionGenUiSettings())
         every { companionModel.uiState } returns MutableStateFlow(CompanionChatUiState(
             personas = listOf(persona), activePersona = persona, conversationId = 7, isLoadingMessages = false,

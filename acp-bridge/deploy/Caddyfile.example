@@ -1,0 +1,7 @@
+# Standalone VPS only: requires available public 80/443 and a real DNS hostname.
+# Oregon's 443 is already occupied; use its existing Cloudflare Tunnel instead.
+acp.example.com {
+    @allowed path /healthz /v1/agents /v1/acp
+    reverse_proxy @allowed 127.0.0.1:8787
+    respond 404
+}

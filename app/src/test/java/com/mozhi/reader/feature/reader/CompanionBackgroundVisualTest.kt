@@ -121,6 +121,10 @@ class CompanionBackgroundVisualTest {
             activePersonaId = 3, settings = ReaderSettings(imageLibrary = images)))
         val reader = mockk<ReaderCompanionViewModel>(relaxed = true)
         every { reader.genUiSettings } returns MutableStateFlow(com.mozhi.reader.core.datastore.CompanionGenUiSettings())
+        every { reader.bookEngine } returns MutableStateFlow(ReaderCompanionViewModel.BookEngine(ready = true))
+        every { reader.bookAcpConfig } returns MutableStateFlow(null)
+        every { reader.bookLookupStatus } returns MutableStateFlow(null)
+        every { reader.acpReaderPermission } returns MutableStateFlow(null)
         every { reader.uiState } returns readerState
         every { reader.chatContext } returns MutableStateFlow(CompanionChatContext("雨夜里的灯塔"))
         every { reader.events } returns emptyFlow()
@@ -130,6 +134,9 @@ class CompanionBackgroundVisualTest {
         every { libraryModel.catalog } returns catalog
         every { libraryModel.messages } returns MutableStateFlow(LibraryChatMessages(rows = rows, conversationId = 7))
         every { libraryModel.conversations } returns MutableStateFlow(listOf(conversation))
+        every { libraryModel.libraryEngine } returns MutableStateFlow(LibraryCompanionViewModel.LibraryEngine(ready = true))
+        every { libraryModel.libraryAcpConfig } returns MutableStateFlow(null)
+        every { libraryModel.libraryAcpPermission } returns MutableStateFlow(null)
         every { libraryModel.events } returns emptyFlow()
         compose.setContent {
             val view = LocalView.current

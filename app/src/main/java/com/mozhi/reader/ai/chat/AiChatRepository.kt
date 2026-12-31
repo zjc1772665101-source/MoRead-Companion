@@ -166,15 +166,23 @@ class AiChatRepository @Inject constructor(
         content: String,
         clientRoundId: String? = null,
         reasoningContent: String? = null
+    ): MessageEntity? = appendAssistantMessageGuarded(conversationId, content, clientRoundId, reasoningContent) {}
+
+    /** The caller's live disclosure boundary is checked within the insert transaction.
+     * A narrowing detected after insert rolls back the new row, never deleting prior history. */
+    suspend fun appendAssistantMessageGuarded(
+        conversationId: Long, content: String, clientRoundId: String?, reasoningContent: String?,
+        validateCommit: () -> Unit
     ): MessageEntity? {
         if (content.isBlank() && reasoningContent.isNullOrBlank()) return null
         val now = System.currentTimeMillis()
         return database.withTransaction {
+            validateCommit()
             // Cancellation can happen after AgentLoop inserted but before it delivered its event.
             // Keep stop/retry idempotent, including two retries around a delayed observer.
             clientRoundId?.let { round ->
                 chatDao.getMessages(conversationId).firstOrNull { it.clientRoundId == round }
-                    ?.let { return@withTransaction it }
+                    ?.let { validateCommit(); return@withTransaction it }
             }
             val message = MessageEntity(
                 conversationId = conversationId,
@@ -186,6 +194,7 @@ class AiChatRepository @Inject constructor(
             )
             val id = chatDao.insertMessage(message)
             chatDao.touchConversation(conversationId, now)
+            validateCommit()
             message.copy(id = id)
         }
     }

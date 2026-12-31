@@ -126,6 +126,9 @@ class ReadingAndCompanionVisualTest {
         every { vm.messages } returns MutableStateFlow(messages)
         every { vm.catalog } returns MutableStateFlow(LibraryChatCatalog(listOf(book, book.copy(id = 2, title = "远行笔记")), listOf(persona), 3))
         every { vm.conversations } returns MutableStateFlow(listOfNotNull(session.conversation))
+        every { vm.libraryEngine } returns MutableStateFlow(LibraryCompanionViewModel.LibraryEngine(ready = true))
+        every { vm.libraryAcpConfig } returns MutableStateFlow(null)
+        every { vm.libraryAcpPermission } returns MutableStateFlow(null)
         every { vm.events } returns emptyFlow()
         return vm
     }

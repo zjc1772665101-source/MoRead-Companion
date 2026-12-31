@@ -1,0 +1,11 @@
+# Merge into an existing tunnel's ingress, BEFORE its final http_status:404 rule.
+# Replace the placeholder hostname; change the loopback port if configured differently.
+# Cloudflare Tunnel carries WebSocket upgrades; no extra WebSocket setting is needed.
+ingress:
+  - hostname: acp.example.com
+    service: http://127.0.0.1:8787
+    originRequest:
+      connectTimeout: 30s
+      noTLSVerify: false # Applies to HTTPS origins; this loopback origin uses HTTP.
+      # Long-lived WebSockets also depend on Cloudflare's own connection limits.
+  - service: http_status:404

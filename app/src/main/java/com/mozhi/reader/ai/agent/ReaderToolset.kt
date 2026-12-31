@@ -68,7 +68,8 @@ class ReaderToolset @Inject constructor(
         readingScope: ReadingScope,
         memoryScope: MemoryScope = MemoryScope(),
         buildMissingIndex: Boolean = true,
-        readingGuard: ReadingTurnGuard? = null
+        readingGuard: ReadingTurnGuard? = null,
+        localRetrievalOnly: Boolean = false
     ): List<AgentTool> {
         val embedQuery: suspend (String) -> FloatArray = { query ->
             val resolved = clientFactory.get().forRole(ModelRole.EMBEDDING)
@@ -122,9 +123,9 @@ class ReaderToolset @Inject constructor(
                     embedQuery = embedQuery,
                     store = { vectorStore.get() },
                     requestIndex = { embeddingScheduler.enqueueForBook(bookId) },
-                    canRequestIndex = buildMissingIndex,
-                    indexingEnabled = { embeddingSettingsStore.isEnabled(bookId) },
-                    reranker = reranker,
+                    canRequestIndex = buildMissingIndex && !localRetrievalOnly,
+                    indexingEnabled = { !localRetrievalOnly && embeddingSettingsStore.isEnabled(bookId) },
+                    reranker = if (localRetrievalOnly) null else reranker,
                     sourceRevision = getRevision,
                     readingScope = readingScope,
                     routeStory = { scope, query, first -> storyMemoryShelf.routeForSearch(bookId, scope, query, first) },

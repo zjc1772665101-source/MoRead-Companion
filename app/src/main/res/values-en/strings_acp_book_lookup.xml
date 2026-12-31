@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="acp_book_lookup_allow">Allow lookups in this book</string>
+    <string name="acp_book_lookup_revoke">Turn off book lookups</string>
+    <string name="acp_book_lookup_detail">Let this agent look up passages you have read and prepared recaps. Lookups exclude notes, other books and unread text.</string>
+    <string name="acp_book_lookup_pending">Lookups allowed. The next question will check bridge support.</string>
+    <string name="acp_book_lookup_supported">Book lookup tools are available on this connection.</string>
+    <string name="acp_book_lookup_unsupported">This connection uses the context sent with your question; on-demand lookup is unavailable.</string>
+    <string name="acp_companion_remote_config">Remote model and settings</string>
+    <string name="acp_companion_boolean_summary">%1$s (%2$s)</string>
+    <string name="acp_library_context_mode">Library ACP sends evidence from the read ranges of your focused books. Shelf organization is unavailable.</string>
+    <string name="acp_library_route_changed">The ACP connection or library reading engine changed. This turn was stopped.</string>
+    <string name="acp_library_scope_changed">A book source or read range changed. This turn was stopped.</string>
+    <string name="acp_library_no_question">There is no eligible question in this library conversation.</string>
+    <string name="acp_library_busy">Library ACP is connecting, replying, or waiting for permission. Try again shortly.</string>
+    <string name="acp_library_preparing">Looking up evidence in read sections…</string>
+    <string name="acp_library_replying">The remote agent is replying…</string>
+    <string name="acp_library_stopped">Stopped</string>
+    <string name="acp_permission_persistent_risk">Always allowing this can affect future tool calls. Use it only if you trust the agent and the action.</string>
+    <string name="acp_test_handshake_ready">Protocol handshake succeeded (version %1$d)</string>
+    <string name="acp_test_session_ready">Session ready: %1$s</string>
+    <string name="acp_test_book_lookup">On-demand book lookup: %1$s</string>
+</resources>

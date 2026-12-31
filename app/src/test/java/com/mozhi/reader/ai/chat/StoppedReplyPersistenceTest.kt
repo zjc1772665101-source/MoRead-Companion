@@ -41,6 +41,24 @@ class StoppedReplyPersistenceTest {
         } finally { db.close() }
     }
 
+    @Test fun narrowingAfterInsertRollsBackOnlyTheNewReaderReply() = runBlocking {
+        val db = database()
+        try {
+            val repo = repository(db)
+            val id = repo.startConversation(null, "Fixture", "COMPANION", "system", "Prior user")
+            val before = repo.getMessages(id)
+            var checks = 0
+            val result = runCatching {
+                repo.appendAssistantMessageGuarded(id, "Future-only fixture", "reader-round", null) {
+                    if (++checks == 2) throw IllegalStateException("read boundary narrowed")
+                }
+            }
+            assertTrue(result.isFailure)
+            assertEquals(2, checks)
+            assertEquals(before, repo.getMessages(id))
+        } finally { db.close() }
+    }
+
     @Test fun failedInsertDoesNotConsumeRecoveryPayloadAndSameRoundCanRetry() = runBlocking {
         val db = database()
         try {

@@ -37,6 +37,19 @@ class CompanionContextBuilderTest {
         createdAt = 0
     )
 
+    @Test fun acpContextUsesOnlyReadEvidenceAndNeverAdvertisesUnwiredBookTools() {
+        val scope = ReadingScope.upto(0, "A_READ_PREFIX".length)
+        val scene = scope.readableText(0, "A_READ_PREFIX A_FUTURE_MARKER")
+        val prompt = CompanionContextBuilder.assemble(persona(false),
+            progress = BookProgress("Synthetic title", "", 2, 0, "Synthetic chapter"),
+            scene = scene, memories = emptyList(), readingScope = scope, storyMemory = "A_READ_MAP",
+            bookToolsAvailable = false, sceneMaxChars = 8_000)
+        assertTrue(prompt.contains("A_READ_PREFIX"))
+        assertTrue(prompt.contains("A_READ_MAP"))
+        assertFalse(prompt.contains("A_FUTURE_MARKER"))
+        assertFalse(prompt.contains("read_story_memory") || prompt.contains("search_book") || prompt.contains("grep_book"))
+    }
+
     @Test fun ordinaryChatPromptReceivesStoryWithSceneAndWithoutLosingCurrentRoles() {
         val p=CompanionContextBuilder.assemble(persona(false), progress=progress, scene="她重新摸到了那条绳。",
             memories=emptyList(), readingScope=readingScope, storyMemory="〔3〕胡桃把蓝绳打成双结。")

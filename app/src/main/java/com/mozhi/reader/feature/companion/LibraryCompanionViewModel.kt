@@ -3,6 +3,11 @@ package com.mozhi.reader.feature.companion
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mozhi.reader.R
+import com.mozhi.reader.ai.acp.AcpLibraryPermission
+import com.mozhi.reader.ai.acp.AcpLibraryRunner
+import com.mozhi.reader.ai.acp.protocol.AcpConfigOption
+import com.mozhi.reader.ai.acp.protocol.AcpPermissionOutcome
 import com.mozhi.reader.ai.chat.AiChatRepository
 import com.mozhi.reader.ai.companion.LibraryBookScope
 import com.mozhi.reader.ai.companion.LibraryBookScopes
@@ -15,6 +20,10 @@ import com.mozhi.reader.ai.companion.LibraryOrganizationCoordinator
 import com.mozhi.reader.ai.companion.LibraryOrganizationMessage
 import com.mozhi.reader.ai.companion.LibraryOrganizationPlans
 import com.mozhi.reader.ai.persona.PersonaRepository
+import com.mozhi.reader.core.acp.AcpAgentProfile
+import com.mozhi.reader.core.acp.AcpBookRouteKey
+import com.mozhi.reader.core.acp.AcpRepository
+import com.mozhi.reader.core.acp.libraryRouteKey
 import com.mozhi.reader.core.database.dao.ChatDao
 import com.mozhi.reader.core.database.entity.BookEntity
 import com.mozhi.reader.core.database.entity.ConversationEntity
@@ -95,7 +104,9 @@ class LibraryCompanionViewModel @Inject constructor(
     settings: ReaderSettingsRepository,
     private val runner: LibraryCompanionRunner,
     private val citations: LibraryCitationVerifier,
-    private val organization: LibraryOrganizationCoordinator
+    private val organization: LibraryOrganizationCoordinator,
+    private val acpRepository: AcpRepository,
+    private val acpLibraryRunner: AcpLibraryRunner
 ) : ViewModel() {
     private val mutable = MutableStateFlow(LibraryChatSession(
         draft = savedState["draft"] ?: "",
@@ -106,6 +117,23 @@ class LibraryCompanionViewModel @Inject constructor(
     private val conversationId = MutableStateFlow<Long?>(null)
     private val channel = Channel<LibraryChatEvent>(Channel.BUFFERED)
     val events = channel.receiveAsFlow()
+    private val acpLoaded = MutableStateFlow(false)
+    private val selectingEngine = MutableStateFlow(false)
+    internal data class LibraryEngine(
+        val profileId: String? = null,
+        val profiles: List<AcpAgentProfile> = emptyList(),
+        val route: AcpBookRouteKey? = null,
+        val ready: Boolean = false,
+        val changing: Boolean = false
+    ) {
+        val selected: AcpAgentProfile? get() = profiles.find { it.id == profileId }
+    }
+
+    internal val libraryEngine = combine(acpRepository.state, acpLoaded, selectingEngine) { state, ready, changing ->
+        LibraryEngine(state.libraryCompanionProfileId, state.profiles, state.libraryRouteKey(), ready, changing)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryEngine())
+    val libraryAcpConfig = acpLibraryRunner.libraryConfig
+    val libraryAcpPermission = acpLibraryRunner.permission
     val catalog = combine(library.observeBooks(), personas.observePersonas(), settings.activePersonaId, settings.settings) { books, roles, active, preferences ->
         LibraryChatCatalog(books, roles, active.takeIf { id -> roles.any { it.id == id } } ?: roles.firstOrNull()?.id, preferences)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryChatCatalog())
@@ -113,11 +141,28 @@ class LibraryCompanionViewModel @Inject constructor(
     val messages = conversationId.flatMapLatest { id ->
         if (id == null) flowOf(LibraryChatMessages()) else combine(
             chats.observeMessages(id).map { rows -> LibraryHistoryProjection(id, rows) },
-            runner.states.map { it[id] ?: LibraryReplyState() }.distinctUntilChanged()
+            combine(runner.states, acpLibraryRunner.states) { ordinary, acp ->
+                val ordinaryReply = ordinary[id]
+                val acpReply = acp[id]
+                when {
+                    acpReply?.running == true -> acpReply
+                    ordinaryReply?.running == true -> ordinaryReply
+                    else -> acpReply ?: ordinaryReply
+                } ?: LibraryReplyState()
+            }.distinctUntilChanged()
         ) { history, reply -> history.withReply(reply) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryChatMessages())
 
     init {
+        viewModelScope.launch {
+            try {
+                acpRepository.load()
+                acpLoaded.value = true
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) {
+                channel.send(LibraryChatEvent.Notice(acpLibraryRunner.message(R.string.acp_book_settings_unavailable)))
+            }
+        }
         savedState.get<Long>("conversationId")?.let { open(it, restoring = true) }
         viewModelScope.launch {
             conversations.collect { rows ->
@@ -128,6 +173,40 @@ class LibraryCompanionViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    fun selectLibraryEngine(profileId: String?) {
+        if (mutable.value.busy || isReplyRunning(conversationId.value) || !acpLoaded.value ||
+            !selectingEngine.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                acpRepository.setLibraryCompanionProfile(profileId)
+                acpLibraryRunner.invalidateConfig()
+                mutable.update { it.copy(error = null) }
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) {
+                channel.send(LibraryChatEvent.Notice(acpLibraryRunner.message(R.string.acp_error)))
+            } finally {
+                selectingEngine.value = false
+            }
+        }
+    }
+
+    fun openLibraryAcpConfig() { viewModelScope.launch { acpLibraryRunner.loadLibraryConfig() } }
+    fun updateLibraryAcpConfig(option: AcpConfigOption, value: String) {
+        viewModelScope.launch { acpLibraryRunner.updateLibraryConfig(option, value) }
+    }
+    fun respondLibraryAcpPermission(view: AcpLibraryPermission, outcome: AcpPermissionOutcome) =
+        acpLibraryRunner.respond(view, outcome)
+
+    private fun isReplyRunning(id: Long?) =
+        id != null && (runner.states.value[id]?.running == true || acpLibraryRunner.states.value[id]?.running == true)
+
+    private fun engineForTurn(): AcpBookRouteKey? {
+        val saved = acpRepository.state.value
+        if (saved.libraryCompanionProfileId == null) return null
+        return saved.libraryRouteKey()
+            ?: error(acpLibraryRunner.message(R.string.acp_library_route_changed))
     }
 
     fun setDraft(value: String) {
@@ -197,10 +276,13 @@ class LibraryCompanionViewModel @Inject constructor(
 
     fun send() {
         val snapshot = mutable.value
-        if (snapshot.busy || snapshot.draft.isBlank() || messages.value.reply.running) return
+        if (snapshot.busy || snapshot.draft.isBlank() || isReplyRunning(conversationId.value) ||
+            !acpLoaded.value || selectingEngine.value) return
+        val engine = runCatching(::engineForTurn)
         mutable.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             try {
+                val acp = engine.getOrThrow()
                 val conversation = snapshot.conversation ?: withContext(Dispatchers.IO) {
                     val id = chats.startConversation(
                         bookId = null, title = AiChatRepository.NEW_CONVERSATION_TITLE,
@@ -214,7 +296,10 @@ class LibraryCompanionViewModel @Inject constructor(
                 mutable.update { it.copy(conversation = conversation, scopes = scopes) }
                 conversationId.value = conversation.id
                 savedState["conversationId"] = conversation.id
-                runner.send(conversation, snapshot.draft.trim(), snapshot.selectedBooks.toList())
+                if (acp == null) {
+                    acpLibraryRunner.clear(conversation.id)
+                    runner.send(conversation, snapshot.draft.trim(), snapshot.selectedBooks.toList())
+                } else acpLibraryRunner.send(acp, conversation.id, snapshot.draft.trim(), snapshot.selectedBooks.toList())
                 // The composer stays editable during preparation; do not erase a newer draft.
                 if (mutable.value.draft == snapshot.draft) setDraft("")
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -223,17 +308,46 @@ class LibraryCompanionViewModel @Inject constructor(
         }
     }
 
-    fun stop() { conversationId.value?.let { id -> viewModelScope.launch { runner.stop(id) } } }
+    fun stop() {
+        conversationId.value?.let { id ->
+            viewModelScope.launch {
+                acpLibraryRunner.stop(id)
+                runner.stop(id)
+            }
+        }
+    }
 
-    fun editMessage(id: Long, content: String) = historyAction { conversation -> runner.editMessage(conversation, id, content) }
-    fun deleteMessage(id: Long) = historyAction { conversation -> runner.deleteMessage(conversation, id) }
-    fun reroll(id: Long) = historyAction { conversation -> runner.reroll(conversation, id) }
-    fun retry() = historyAction { conversation -> runner.retry(conversation) }
+    fun editMessage(id: Long, content: String) = engineHistoryAction { conversation, acp ->
+        if (acp == null) runner.editMessage(conversation, id, content)
+        else acpLibraryRunner.editMessage(acp, conversation, id, content)
+    }
+    fun deleteMessage(id: Long) = historyAction { conversation ->
+        runner.deleteMessage(conversation, id)
+        acpLibraryRunner.clear(conversation)
+    }
+    fun reroll(id: Long) = engineHistoryAction { conversation, acp ->
+        if (acp == null) runner.reroll(conversation, id)
+        else acpLibraryRunner.retry(acp, conversation, id)
+    }
+    fun retry() = engineHistoryAction { conversation, acp ->
+        if (acp == null) runner.retry(conversation)
+        else acpLibraryRunner.retry(acp, conversation)
+    }
     fun branchFrom(id: Long) = historyAction { conversation -> activate(runner.branchFrom(conversation, id), keepDraft = true) }
+
+    private fun engineHistoryAction(action: suspend (Long, AcpBookRouteKey?) -> Unit) {
+        if (!acpLoaded.value || selectingEngine.value) return
+        val engine = runCatching(::engineForTurn)
+        historyAction { id ->
+            val route = engine.getOrThrow()
+            if (route == null) acpLibraryRunner.clear(id)
+            action(id, route)
+        }
+    }
 
     private fun historyAction(action: suspend (Long) -> Unit) {
         val id = conversationId.value ?: return
-        if (mutable.value.busy || runner.states.value[id]?.running == true) return
+        if (mutable.value.busy || isReplyRunning(id)) return
         mutable.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             try { action(id) }
@@ -261,7 +375,9 @@ class LibraryCompanionViewModel @Inject constructor(
         mutable.update { it.copy(busy = true) }
         viewModelScope.launch {
             try {
+                acpLibraryRunner.stop(id)
                 runner.deleteConversation(id)
+                acpLibraryRunner.clear(id)
                 if (conversationId.value == id) resetConversation()
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { channel.send(LibraryChatEvent.Notice(error.message ?: "删除失败")) }

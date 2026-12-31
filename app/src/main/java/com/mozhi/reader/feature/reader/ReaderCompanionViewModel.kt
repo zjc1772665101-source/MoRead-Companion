@@ -1,6 +1,25 @@
 package com.mozhi.reader.feature.reader
 
+import com.mozhi.reader.ai.acp.protocol.AcpConfigOption
+import com.mozhi.reader.core.acp.AcpBookRouteKey
+import com.mozhi.reader.core.acp.bookRouteKey
+
 import androidx.lifecycle.ViewModel
+import com.mozhi.reader.R
+import com.mozhi.reader.ai.acp.AcpReaderBookAccess
+import com.mozhi.reader.ai.acp.eligibleBookTools
+import com.mozhi.reader.core.acp.AcpBookLookupGrant
+import com.mozhi.reader.core.acp.lookupRoute
+import com.mozhi.reader.ai.acp.AcpReaderRunner
+import com.mozhi.reader.ai.acp.AcpReaderIdentity
+import com.mozhi.reader.ai.acp.readerContextWithEvidence
+import com.mozhi.reader.ai.acp.AcpReaderPermission
+import com.mozhi.reader.ai.acp.protocol.AcpPermissionOutcome
+import com.mozhi.reader.core.acp.AcpRepository
+import com.mozhi.reader.core.acp.AcpAgentProfile
+import com.mozhi.reader.ai.agent.ToolResult
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import androidx.lifecycle.viewModelScope
 import com.mozhi.reader.ai.agent.AgentEvent
 import com.mozhi.reader.ai.agent.AgentTool
@@ -93,6 +112,8 @@ class ReaderCompanionViewModel @Inject constructor(
     private val userMaskStore: UserMaskStore,
     private val generationTracker: CompanionGenerationTracker,
     private val genUiRuntimeAssets: com.mozhi.reader.ai.genui.runtime.GenUiRuntimeAssets,
+    private val acpRepository: AcpRepository,
+    private val acpReaderRunner: AcpReaderRunner,
     @ApplicationScope private val applicationScope: CoroutineScope
 ) : ViewModel() {
 
@@ -228,6 +249,88 @@ class ReaderCompanionViewModel @Inject constructor(
 
     private val bookId = MutableStateFlow<Long?>(null)
     private val session = MutableStateFlow(SessionState())
+    private val acpLoaded = MutableStateFlow(false)
+    private val acpSelecting = MutableStateFlow(false)
+    internal data class BookEngine(
+        val profileId: String? = null, val profiles: List<AcpAgentProfile> = emptyList(),
+        val ready: Boolean = false, val changing: Boolean = false,
+        val book: Long? = null, val lookupRoute: AcpBookLookupGrant? = null, val lookupAllowed: Boolean = false,
+        val configRoute: AcpBookRouteKey? = null
+    ) {
+        val selected: AcpAgentProfile? get() = profiles.find { it.id == profileId }
+        val available: Boolean get() = profileId == null || selected != null
+    }
+    internal val bookEngine = combine(bookId, acpRepository.state, acpLoaded, acpSelecting) { id, saved, loaded, selecting ->
+        val route = id?.let(saved::lookupRoute)
+        BookEngine(id?.let { saved.bookCompanionProfiles[it] }, saved.profiles, loaded, selecting,
+            id, route, route != null && id != null && saved.bookLookupGrants[id] == route, id?.let(saved::bookRouteKey))
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, BookEngine())
+    internal val bookLookupStatus = acpReaderRunner.lookupStatus
+    val acpReaderPermission = acpReaderRunner.permission
+    val bookAcpConfig = acpReaderRunner.bookConfig
+
+    fun openBookAcpConfig() {
+        val book = bookId.value ?: return
+        viewModelScope.launch { acpReaderRunner.loadBookConfig(book) }
+    }
+
+    fun updateBookAcpConfig(option: AcpConfigOption, value: String) {
+        val book = bookId.value ?: return
+        viewModelScope.launch { acpReaderRunner.updateBookConfig(book, option, value) }
+    }
+    fun respondAcpReaderPermission(request: AcpReaderPermission, outcome: AcpPermissionOutcome) =
+        acpReaderRunner.respond(request, outcome)
+    fun selectBookEngine(profileId: String?) {
+        val book = bookId.value ?: return
+        val current = session.value
+        if (current.isStreaming || current.pendingPost != null || current.stoppedReply != null ||
+            !acpLoaded.value || !acpSelecting.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                acpRepository.setBookCompanionProfile(book, profileId)
+                acpReaderRunner.invalidate(book)
+                if (bookId.value == book) session.value = session.value.copy(error = null, suggestions = emptyList())
+                suggestionJob?.cancel()
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { eventChannel.trySend(CompanionChatEvent.Message(acpReaderRunner.message(R.string.acp_error))) }
+            finally { acpSelecting.value = false }
+        }
+    }
+
+    internal fun setBookLookup(engine: BookEngine, allow: Boolean) {
+        val book = engine.book ?: return
+        val route = engine.lookupRoute ?: return
+        val current = session.value
+        if (bookId.value != book || current.bookId != book || current.isStreaming || current.pendingPost != null ||
+            current.stoppedReply != null || !acpLoaded.value || !acpSelecting.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                if (bookId.value != book) return@launch
+                acpRepository.setBookLookup(book, route, allow)
+                acpReaderRunner.invalidate(book)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { eventChannel.trySend(CompanionChatEvent.Message(acpReaderRunner.message(R.string.acp_book_route_changed))) }
+            finally { acpSelecting.value = false }
+        }
+    }
+
+    private data class TurnEngine(val profileId: String?, val profileRevision: Long = 0, val connectionRevision: Long = 0,
+        val lookup: AcpBookLookupGrant? = null)
+    private suspend fun currentBookEngine(book: Long): TurnEngine {
+        val saved = acpRepository.load()
+        val id = saved.bookCompanionProfiles[book] ?: return TurnEngine(null)
+        val profile = saved.profiles.find { it.id == id }
+            ?: throw IllegalStateException(acpReaderRunner.message(R.string.acp_book_profile_unavailable))
+        val connection = saved.connections.find { it.id == profile.connectionId }
+            ?: throw IllegalStateException(acpReaderRunner.message(R.string.acp_book_profile_unavailable))
+        return TurnEngine(id, profile.routeRevision, connection.routeRevision,
+            saved.lookupRoute(book)?.takeIf { it == saved.bookLookupGrants[book] })
+    }
+    private fun onConversationClosed() {
+        val old = session.value
+        if (old.bookId?.let { acpRepository.state.value.bookCompanionProfiles[it] } == null)
+            old.conversationId?.let(memoryScheduler::onConversationClosed)
+    }
     private var streamJob: Job? = null
     private var messagesJob: Job? = null
     private var conversationsJob: Job? = null
@@ -375,13 +478,18 @@ class ReaderCompanionViewModel @Inject constructor(
     )
 
     init {
+        viewModelScope.launch {
+            try { acpRepository.load(); acpLoaded.value = true }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { eventChannel.trySend(CompanionChatEvent.Message(acpReaderRunner.message(R.string.acp_book_settings_unavailable))) }
+        }
         // （书, 角色）变化 → 挂到最近会话，同时持续观察该组合的全部历史；用户可随时
         // 新建、切换或删除，不再把一整本书锁死为单一会话。
         viewModelScope.launch {
             combine(bookId, activePersona) { book, (_, active) -> book to active?.id }
                 .distinctUntilChanged()
                 .collectLatest { (book, personaId) ->
-                    session.value.conversationId?.let(memoryScheduler::onConversationClosed)
+                    onConversationClosed()
                     streamJob?.cancel()
                     messagesJob?.cancel()
                     generationJob?.cancel()
@@ -544,7 +652,7 @@ class ReaderCompanionViewModel @Inject constructor(
         if (session.value.isStreaming || session.value.pendingPost != null || session.value.stoppedReply != null) return
         viewModelScope.launch {
             runCatching {
-                session.value.conversationId?.let(memoryScheduler::onConversationClosed)
+                onConversationClosed()
                 createConversation(book, persona)
             }.onFailure { error ->
                 session.value = session.value.copy(error = error.userMessage())
@@ -555,7 +663,7 @@ class ReaderCompanionViewModel @Inject constructor(
     fun selectConversation(conversationId: Long) {
         if (conversationId == session.value.conversationId || session.value.pendingPost != null || session.value.isStreaming || session.value.stoppedReply != null) return
         if (session.value.conversations.none { it.id == conversationId }) return
-        session.value.conversationId?.let(memoryScheduler::onConversationClosed)
+        onConversationClosed()
         activateConversation(conversationId)
     }
 
@@ -721,7 +829,7 @@ class ReaderCompanionViewModel @Inject constructor(
     ) {
         val trimmed = text.trim()
         val current = session.value
-        if ((trimmed.isEmpty() && attachments.isEmpty()) || current.pendingPost != null ||
+        if ((trimmed.isEmpty() && attachments.isEmpty()) || acpSelecting.value || current.pendingPost != null ||
             current.isLoadingMessages || current.isStreaming || current.stoppedReply != null) return
         val book = bookId.value ?: return
         val persona = uiState.value.activePersona ?: return
@@ -739,6 +847,12 @@ class ReaderCompanionViewModel @Inject constructor(
             var committed = false
             fun ownsPost() = session.value.pendingPost === post && bookId.value == book && session.value.personaId == persona.id
             try {
+                val selectedEngine = currentBookEngine(book)
+                val profileId = selectedEngine.profileId
+                if (profileId != null && (attachments.isNotEmpty() || requiredTools.isNotEmpty()))
+                    throw IllegalStateException(acpReaderRunner.message(R.string.acp_book_text_only))
+                if (profileId != null && acpRepository.state.value.profiles.none { it.id == profileId })
+                    throw IllegalStateException(acpReaderRunner.message(R.string.acp_book_profile_unavailable))
                 val conversationId = destination ?: createConversation(book, persona, post)
                 destination = conversationId
                 for (pending in attachments) {
@@ -749,7 +863,7 @@ class ReaderCompanionViewModel @Inject constructor(
                 }
                 val bookEntity = libraryRepository.getBook(book) ?: error("未找到当前书籍")
                 val readingScope = ReadingScopeResolver.forLiveReader(
-                    PlotSummaryRequest.matches(trimmed) || "save_plot_summary" in requiredTools ||
+                    profileId != null || PlotSummaryRequest.matches(trimmed) || "save_plot_summary" in requiredTools ||
                         settingsRepository.companionSpoilerProtectionEnabled.first(),
                     bookEntity
                 )
@@ -779,7 +893,8 @@ class ReaderCompanionViewModel @Inject constructor(
                     sceneQuote = sceneQuote,
                     memoryQuery = trimmed,
                     requiredTools = requiredTools,
-                    sentScope = readingScope
+                    sentScope = readingScope,
+                    engineChoice = selectedEngine
                 )
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
@@ -843,7 +958,8 @@ class ReaderCompanionViewModel @Inject constructor(
                         stoppedReply = null, isSavingStoppedReply = false,
                         streamingText = null, streamingReasoning = null, error = null)
                 }
-                withContext(Dispatchers.IO) { memoryScheduler.afterTurn(draft.conversationId) }
+                if (bookId.value?.let { acpRepository.state.value.bookCompanionProfiles[it] } == null)
+                    withContext(Dispatchers.IO) { memoryScheduler.afterTurn(draft.conversationId) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -926,9 +1042,10 @@ class ReaderCompanionViewModel @Inject constructor(
                 systemPrompt = contextBuilder.build(
                     persona = persona,
                     bookId = book,
+                    acpLocalContext = acpRepository.load().bookCompanionProfiles[book] != null,
                     readingScope = libraryRepository.getBook(book)?.let { entity ->
                         ReadingScopeResolver.forLiveReader(
-                            settingsRepository.companionSpoilerProtectionEnabled.first(),
+                            acpRepository.state.value.bookCompanionProfiles[book] != null || settingsRepository.companionSpoilerProtectionEnabled.first(),
                             entity
                         )
                     } ?: error("未找到当前书籍")
@@ -1091,7 +1208,7 @@ class ReaderCompanionViewModel @Inject constructor(
 
     private data class PreparedTurn(
         val tools: List<AgentTool>, val prompt: String, val guard: ReadingTurnGuard,
-        val plotSummary: Boolean
+        val plotSummary: Boolean, val acpUserId: Long? = null, val acpSourceRevision: String? = null
     )
 
     private fun stream(
@@ -1101,7 +1218,8 @@ class ReaderCompanionViewModel @Inject constructor(
         sceneQuote: String,
         memoryQuery: String?,
         requiredTools: Set<String> = emptySet(),
-        sentScope: ReadingScope? = null
+        sentScope: ReadingScope? = null,
+        engineChoice: TurnEngine? = null
     ) {
         streamJob?.cancel()
         suggestionJob?.cancel()
@@ -1125,15 +1243,22 @@ class ReaderCompanionViewModel @Inject constructor(
             streaming.clear()
             val ticker = viewModelScope.launchStreamingTicker(::publishStreamingSnapshot)
             try {
-                val (tools, systemPrompt, guard, plotSummary) = prepareCompanionContext {
+                val chosen = engineChoice ?: currentBookEngine(book)
+                suspend fun verifyEngine() {
+                    if (currentBookEngine(book) != chosen)
+                        throw IllegalStateException(acpReaderRunner.message(R.string.acp_book_route_changed))
+                }
+                verifyEngine()
+                val acpProfile = chosen.profileId
+                val (tools, systemPrompt, guard, plotSummary, acpUserId, acpSourceRevision) = prepareCompanionContext {
                     val webSearchEnabled = webSearchSettingsStore.current().enabled
                     val latestUser = chatRepository.getMessages(conversationId).lastOrNull { it.role == "user" }
-                    val summary = "save_plot_summary" in requiredTools || PlotSummaryRequest.matches(latestUser?.content.orEmpty())
+                    val summary = acpProfile == null && ("save_plot_summary" in requiredTools || PlotSummaryRequest.matches(latestUser?.content.orEmpty()))
                     val requestedTools = if (summary) requiredTools + PlotSummaryRequest.tools else requiredTools
                     suspend fun currentScope(): ReadingScope {
                         val entity = libraryRepository.getBook(book) ?: error("未找到当前书籍")
                         return ReadingScopeResolver.forLiveReader(
-                            summary || settingsRepository.companionSpoilerProtectionEnabled.first(), entity)
+                            acpProfile != null || summary || settingsRepository.companionSpoilerProtectionEnabled.first(), entity)
                     }
                     val live = currentScope()
                     val original = sentScope ?: latestUser?.takeIf {
@@ -1147,6 +1272,34 @@ class ReaderCompanionViewModel @Inject constructor(
                         if (readingScope.isWholeBook) null else LiveReadingCursor.snapshot(book)
                     }
                     guard.validate()
+                    if (acpProfile != null) {
+                        if (requiredTools.isNotEmpty() || summary || !latestUser.attachmentsJson.isNullOrBlank())
+                            throw IllegalStateException(acpReaderRunner.message(R.string.acp_book_text_only))
+                        val sourceRevision = libraryRepository.bookTextRevision(book)
+                        val bookEntity = libraryRepository.getBook(book) ?: throw ReadingPositionChangedException()
+                        val chapterIndex = if (readingScope.isWholeBook) bookEntity.lastReadChapterIndex else readingScope.clampLastChapter(bookEntity.totalChapters)
+                        val chapter = libraryRepository.getChapter(book, chapterIndex)
+                        val scene = chapter?.let {
+                            readingScope.readableText(it.chapterIndex, libraryRepository.readChapterTextStrict(book, it)).takeLast(8_000)
+                        }
+                        val localSearch = readerToolset.forBook(bookId = book, personaId = persona.id,
+                            conversationId = conversationId, enabledTools = setOf("search_book"),
+                            readingScope = readingScope, buildMissingIndex = false, readingGuard = guard,
+                            localRetrievalOnly = true).firstOrNull { it.spec.name == "search_book" }
+                        val query = latestUser.content.trim().take(512)
+                        val evidence = if (query.isBlank()) null else try {
+                            (localSearch?.execute(buildJsonObject { put("query", query); put("top_k", 8) }) as? ToolResult.Success)?.content
+                        } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                        guard.validate()
+                        val prompt = contextBuilder.build(persona = persona, bookId = book,
+                            scene = scene, memoryQuery = query, readingScope = readingScope,
+                            conversationShape = ConversationShape(multiBubble = settingsRepository.companionMultiBubbleEnabled.first()),
+                            budgetChars = 48_000, acpLocalContext = true, deferBookTools = true)
+                        guard.validate()
+                        if (libraryRepository.bookTextRevision(book) != sourceRevision) throw ReadingPositionChangedException()
+                        return@prepareCompanionContext PreparedTurn(emptyList(), readerContextWithEvidence(prompt, evidence),
+                            guard, false, latestUser.id, sourceRevision)
+                    }
                     val memorySettings = settingsRepository.companionMemorySettings.first()
                     val autonomy = settingsRepository.companionAutonomySettings.first()
                     val multiBubble = settingsRepository.companionMultiBubbleEnabled.first()
@@ -1208,8 +1361,29 @@ class ReaderCompanionViewModel @Inject constructor(
                     PreparedTurn(tools, if (summary) "$systemPrompt\n\n${PlotSummaryRequest.INSTRUCTIONS}" else systemPrompt, guard, summary)
                 }
                 if (session.value.conversationId != conversationId) return@launch
-                agentLoop.run(conversationId, tools, systemPrompt, readingGuard = guard,
+                verifyEngine()
+                val events = if (acpProfile != null) {
+                    val capturedMask = userMaskStore.activeMask()?.id ?: 0L
+                    val access = chosen.lookup?.let { expected ->
+                        AcpReaderBookAccess.fromSelection(readerToolset, book, persona.id, conversationId, guard, eligibleBookTools) {
+                            val active = session.value
+                            val saved = acpRepository.state.value
+                            if (bookId.value != book || active.bookId != book || active.conversationId != conversationId ||
+                                active.personaId != persona.id || activePersona.first().second != persona ||
+                                (userMaskStore.activeMask()?.id ?: 0L) != capturedMask ||
+                                saved.lookupRoute(book) != expected || saved.bookLookupGrants[book] != expected)
+                                throw ReadingPositionChangedException()
+                        }
+                    }
+                    acpReaderRunner.run(acpProfile, chosen.profileRevision, chosen.connectionRevision,
+                        AcpReaderIdentity(book, persona.id, conversationId,
+                            requireNotNull(acpSourceRevision), persona.hashCode(), capturedMask),
+                        systemPrompt, guard, requireNotNull(acpUserId), bookAccess = access, validateSource = {
+                            if (libraryRepository.bookTextRevision(book) != acpSourceRevision) throw ReadingPositionChangedException()
+                        })
+                } else agentLoop.run(conversationId, tools, systemPrompt, validateContext = { verifyEngine() }, readingGuard = guard,
                     allowVerifiedSummary = true) // AgentLoop only admits a summary with in-scope provenance
+                events
                     .buffer(Channel.BUFFERED)
                     .flowOn(Dispatchers.Default)
                     .collect { event ->
@@ -1284,7 +1458,7 @@ class ReaderCompanionViewModel @Inject constructor(
                 ) {
                     throw IllegalStateException("模型没有调用保存工具，剧情梗概尚未入库；可重试或换用支持工具调用的模型")
                 }
-                withContext(Dispatchers.IO) { memoryScheduler.afterTurn(conversationId) }
+                if (acpProfile == null) withContext(Dispatchers.IO) { memoryScheduler.afterTurn(conversationId) }
                 if (session.value.conversationId != conversationId) return@launch
                 streaming.clear()
                 session.value = session.value.copy(
@@ -1293,7 +1467,7 @@ class ReaderCompanionViewModel @Inject constructor(
                     streamingReasoning = null,
                     toolStatus = null
                 )
-                refreshSuggestions(persona, conversationId, guard)
+                if (acpProfile == null) refreshSuggestions(persona, conversationId, guard)
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 if (session.value.conversationId != conversationId) return@launch
@@ -1361,7 +1535,7 @@ class ReaderCompanionViewModel @Inject constructor(
         "live-$conversationId-${nextLiveEntrySequence.incrementAndGet()}"
 
     override fun onCleared() {
-        session.value.conversationId?.let(memoryScheduler::onConversationClosed)
+        onConversationClosed()
         // streamJob 故意不取消：它在应用作用域里，要把这轮回复写完再退场。
         messagesJob?.cancel()
         generationJob?.cancel()

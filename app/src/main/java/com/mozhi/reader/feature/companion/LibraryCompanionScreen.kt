@@ -12,6 +12,9 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mozhi.reader.ai.companion.LocatedLibraryCitation
 import com.mozhi.reader.core.database.entity.MessageEntity
+import com.mozhi.reader.feature.acp.AcpConfigOptionsSheet
+import com.mozhi.reader.feature.acp.AcpPermissionDialog
+import com.mozhi.reader.feature.acp.selectedSummary
 import com.mozhi.reader.feature.reader.EditCompanionMessageDialog
 import kotlinx.coroutines.launch
 
@@ -26,7 +29,28 @@ fun LibraryCompanionScreen(
     val catalog by viewModel.catalog.collectAsStateWithLifecycle()
     val observed by viewModel.messages.collectAsStateWithLifecycle()
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
+    val engine by viewModel.libraryEngine.collectAsStateWithLifecycle()
+    val remoteConfig by viewModel.libraryAcpConfig.collectAsStateWithLifecycle()
+    val config = remoteConfig?.takeIf { it.route == engine.route }
+    val pendingPermission by viewModel.libraryAcpPermission.collectAsStateWithLifecycle()
+    val permission = pendingPermission?.takeIf { it.conversationId == session.conversation?.id }
+    AcpPermissionDialog(permission?.request, permission?.agentName.orEmpty()) { outcome ->
+        permission?.let { viewModel.respondLibraryAcpPermission(it, outcome) }
+    }
     val messages = observed.takeIf { it.conversationId == session.conversation?.id } ?: LibraryChatMessages()
+    var showConfig by remember(engine.route) { mutableStateOf(false) }
+    if (showConfig && engine.route != null) {
+        AcpConfigOptionsSheet(
+            title = stringResource(R.string.acp_companion_remote_config),
+            options = config?.options.orEmpty(),
+            canChange = !session.busy && !messages.reply.running,
+            loading = config?.loading ?: true,
+            updating = !config?.updatingOptionIds.isNullOrEmpty(),
+            errorText = config?.errorRes?.let { stringResource(it) },
+            onDismiss = { showConfig = false },
+            onSelect = viewModel::updateLibraryAcpConfig
+        )
+    }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var history by remember { mutableStateOf(false) }
@@ -60,6 +84,12 @@ fun LibraryCompanionScreen(
         ) {
         LibraryChatConversation(
             session = session, catalog = catalog, messages = messages,
+            engine = engine, remoteConfigSummary = config?.options?.selectedSummary().orEmpty(),
+            onSelectEngine = viewModel::selectLibraryEngine,
+            onOpenConfig = {
+                showConfig = true
+                viewModel.openLibraryAcpConfig()
+            },
             onBack = onBack, onHistory = { history = true }, onNew = ::fresh,
             onSelectPersona = viewModel::selectPersona,
             onPickBooks = { books = true }, onOpenStats = onOpenStats, onInfo = { information = true },

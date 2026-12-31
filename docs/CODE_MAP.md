@@ -17,6 +17,7 @@
 | [`gradle/libs.versions.toml`](../gradle/libs.versions.toml) | 依赖与构建插件版本目录 |
 | [`scripts/gradle.ps1`](../scripts/gradle.ps1) | Windows 构建入口，处理含中文路径的工作区；优先复用同一工作区已有盘符映射，避免增量缓存跨根失效，不删除外部创建的映射 |
 | [`.github/workflows`](../.github/workflows) | PR/主分支 CI 与正式 APK 发布工作流 |
+| [`acp-bridge`](../acp-bridge) | 零依赖 Node.js 通用 ACP（Agent Client Protocol）WebSocket 桥接服务，按静态白名单桥接任意 `stdio` ACP Agent（如 `agy acp`、`codebuddy --acp` 等） |
 
 应用是单 `app` 模块：Kotlin、Jetpack Compose、Hilt、Room、DataStore、WorkManager；网络使用 OkHttp，向量数据使用 ObjectBox。最低 Android 版本与构建 SDK 以 [`app/build.gradle.kts`](../app/build.gradle.kts) 为准。
 
@@ -203,6 +204,9 @@ Room 结构、迁移、备份版本校验和实际数据文件要保持一致。
 | 长期记忆 | `ai/memory/` 的滚动总结、记忆固化与仓库；角色配置及导入位于 `ai/persona/` |
 | 主动行为 | `core/datastore/CompanionAutonomySettings`、`ProactiveAnnotationLimits` / `Quota` / `ProactiveAnnotationContextSettings` 与 `ai/companion/ProactiveAnnotationService` / `ProactiveAnnotationContext` |
 | 媒体与听书 | `ai/media/`、`ai/listen/`、`ai/audiobook/`；缓存、TTS 设置与系统引擎位于 `core/speech/` |
+| 通用 ACP 智能体 | `ai/acp/`（双向 JSON-RPC 2.0、协议解析、`WebSocketAcpTransport`、`AcpClient`、`AcpSessionReducer`、`AcpSessionManager`）、`core/acp/`（`noBackupFilesDir` 原子配置与 `ApiKeyStore` 加密凭据）与 `feature/acp/`（连接管理/Bridge 发现、原生会话聊天、独立权限弹窗与动态配置面板）；与供应商/模型分配/`AgentLoop`/主库 v35 完全隔离，使用独立 `@AcpHttpClient` |
+| ACP 伴读 | `AcpReaderRunner` 管理单书会话和已授权的动态回查，`AcpLibraryRunner` 管理书库会话、按重点书预取已读证据并用 `LibraryScopeGuard` 校验范围。书库入口只调用本地检索与已读章节工具。两者的远端会话都排除在自由聊天的会话列表和恢复入口之外 |
+| ACP 配置与连接验收 | `AcpConfigModels`、`AcpRepository` 按单书或书库与路由修订号保存覆盖项。`AcpCompanionConfig` 管理无提示词探测、会话配置应用和通知更新，`AcpCompanionPrompt` 裁剪可见历史。`AcpConfigSheet` 复用远端配置面板。连接测试分别报告协议握手、会话就绪、远端登录与动态回查能力 |
 
 - 默认聊天外观下角色的话不装气泡（`ChatBubbleStyle.inline`），正文与互动岛直接排在页面上、与角色名对齐；自定义了气泡形状或底色的角色仍画气泡。脚注来源以引文卡呈现。段落讨论弹层按「页边批注」排版，讨论是视觉主体：原文是比讨论小一档的宋体摘录块（按实际划线样式绘制，默认折三行、点击展开），样式与颜色收在「原文」小标行末的样式钮里、点开后就地可改；讨论用更大一号的界面黑体挂在一根竖线上，回复缩进一级。
 - 互动回答：`ai/genui/` 解析模型输出的 DIL 文档并编译为可恢复的界面程序，`runtime/GenUiEngine` / `GenUiSession` 通过 QuickJS 执行，`ui/genui/GenUiHost` / `GenUiRenderer` 将界面树渲染为原生 Compose 控件。`feature/reader/CompanionGenUi` 接入消息展示、会话状态和动作；`core/datastore/CompanionGenUiSettings` 保存生成级别、样式、图片与运行策略。图片默认点按生成，运行时不提供 DOM 或直接网络访问。回归入口为 `GenUiCompilerTest`、`GenUiEngineTest`、`GenUiJniKeepRulesTest`、`GenUiContrastTest` 和设备端 `GenUiAndroidRuntimeTest`。
@@ -293,6 +297,8 @@ EPUB 兼容回归包括 `EpubImportCompatibilityTest`（资源 URI 与目录）�
 | 导入格式转换 | `core/importer/convert/` 下的 `BookConverterTest`、`MinimalEpubWriterTest`、`DocumentImportPipelineTest`、`BookImportFormatTest` 与 `mobi/` 下的夹具测试：分章规则、清洗、内嵌图片、编码、输出确定性、分流，以及转出的 EPUB 能被现有解析入口读回 |
 | 排进正文的插图 | `EmbeddedArtLayoutTest`（位置、原文坐标不变、比例与高度上限、图与图注不分页）、`EmbeddedArtAdmissionTest`（阅读中途只放行前方的图） |
 | 重排与历史修改 | `RerankApiClientTest`、`ConfiguredChunkRerankerTest`、`LibraryHistoryMutationTest`；覆盖输入预算、失败回落、取消、引用完整性和分支后的上下文 |
+| 通用 ACP 客户端与桥接 | Android 端 `AcpEndpointSecurityTest`、`AcpProtocolParserTest`、`AcpClientTest`、`WebSocketAcpTransportTest`、`AcpSessionReducerTest`、`AcpSessionManagerTest`、`AcpLocalizationAndStateTest`；服务端 `node --test acp-bridge/test/*.test.mjs` |
+| ACP 伴读范围与会话配置 | `AcpReaderRunnerTest`、`AcpLibraryRunnerTest`、`AcpCompanionConfigRepositoryTest`、`AcpBookReadbackTurnTest`、`AcpBookLookupNegotiationTest` 和 `AcpBookLookupConsentTest` |
 
 提交改动时，请同步更新失效的地图入口；不要把本地路径、凭据、维护工作笔记或未公开的功能计划放入公共文档。
 

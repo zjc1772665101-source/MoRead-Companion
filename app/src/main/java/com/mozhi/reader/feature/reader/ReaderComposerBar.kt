@@ -60,6 +60,7 @@ internal fun ReaderComposerBar(
     modifier: Modifier = Modifier,
     maxLines: Int = 5,
     textFieldModifier: Modifier = Modifier,
+    inputEnabled: Boolean = true,
     leading: @Composable (() -> Unit)? = null
 ) {
     Box(
@@ -106,6 +107,7 @@ internal fun ReaderComposerBar(
                     BasicTextField(
                         value = input,
                         onValueChange = onInputChange,
+                        enabled = inputEnabled,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                             color = palette.onBackground
                         ),

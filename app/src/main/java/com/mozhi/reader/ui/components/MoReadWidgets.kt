@@ -102,14 +102,16 @@ fun SectionLabel(
 fun DashedAddRow(
     label: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     val outline = MaterialTheme.colorScheme.outline
+    val contentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else .38f)
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .height(52.dp)
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         shape = MaterialTheme.shapes.large,
         color = Color.Transparent
     ) {
@@ -121,13 +123,13 @@ fun DashedAddRow(
             Icon(
                 imageVector = Icons.Outlined.Add,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = contentColor,
                 modifier = Modifier.size(18.dp)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = contentColor,
                 modifier = Modifier.padding(start = 8.dp)
             )
         }

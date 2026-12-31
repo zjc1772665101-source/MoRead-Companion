@@ -226,7 +226,8 @@ fun AiAndCompanionSettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
     onOpenChatDisplay: () -> Unit = {},
     onOpenProactive: () -> Unit = {},
-    onOpenMemory: () -> Unit = {}
+    onOpenMemory: () -> Unit = {},
+    onOpenAcpConnections: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     // 一级只放入口与一行状态摘要；开关都收进二级页，第一次打开不必读完二十行。
@@ -234,6 +235,8 @@ fun AiAndCompanionSettingsScreen(
         item {
             MoReadSection(title = stringResource(R.string.settings_ai_services), icon = Icons.Outlined.AutoAwesome, tone = SemanticSlot.AI) {
                 MoReadRow(icon = Icons.Outlined.Hub, title = stringResource(R.string.settings_ai_services), subtitle = aiServiceSummary(state.providers.size, state.models.size), onClick = onOpenAiServices)
+                MoReadRowDivider()
+                MoReadRow(icon = Icons.Outlined.AutoAwesome, title = stringResource(R.string.acp_settings_title), subtitle = stringResource(R.string.acp_settings_summary), onClick = onOpenAcpConnections)
                 MoReadRowDivider()
                 MoReadRow(icon = Icons.Outlined.Language, title = stringResource(R.string.settings_web_search), subtitle = stringResource(R.string.settings_web_search_summary), onClick = onOpenWebSearch)
                 MoReadRowDivider()

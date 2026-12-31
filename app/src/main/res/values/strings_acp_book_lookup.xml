@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="acp_book_lookup_allow">允许回查本书</string>
+    <string name="acp_book_lookup_revoke">关闭本书回查</string>
+    <string name="acp_book_lookup_detail">此 Agent 可以查已读原文和整理好的前情。回查不含笔记、其他书或未读内容。</string>
+    <string name="acp_book_lookup_pending">已允许回查；下次提问时检查连接是否支持。</string>
+    <string name="acp_book_lookup_supported">本次连接已提供本书回查工具。</string>
+    <string name="acp_book_lookup_unsupported">当前连接仅支持随提问提供上下文，不支持主动回查。</string>
+    <string name="acp_companion_remote_config">远端模型与参数</string>
+    <string name="acp_companion_boolean_summary">%1$s（%2$s）</string>
+    <string name="acp_library_context_mode">跨书 ACP 仅传递重点书已读范围内的证据，不执行书架整理。</string>
+    <string name="acp_library_route_changed">ACP 连接或书库伴读引擎已变更，本轮已中止。</string>
+    <string name="acp_library_scope_changed">书籍来源或已读范围已变更，本轮已中止。</string>
+    <string name="acp_library_no_question">当前书库话题没有符合条件的提问。</string>
+    <string name="acp_library_busy">书库 ACP 正在连接、回复或等待授权，请稍后重试。</string>
+    <string name="acp_library_preparing">正在检索已读证据…</string>
+    <string name="acp_library_replying">远端 ACP 正在回复…</string>
+    <string name="acp_library_stopped">已停止</string>
+    <string name="acp_permission_persistent_risk">永久授权可能影响后续工具调用。仅在信任此 Agent 和该操作时使用。</string>
+    <string name="acp_test_handshake_ready">协议握手成功（版本 %1$d）</string>
+    <string name="acp_test_session_ready">会话就绪：%1$s</string>
+    <string name="acp_test_book_lookup">支持书内动态回查：%1$s</string>
+</resources>

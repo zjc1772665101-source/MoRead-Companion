@@ -1,0 +1,75 @@
+package com.mozhi.reader.feature.acp
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.mozhi.reader.ai.acp.AcpSessionManager
+import com.mozhi.reader.ai.acp.AcpConnectionStatus
+import com.mozhi.reader.ai.acp.protocol.AcpConfigOption
+import com.mozhi.reader.ai.acp.protocol.AcpPermissionOutcome
+import com.mozhi.reader.ai.acp.protocol.isAcpAuthenticationRequired
+import com.mozhi.reader.core.acp.AcpRepository
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonPrimitive
+
+@HiltViewModel
+class AcpChatViewModel @Inject constructor(
+    private val repository: AcpRepository,
+    private val manager: AcpSessionManager
+) : ViewModel() {
+    val saved = repository.state
+    val session = manager.state
+    private val _failed = MutableStateFlow(false)
+    val failed = _failed.asStateFlow()
+    private val _authenticationRequired = MutableStateFlow(false)
+    val authenticationRequired = _authenticationRequired.asStateFlow()
+    private val drafts = androidx.compose.runtime.mutableStateMapOf<Pair<String?, String?>, String>()
+    fun draft(scope: String?, sessionId: String?) = drafts[scope to sessionId].orEmpty()
+    fun setDraft(scope: String?, sessionId: String?, value: String) {
+        if (scope == null || sessionId == null) return
+        if (value.isEmpty()) drafts.remove(scope to sessionId) else drafts[scope to sessionId] = value
+    }
+    private var initialized = false
+    private var initializedArgument: String? = null
+    private fun run(action: suspend () -> Unit) = viewModelScope.launch {
+        _failed.value = false
+        _authenticationRequired.value = false
+        try { action() } catch (e: CancellationException) { throw e } catch (e: Exception) { _authenticationRequired.value = e.isAcpAuthenticationRequired(); _failed.value = true }
+    }
+    fun initialize(profileId: String?) {
+        val current = manager.state.value
+        if (current.isChangingSession || (initialized && initializedArgument == profileId && current.activeProfileId != null)) return
+        val isNewEntry = !initialized || initializedArgument != profileId
+        initialized = true
+        initializedArgument = profileId
+        run {
+            val saved = repository.load()
+            val selected = saved.profiles.firstOrNull { isNewEntry && it.id == profileId }
+                ?: saved.profiles.firstOrNull { it.id == saved.lastActiveProfileId }
+                ?: saved.profiles.firstOrNull()
+            if (selected != null && manager.state.value.activeProfileId != selected.id) manager.selectProfile(selected.id)
+        }
+    }
+    fun select(id: String) = run {
+        val current = manager.state.value
+        if (!current.isChangingSession && !(current.activeProfileId == id && current.connectionStatus == AcpConnectionStatus.CONNECTED)) manager.selectProfile(id)
+    }
+    fun reconnect() = run { manager.state.value.takeUnless { it.isChangingSession }?.activeProfileId?.let { manager.selectProfile(it) } }
+    fun newSession() = run { manager.createNewSession() }
+    fun openSession(id: String) = run { manager.openSession(id) }
+    fun refresh(more: Boolean = false) = run { manager.refreshRemoteSessions(more) }
+    fun update(option: AcpConfigOption, value: String) = run { manager.updateConfigOption(option, value) }
+    fun respond(request: com.mozhi.reader.ai.acp.protocol.AcpPermissionRequest, outcome: AcpPermissionOutcome) = run { manager.respondPermission(request, outcome) }
+    fun send(scope: String?, sessionId: String?, text: String): Boolean {
+        val current = manager.state.value
+        if (scope == null || sessionId == null || current.isChangingSession || current.draftScope != scope || current.sessionId != sessionId) return false
+        return try { manager.sendPrompt(text); setDraft(scope, sessionId, ""); true }
+        catch (_: Exception) { _failed.value = true; false }
+    }
+    fun stop() = run { manager.cancelActiveTurn() }
+    fun clearError() { _failed.value = false; _authenticationRequired.value = false; manager.clearError() }
+}

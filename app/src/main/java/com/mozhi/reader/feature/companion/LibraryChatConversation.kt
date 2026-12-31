@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.*
@@ -12,8 +14,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.mozhi.reader.R
 import com.mozhi.reader.ai.companion.LibraryBookScope
 import com.mozhi.reader.ai.companion.LibraryCitation
 import com.mozhi.reader.ai.companion.Footnote
@@ -28,6 +33,8 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun LibraryChatConversation(
     session: LibraryChatSession, catalog: LibraryChatCatalog, messages: LibraryChatMessages,
+    engine: LibraryCompanionViewModel.LibraryEngine, remoteConfigSummary: String,
+    onSelectEngine: (String?) -> Unit, onOpenConfig: () -> Unit,
     onBack: () -> Unit, onHistory: () -> Unit, onNew: () -> Unit, onSelectPersona: (Long) -> Unit,
     onPickBooks: () -> Unit, onOpenStats: () -> Unit, onInfo: () -> Unit,
     onOpenPlans: () -> Unit,
@@ -108,18 +115,71 @@ internal fun LibraryChatConversation(
                         }
                     }
                 }
+                if (engine.profiles.isNotEmpty() || engine.profileId != null) {
+                    LibraryAcpEngineSelector(engine, remoteConfigSummary, !session.busy && !messages.reply.running,
+                        palette, onSelectEngine, onOpenConfig)
+                }
                 CompanionComposer(
                     input = session.draft, onInputChange = onInput, attachments = emptyList(), onRemoveAttachment = {},
-                    actions = listOf(
+                    actions = listOfNotNull(
                         ComposerAction(Icons.AutoMirrored.Outlined.MenuBook, "选书", onPickBooks),
-                        ComposerAction(Icons.Outlined.FolderOpen, "整理书架", { onInput("帮我整理书架，先给我看看方案。") }),
+                        if (engine.profileId == null) ComposerAction(Icons.Outlined.FolderOpen, "整理书架", { onInput("帮我整理书架，先给我看看方案。") }) else null,
                         ComposerAction(Icons.Outlined.CalendarMonth, "陪伴足迹", onOpenStats)
                     ) + if (messages.organizationPlans.isEmpty()) emptyList() else listOf(ComposerAction(Icons.Outlined.FolderOpen, "整理记录", onOpenPlans)),
                     isStreaming = messages.reply.running, palette = palette,
                     onSend = { scroll.requestFollowLatest(); onSend() }, onStop = onStop,
-                    enabled = !session.busy, placeholder = "聊聊书，也聊聊你…"
+                    enabled = !session.busy && engine.ready && !engine.changing && (engine.profileId == null || engine.route != null),
+                    placeholder = "聊聊书，也聊聊你…"
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun LibraryAcpEngineSelector(
+    engine: LibraryCompanionViewModel.LibraryEngine, configSummary: String, enabled: Boolean,
+    palette: ReaderPalette, onSelect: (String?) -> Unit, onOpenConfig: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selected = engine.selected
+    val current = when {
+        selected != null -> stringResource(R.string.acp_book_agent_name, selected.name)
+        engine.profileId != null -> stringResource(R.string.acp_book_profile_unavailable)
+        else -> stringResource(R.string.acp_book_standard)
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+        Box {
+            TextButton(enabled = enabled && engine.ready && !engine.changing, onClick = { expanded = true }) {
+                Text(stringResource(R.string.acp_book_engine_label, current), maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 236.dp))
+                Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp))
+            }
+            DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(max = 304.dp)) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.acp_book_standard)) },
+                    leadingIcon = { if (engine.profileId == null) Icon(Icons.Outlined.Check, null) },
+                    onClick = { expanded = false; if (engine.profileId != null) onSelect(null) }
+                )
+                engine.profiles.forEach { profile ->
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.acp_book_agent_name, profile.name)) },
+                        leadingIcon = { if (engine.profileId == profile.id) Icon(Icons.Outlined.Check, null) },
+                        onClick = { expanded = false; if (engine.profileId != profile.id) onSelect(profile.id) }
+                    )
+                }
+                if (engine.route != null) DropdownMenuItem(
+                    text = { Text(stringResource(R.string.acp_companion_remote_config)) },
+                    onClick = { expanded = false; onOpenConfig() }
+                )
+            }
+        }
+        if (engine.profileId != null) {
+            Text(stringResource(R.string.acp_library_context_mode), style = MaterialTheme.typography.labelSmall,
+                color = palette.muted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
+            Text(configSummary.ifBlank { stringResource(R.string.acp_book_model_default) },
+                style = MaterialTheme.typography.labelSmall, color = palette.muted,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
         }
     }
 }

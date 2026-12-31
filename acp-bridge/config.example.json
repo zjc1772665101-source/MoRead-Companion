@@ -1,0 +1,17 @@
+{
+  "host": "127.0.0.1",
+  "port": 8787,
+  "maxFrameBytes": 4194304,
+  "maxConnections": 16,
+  "maxFragments": 256,
+  "fragmentTimeoutMs": 30000,
+  "maxQueuedBytes": 8388608,
+  "heartbeatIntervalMs": 30000,
+  "idleTimeoutMs": 1800000,
+  "authTokens": ["replace-with-a-long-random-secret"],
+  "agents": [
+    { "id": "agy", "name": "AGY", "description": "Personal single-account ACP session", "command": "agy", "args": ["acp"], "cwd": "/srv/acp/workspace", "tags": ["agy", "gemini"] },
+    { "id": "codebuddy", "name": "CodeBuddy / WorkBuddy", "description": "Use the installed CodeBuddy or WorkBuddy CLI where ACP is supported", "command": "codebuddy", "args": ["--acp"], "cwd": "/srv/acp/workspace", "tags": ["codebuddy", "workbuddy"] },
+    { "id": "custom", "name": "Custom ACP agent", "description": "Replace command, arguments and cwd for a standard stdio ACP agent", "command": "your-acp-agent", "args": [], "cwd": "/srv/acp/workspace", "tags": ["custom"] }
+  ]
+}

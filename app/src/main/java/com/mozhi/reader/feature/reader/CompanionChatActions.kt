@@ -17,34 +17,38 @@ internal fun companionComposerActions(
     onGeneratePlotSummary: () -> Unit,
     onGenerateIllustration: () -> Unit,
     onToggleSpoilerProtection: () -> Unit,
-    onToggleMultiBubble: () -> Unit
+    onToggleMultiBubble: () -> Unit,
+    acpTextOnly: Boolean = false
 ): List<ComposerAction> = listOf(
     ComposerAction(
         icon = Icons.Outlined.Image,
         label = "图片",
+        enabled = !acpTextOnly,
         onClick = onPickImage
     ),
     ComposerAction(
         icon = Icons.Outlined.Description,
         label = "文本文件",
+        enabled = !acpTextOnly,
         onClick = onPickTextFile
     ),
     ComposerAction(
         icon = Icons.Outlined.Summarize,
         label = "剧情梗概",
-        enabled = !isStreaming,
+        enabled = !isStreaming && !acpTextOnly,
         onClick = onGeneratePlotSummary
     ),
     ComposerAction(
         icon = Icons.Outlined.Brush,
         label = "生成插图",
-        enabled = !isStreaming,
+        enabled = !isStreaming && !acpTextOnly,
         onClick = onGenerateIllustration
     ),
     ComposerAction(
         icon = Icons.Outlined.Shield,
         label = "防剧透",
-        selected = spoilerProtectionEnabled,
+        selected = spoilerProtectionEnabled || acpTextOnly,
+        enabled = !acpTextOnly,
         onClick = onToggleSpoilerProtection
     ),
     ComposerAction(

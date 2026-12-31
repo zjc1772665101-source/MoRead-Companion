@@ -1,0 +1,298 @@
+package com.mozhi.reader.ai.acp
+
+import android.content.Context
+import com.mozhi.reader.R
+import com.mozhi.reader.ai.acp.protocol.*
+import com.mozhi.reader.ai.acp.transport.*
+import com.mozhi.reader.ai.agent.ReadingTurnGuard
+import com.mozhi.reader.ai.chat.AiChatRepository
+import com.mozhi.reader.core.acp.*
+import com.mozhi.reader.core.database.entity.ConversationEntity
+import com.mozhi.reader.core.database.entity.MessageEntity
+import com.mozhi.reader.core.retrieval.ReadingScope
+import io.mockk.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.test.*
+import kotlinx.serialization.json.*
+import okhttp3.OkHttpClient
+import org.junit.Assert.*
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AcpReaderRunnerTest {
+    private class Transport : AcpTransport {
+        val inbound = Channel<String>(Channel.UNLIMITED)
+        val sent = Channel<JsonObject>(Channel.UNLIMITED)
+        override val incomingFrames = inbound.receiveAsFlow()
+        override val events = emptyFlow<AcpTransportEvent>()
+        override var isOpen = false
+        override suspend fun connect() { isOpen = true }
+        override suspend fun send(text: String) { sent.send(Json.parseToJsonElement(text).jsonObject) }
+        override suspend fun close(code: Int, reason: String) { isOpen = false }
+        suspend fun response(request: JsonObject, result: String) {
+            inbound.send("""{"jsonrpc":"2.0","id":${request["id"]},"result":$result}""")
+        }
+        suspend fun reject(request: JsonObject, code: Int, text: String) {
+            inbound.send("""{"jsonrpc":"2.0","id":${request["id"]},"error":{"code":$code,"message":"$text"}}""")
+        }
+        suspend fun update(session: String, update: String) {
+            inbound.send("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$session","update":$update}}""")
+        }
+        suspend fun permission(id: Int, session: String) {
+            inbound.send("""{"jsonrpc":"2.0","id":$id,"method":"session/request_permission","params":{"sessionId":"$session","toolCall":{"title":"Fixture permission"},"options":[{"optionId":"yes","name":"Allow once","kind":"allow_once"}]}}""")
+        }
+        suspend fun finish(request: JsonObject, session: String, text: String) {
+            inbound.send("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"$text"}}}}""")
+            response(request, """{"stopReason":"end_turn"}""")
+        }
+        fun drain(): List<JsonObject> = buildList {
+            while (true) add(sent.tryReceive().getOrNull() ?: break)
+        }
+    }
+
+    private fun message(id: Long, conversation: Long, role: String, text: String,
+                        chapter: Int = -1, offset: Int = -1) =
+        MessageEntity(id = id, conversationId = conversation, role = role, content = text, createdAt = id,
+            sourceScopeChapterIndex = chapter, sourceScopeCharOffset = offset, clientRoundId = "round-$id")
+
+    private fun identity(book: Long = 11, conversation: Long = 7) =
+        AcpReaderIdentity(book, 2, conversation, "fixture-revision", 3, 0)
+
+    private fun guard(chapter: Int, offset: Int): ReadingTurnGuard {
+        val scope = ReadingScope.upto(chapter, offset)
+        return ReadingTurnGuard(scope, { scope })
+    }
+
+    private class Fixture(scope: CoroutineScope) {
+        val c = AcpConnectionConfig("c", "Synthetic bridge", "wss://fixture.test")
+        val p = AcpAgentProfile("p", "c", "Synthetic profile", "fixture")
+        val saved = MutableStateFlow(AcpPersistedState(connections = listOf(c), profiles = listOf(p),
+            bookCompanionProfiles = mapOf(11L to "p", 12L to "p")))
+        val repo = mockk<AcpRepository>()
+        val chats = mockk<AiChatRepository>()
+        val app = mockk<Context>()
+        val transports = mutableListOf<Transport>()
+        val created = Channel<Transport>(Channel.UNLIMITED)
+        val messages = mutableMapOf<Long, List<MessageEntity>>()
+        var nextId = 100L
+        val runner: AcpReaderRunner
+        init {
+            every { app.getString(any()) } answers { "resource:${firstArg<Int>()}" }
+            every { repo.state } returns saved
+            coEvery { repo.load() } answers { saved.value }
+            coEvery { repo.snapshotRoute(any()) } answers {
+                val profile = saved.value.profiles.single()
+                AcpRepository.RouteSnapshot(profile, saved.value.connections.single(), "fixture-placeholder")
+            }
+            coEvery { repo.markReaderSession(any()) } answers {
+                saved.value = saved.value.copy(readerSessions = saved.value.readerSessions + firstArg<AcpReaderSessionMarker>())
+            }
+            coEvery { repo.setBookConfigOverride(any(), any(), any()) } answers {
+                val book = firstArg<Long>()
+                val route = secondArg<AcpBookRouteKey>()
+                val override = thirdArg<AcpBookConfigOverride>()
+                assertEquals(route, saved.value.bookRouteKey(book))
+                val before = saved.value.bookConfigOverrides[book]?.overrides.orEmpty()
+                saved.value = saved.value.copy(bookConfigOverrides = saved.value.bookConfigOverrides +
+                    (book to AcpBookRouteConfig(route, before + (override.optionId to override))))
+            }
+            coEvery { chats.getConversation(any()) } answers {
+                val id = firstArg<Long>()
+                ConversationEntity(id = id, bookId = if (id == 7L) 11L else 12L, personaId = 2, title = "Fixture",
+                    type = "COMPANION", createdAt = 1, updatedAt = 1)
+            }
+            coEvery { chats.getMessages(any()) } answers { messages[firstArg<Long>()].orEmpty() }
+            coEvery { chats.appendAssistantMessageGuarded(any(), any(), any(), any(), any()) } answers {
+                arg<() -> Unit>(4).invoke()
+                val id = firstArg<Long>()
+                val row = MessageEntity(id = ++nextId, conversationId = id, role = "assistant",
+                    content = secondArg(), createdAt = nextId, clientRoundId = thirdArg(), reasoningContent = arg(3))
+                arg<() -> Unit>(4).invoke()
+                messages[id] = messages[id].orEmpty() + row
+                row
+            }
+            runner = AcpReaderRunner(app, scope, OkHttpClient(), repo, chats)
+            runner.transportFactory = { _, _ ->
+                Transport().also { transports += it; created.trySend(it) }
+            }
+        }
+
+        suspend fun open(id: String, testPermission: Boolean = false, extraResult: String = ""): Transport {
+            val f = created.receive()
+            val initialize = f.sent.receive()
+            assertEquals("initialize", initialize["method"]!!.jsonPrimitive.content)
+            if (testPermission) {
+                f.permission(101, "unknown")
+                val denied = f.sent.receive()
+                assertEquals(JsonPrimitive(101), denied["id"])
+                assertEquals("cancelled", denied["result"]!!.jsonObject["outcome"]!!.jsonObject["outcome"]!!.jsonPrimitive.content)
+            }
+            f.response(initialize, """{"protocolVersion":1}""")
+            val new = f.sent.receive()
+            assertEquals("session/new", new["method"]!!.jsonPrimitive.content)
+            f.response(new, """{"sessionId":"$id"$extraResult}""")
+            return f
+        }
+    }
+
+    private fun promptText(frame: JsonObject): String =
+        frame["params"]!!.jsonObject["prompt"]!!.jsonArray.single().jsonObject["text"]!!.jsonPrimitive.content
+
+    private val configurableSession = ""","configOptions":[
+      {"id":"model","name":"Model","category":"model","type":"select","currentValue":"default","options":[
+        {"value":"default","name":"Default"},{"value":"strong","name":"Strong"}]},
+      {"id":"effort","name":"Think","type":"boolean","currentValue":false}],
+      "modes":{"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"},{"id":"ask","name":"Ask"}]}"""
+
+    @Test fun configProbeIsPromptFreeAndOverridesApplyBeforePromptThenSyncToIdleSession() = runTest {
+        val f = Fixture(backgroundScope)
+        val load = async { f.runner.loadBookConfig(11) }
+        val probe = f.open("probe", testPermission = true, extraResult = configurableSession)
+        load.await()
+        assertFalse(probe.isOpen)
+        assertTrue(probe.drain().isEmpty())
+        val options = f.runner.bookConfig.value!!.options
+        f.runner.updateBookConfig(11, options.first { it.id == "model" }, "strong")
+        f.runner.updateBookConfig(11, options.first { it.id == "effort" }, "true")
+        f.runner.updateBookConfig(11, options.first { it.id == "mode" }, "ask")
+        assertNull(f.saved.value.bookConfigOverrides[12])
+        f.messages[7] = listOf(message(1, 7, "user", "read scope", 0, 2))
+        val turn = async { f.runner.run("p", 0, 0, identity(), "fixture", guard(0, 2), 1).toList() }
+        val remote = f.open("configured", extraResult = configurableSession)
+        val model = remote.sent.receive()
+        assertEquals(JsonPrimitive("session/set_config_option"), model["method"])
+        assertEquals(JsonPrimitive("strong"), model["params"]!!.jsonObject["value"])
+        remote.response(model, "{}")
+        val mode = remote.sent.receive()
+        assertEquals(JsonPrimitive("session/set_mode"), mode["method"])
+        remote.response(mode, "{}")
+        val effort = remote.sent.receive()
+        assertEquals(JsonPrimitive(true), effort["params"]!!.jsonObject["value"])
+        remote.response(effort, "{}")
+        val prompt = remote.sent.receive()
+        assertEquals(JsonPrimitive("session/prompt"), prompt["method"])
+        remote.update("configured", """{"sessionUpdate":"current_mode_update","currentModeId":"plan"}""")
+        remote.finish(prompt, "configured", "Done")
+        turn.await()
+        assertEquals("plan", f.runner.bookConfig.value!!.options.first { it.id == "mode" }.currentValue)
+        assertEquals("strong", f.runner.bookConfig.value!!.options.first { it.id == "model" }.currentValue)
+        f.runner.loadBookConfig(11)
+        assertEquals(2, f.transports.size)
+
+        val update = async { f.runner.updateBookConfig(11, options.first { it.id == "model" }, "default") }
+        val change = remote.sent.receive()
+        remote.response(change, "{}")
+        update.await()
+        assertTrue(remote.isOpen)
+        assertEquals("default", f.runner.bookConfig.value!!.options.first { it.id == "model" }.currentValue)
+        f.runner.invalidate(11)
+        assertNull(f.runner.bookConfig.value)
+        assertFalse(remote.isOpen)
+    }
+
+    @Test fun configIgnoresRemovedAndRejectedOverridesButAuthenticationAborts() = runTest {
+        val f = Fixture(backgroundScope)
+        val route = f.saved.value.bookRouteKey(11)!!
+        f.repo.setBookConfigOverride(11, route, AcpBookConfigOverride("removed", "obsolete"))
+        f.repo.setBookConfigOverride(11, route, AcpBookConfigOverride("model", "strong"))
+        f.messages[7] = listOf(message(1, 7, "user", "read scope", 0, 2))
+        val turn = async { f.runner.run("p", 0, 0, identity(), "fixture", guard(0, 2), 1).toList() }
+        val remote = f.open("rejected", extraResult = configurableSession)
+        val setter = remote.sent.receive()
+        assertEquals(JsonPrimitive("model"), setter["params"]!!.jsonObject["configId"])
+        remote.reject(setter, -32602, "Invalid option value")
+        val prompt = remote.sent.receive()
+        assertEquals(JsonPrimitive("session/prompt"), prompt["method"])
+        remote.finish(prompt, "rejected", "Fallback")
+        turn.await()
+        assertEquals("default", f.runner.bookConfig.value!!.options.first { it.id == "model" }.currentValue)
+        f.runner.invalidate(11)
+
+        f.messages[7] = listOf(message(2, 7, "user", "retry", 0, 2))
+        val unauthorized = async { runCatching { f.runner.run("p", 0, 0, identity(), "fixture", guard(0, 2), 2).toList() } }
+        val inaccessible = f.open("needs-auth", extraResult = configurableSession)
+        inaccessible.reject(inaccessible.sent.receive(), -32000, "Authentication required")
+        assertEquals("resource:${R.string.acp_authentication_required}", unauthorized.await().exceptionOrNull()?.message)
+        assertFalse(inaccessible.isOpen)
+        assertTrue(inaccessible.drain().isEmpty())
+    }
+
+    @Test fun sendsOnlyFilteredReadHistoryAndReusesOnlyForwardCompatibleSession() = runTest {
+        val f = Fixture(backgroundScope)
+        f.messages[7] = listOf(
+            message(1, 7, "user", "A_READ_HISTORY", 0, 5),
+            message(2, 7, "assistant", "A_READ_ANSWER"),
+            message(3, 7, "user", "A_FUTURE_QUESTION", 2, 1),
+            message(4, 7, "assistant", "A_FUTURE_ANSWER"),
+            message(5, 7, "user", "A_CURRENT_QUESTION", 1, 12)
+        )
+        f.messages[8] = listOf(message(20, 8, "user", "B_BOOK_SECRET", 0, 1))
+        val first = async { f.runner.run("p", 0, 0, identity(), "A_READ_EVIDENCE", guard(1, 12), 5).toList() }
+        val remote = f.open("read-session-1", testPermission = true)
+        val prompt = remote.sent.receive()
+        val body = promptText(prompt)
+        assertTrue(body.contains("A_READ_EVIDENCE") && body.contains("A_READ_HISTORY") && body.contains("A_CURRENT_QUESTION"))
+        assertFalse(body.contains("A_FUTURE") || body.contains("B_BOOK_SECRET"))
+        assertEquals("read-session-1", f.saved.value.readerSessions.single().remoteSessionId)
+        remote.finish(prompt, "read-session-1", "Reply one")
+        first.await()
+        assertEquals("Reply one", f.messages[7]?.last()?.content)
+        f.messages[7] = f.messages[7].orEmpty() + message(6, 7, "user", "A_FORWARD_QUESTION", 1, 18)
+        val forward = async { f.runner.run("p", 0, 0, identity(), "A_NEW_READ_EVIDENCE", guard(1, 18), 6).toList() }
+        val second = remote.sent.receive()
+        assertEquals("session/prompt", second["method"]!!.jsonPrimitive.content)
+        assertEquals("read-session-1", second["params"]!!.jsonObject["sessionId"]!!.jsonPrimitive.content)
+        assertFalse(promptText(second).contains("A_READ_HISTORY"))
+        remote.finish(second, "read-session-1", "Reply two")
+        forward.await()
+        f.messages[7] = f.messages[7].orEmpty() + message(7, 7, "user", "A_REREAD", 0, 8)
+        val rewind = async { f.runner.run("p", 0, 0, identity(), "A_READ_PREFIX_ONLY", guard(0, 8), 7).toList() }
+        val fresh = f.open("read-session-2")
+        assertFalse(remote.isOpen)
+        val third = fresh.sent.receive()
+        assertFalse(promptText(third).contains("A_FORWARD_QUESTION") || promptText(third).contains("Reply two") ||
+            promptText(third).contains("A_FUTURE") || promptText(third).contains("B_BOOK_SECRET"))
+        fresh.finish(third, "read-session-2", "Scoped reply")
+        rewind.await()
+        assertEquals(2, f.saved.value.readerSessions.size)
+        f.runner.invalidate(11)
+    }
+
+    @Test fun rejectsWholeBookAndWrongConversationAndDoesNotConnectAfterRouteChange() = runTest {
+        val f = Fixture(backgroundScope)
+        f.messages[7] = listOf(message(5, 7, "user", "fixture", 0, 5))
+        val whole = ReadingTurnGuard(ReadingScope.WholeBook, { ReadingScope.WholeBook })
+        assertTrue(runCatching { f.runner.run("p", 0, 0, identity(), "fixture", whole, 5).toList() }.isFailure)
+        assertTrue(runCatching { f.runner.run("p", 0, 0, identity(12, 7), "wrong book", guard(0, 5), 5).toList() }.isFailure)
+        coEvery { f.chats.getMessages(7) } answers {
+            f.saved.value = f.saved.value.copy(connections = listOf(f.c.copy(endpointUrl = "wss://new-fixture.test", routeRevision = 1)))
+            f.messages[7].orEmpty()
+        }
+        val changed = runCatching { f.runner.run("p", 0, 0, identity(), "fixture", guard(0, 5), 5).toList() }
+        assertTrue(changed.isFailure)
+        assertTrue(f.transports.isEmpty())
+        assertTrue(f.saved.value.readerSessions.isEmpty())
+    }
+
+    @Test fun otherBookDoesNotWaitBehindPermissionAndCancellationRetiresTurn() = runTest {
+        val f = Fixture(backgroundScope)
+        f.messages[7] = listOf(message(1, 7, "user", "A question", 0, 2))
+        f.messages[8] = listOf(message(2, 8, "user", "B question", 0, 2))
+        val active = async { f.runner.run("p", 0, 0, identity(), "A prefix", guard(0, 2), 1).toList() }
+        val remote = f.open("scope-a")
+        remote.sent.receive()
+        remote.permission(202, "scope-a")
+        runCurrent()
+        assertEquals(7L, f.runner.permission.value?.conversationId)
+        val other = runCatching { f.runner.run("p", 0, 0, identity(12, 8), "B prefix", guard(0, 2), 2).toList() }
+        assertEquals("resource:${R.string.acp_book_other_turn_busy}", other.exceptionOrNull()?.message)
+        assertEquals(1, f.transports.size)
+        active.cancelAndJoin()
+        assertNull(f.runner.permission.value)
+        assertFalse(remote.isOpen)
+        assertTrue(remote.drain().any { it["id"] == JsonPrimitive(202) &&
+            it["result"]?.jsonObject?.get("outcome")?.jsonObject?.get("outcome") == JsonPrimitive("cancelled") })
+    }
+}

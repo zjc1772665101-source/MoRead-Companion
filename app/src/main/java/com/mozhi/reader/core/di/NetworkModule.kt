@@ -7,11 +7,28 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
+import javax.inject.Qualifier
 import okhttp3.OkHttpClient
+
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class AcpHttpClient
 
 @Module
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
+    @Provides
+    @Singleton
+    @AcpHttpClient
+    fun provideAcpOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
+        .build()
+
     @Provides
     @Singleton
     fun provideOkHttpClient(apiCallLogInterceptor: ApiCallLogInterceptor): OkHttpClient =
