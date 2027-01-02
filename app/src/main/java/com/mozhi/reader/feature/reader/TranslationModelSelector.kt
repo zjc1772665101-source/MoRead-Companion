@@ -33,7 +33,8 @@ data class TranslationModelState(
 @HiltViewModel
 class TranslationModelViewModel @Inject constructor(private val repository: AiProviderRepository,
     @dagger.hilt.android.qualifiers.ApplicationContext context: android.content.Context,
-    acpRepository: com.mozhi.reader.core.acp.AcpRepository) : ViewModel() {
+    acpRepository: com.mozhi.reader.core.acp.AcpRepository,
+    private val acpSessionManager: com.mozhi.reader.ai.acp.AcpSessionManager) : ViewModel() {
     private val mutableError = MutableStateFlow<String?>(null)
     val error = mutableError.asStateFlow()
     val state = combine(repository.observeProviders(), repository.observeModels(), repository.observeAssignments()) { providers, models, assignments ->
@@ -44,8 +45,14 @@ class TranslationModelViewModel @Inject constructor(private val repository: AiPr
             SettingsUiState(isLoaded = true, providers = providers, models = models, assignments = assignments.associate { it.role to it.modelId }))
     }.combine(taskSources(context, acpRepository)) { raw, sources ->
         raw.copy(settings = raw.settings.copy(taskSources = sources))
+    }.combine(acpSessionManager.probedModels) { raw, probes ->
+        raw.copy(settings = raw.settings.copy(acpModelProbes = probes.filterKeys { it in raw.settings.taskSources.profiles }))
     }.catch { error -> mutableError.value = error.message ?: "无法读取模型配置" }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TranslationModelState())
+
+    fun probeAcpModels(route: com.mozhi.reader.core.acp.AcpBookRouteKey, forceRefresh: Boolean = false) {
+        acpSessionManager.probeProfileModels(route, forceRefresh)
+    }
 
     fun select(id: Long?, onSaved: () -> Unit) { viewModelScope.launch {
         try { repository.assign(ModelRole.TRANSLATION, id); mutableError.value = null; onSaved() }
@@ -61,18 +68,29 @@ internal fun TranslationModelSelector(enabled: Boolean, viewModel: TranslationMo
     Column {
         var editing by remember { mutableStateOf(false) }
         val sources = state.settings.taskSources
-        val route = sources.effective(ModelRole.TRANSLATION, AiTask.TRANSLATE, state.settings.assignments)
+        val resolution = sources.resolve(ModelRole.TRANSLATION, AiTask.TRANSLATE, state.settings.assignments)
+        val route = resolution?.route
         val explicit = state.assignedId
         val apiName = if (explicit == null) state.fallback?.modelName else state.eligible.find { it.id == explicit }?.modelName
-        val label = if (route == null) apiName ?: stringResource(R.string.ai_missing)
-            else sources.profiles[route]?.let { stringResource(R.string.acp_task_profile_label, it) }
-                ?: stringResource(R.string.ai_routing_invalid)
+        val label = if (route == null) {
+            apiName ?: stringResource(R.string.ai_missing)
+        } else if (resolution.modelCorrupt) {
+            stringResource(R.string.ai_routing_invalid)
+        } else {
+            sources.profiles[route]?.let { agentName ->
+                val base = stringResource(R.string.acp_task_profile_label, agentName)
+                val model = resolution.modelOverride ?: sources.profileModels[route]
+                model?.let { "$base · ${it.displayValue?.takeIf(String::isNotBlank) ?: it.value}" } ?: base
+            } ?: stringResource(R.string.ai_routing_invalid)
+        }
         MoReadRow(title = stringResource(AiTask.TRANSLATE.title), subtitle = label,
             onClick = if (enabled && state.loaded) ({ editing = true }) else null)
         if (editing) TaskOverrideDialog(AiTask.TRANSLATE, state.settings, false,
             RoutingDialogAssignment(stringResource(AiTask.TRANSLATE.title), explicit, state.fallback?.id,
                 stringResource(R.string.ai_task_inherit, state.fallback?.modelName ?: stringResource(R.string.ai_missing)),
-                null, viewModel::select, ModelRole.TRANSLATION), onDismiss = { editing = false })
+                null, viewModel::select, ModelRole.TRANSLATION),
+            onDismiss = { editing = false },
+            onProbeAcpModels = viewModel::probeAcpModels)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         if (state.loaded && state.eligible.isEmpty() && sources.profiles.isEmpty()) Text(stringResource(R.string.acp_task_add_source), style = MaterialTheme.typography.bodySmall)
     }

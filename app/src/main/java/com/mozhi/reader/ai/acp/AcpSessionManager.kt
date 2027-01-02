@@ -31,6 +31,13 @@ data class AcpProfileConfigState(
     val errorRes: Int? = null
 )
 
+data class AcpModelProbeState(
+    val loading: Boolean = false,
+    val option: AcpConfigOption? = null,
+    val loaded: Boolean = false,
+    val errorRes: Int? = null
+)
+
 @Singleton class AcpSessionManager @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
     @AcpHttpClient private val http: OkHttpClient,
@@ -90,6 +97,10 @@ data class AcpProfileConfigState(
     }
     private val _profileConfig = MutableStateFlow<AcpProfileConfigState?>(null)
     val profileConfig: StateFlow<AcpProfileConfigState?> = _profileConfig.asStateFlow()
+    private val modelProbeLock = Any()
+    private val modelProbeJobs = mutableMapOf<AcpBookRouteKey, Job>()
+    private val _probedModels = MutableStateFlow<Map<AcpBookRouteKey, AcpModelProbeState>>(emptyMap())
+    val probedModels: StateFlow<Map<AcpBookRouteKey, AcpModelProbeState>> = _probedModels.asStateFlow()
     private val profileConfigMutex = Mutex()
     private val cacheMutex = Mutex()
     private val persistSeq = AtomicLong(0L)
@@ -789,11 +800,127 @@ data class AcpProfileConfigState(
 
     fun dismissProfileConfig() { _profileConfig.value = null }
 
-    private suspend fun probeProfileOptions(profileId: String, route: AcpBookRouteKey): List<AcpConfigOption> {
+    internal fun pruneProbedModels(saved: AcpPersistedState) {
+        val toCancel = synchronized(modelProbeLock) {
+            val stale = (_probedModels.value.keys + modelProbeJobs.keys)
+                .filter { saved.routeKey(it.profileId) != it }
+                .distinct()
+            val jobs = stale.mapNotNull { modelProbeJobs.remove(it) }
+            if (stale.isNotEmpty()) {
+                _probedModels.update { it - stale.toSet() }
+            }
+            jobs
+        }
+        toCancel.forEach { it.cancel() }
+    }
+
+    fun probeProfileModels(route: AcpBookRouteKey, forceRefresh: Boolean = false) {
+        pruneProbedModels(repository.state.value)
+        var jobToCancel: Job? = null
+        val jobToStart: Job = synchronized(modelProbeLock) {
+            if (!forceRefresh) {
+                val cached = _probedModels.value[route]
+                if (cached?.loading == true || (cached?.loaded == true && cached.errorRes == null)) return
+                val live = state.value
+                if (live.connectionStatus == AcpConnectionStatus.CONNECTED &&
+                    live.activeProfileId == route.profileId &&
+                    live.activeConnectionId == route.connectionId &&
+                    repository.state.value.routeKey(route.profileId) == route) {
+                    val liveModel = live.configOptions.firstOrNull { it.isModelOption() }
+                        ?.takeIf { it.choices.isNotEmpty() }
+                    if (liveModel != null) {
+                        _probedModels.update {
+                            it + (route to AcpModelProbeState(loading = false, option = liveModel, loaded = true, errorRes = null))
+                        }
+                        return
+                    }
+                }
+            } else {
+                jobToCancel = modelProbeJobs.remove(route)
+            }
+            _probedModels.update {
+                it + (route to AcpModelProbeState(loading = true, option = it[route]?.option))
+            }
+            lateinit var job: Job
+            job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val loadedState = repository.load()
+                    pruneProbedModels(loadedState)
+                    if (loadedState.routeKey(route.profileId) != route) {
+                        synchronized(modelProbeLock) {
+                            if (modelProbeJobs[route] === job) _probedModels.update { it - route }
+                        }
+                        return@launch
+                    }
+                    val probe = probeProfileOptions(route.profileId, route)
+                    val rawOptions = probe.options
+                    val currentState = repository.state.value
+                    pruneProbedModels(currentState)
+                    if (currentState.routeKey(route.profileId) != route) {
+                        synchronized(modelProbeLock) {
+                            if (modelProbeJobs[route] === job) _probedModels.update { it - route }
+                        }
+                        return@launch
+                    }
+                    val modelOption = rawOptions.firstOrNull { it.isModelOption() }
+                        ?.takeIf { it.choices.isNotEmpty() }
+                    synchronized(modelProbeLock) {
+                        if (modelProbeJobs[route] === job) {
+                            _probedModels.update {
+                                it + (route to AcpModelProbeState(loading = false, option = modelOption, loaded = true, errorRes = null))
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    synchronized(modelProbeLock) {
+                        if (modelProbeJobs[route] === job) {
+                            _probedModels.update {
+                                it + (route to AcpModelProbeState(
+                                    loading = false,
+                                    option = it[route]?.option,
+                                    loaded = false,
+                                    errorRes = e.acpErrorStringRes()
+                                ))
+                            }
+                        }
+                    }
+                } finally {
+                    synchronized(modelProbeLock) {
+                        if (modelProbeJobs[route] === job) {
+                            modelProbeJobs.remove(route)
+                            val current = _probedModels.value[route]
+                            if (current?.loading == true) {
+                                _probedModels.update {
+                                    it + (route to current.copy(loading = false))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            modelProbeJobs[route] = job
+            job
+        }
+        jobToCancel?.cancel()
+        jobToStart.start()
+    }
+
+    private suspend fun probeProfileOptions(
+        profileId: String,
+        route: AcpBookRouteKey,
+        applyModelOverride: AcpBookConfigOverride? = null
+    ): AcpConfigProbeResult {
         val captured = repository.snapshotRoute(profileId)
         if (captured.key() != route) throw CancellationException()
         val probeClient = createClient(captured)
-        return repository.probeCompanionConfig(captured, bookId = null, probeClient) {
+        return repository.probeCompanionConfig(
+            route = captured,
+            bookId = null,
+            client = probeClient,
+            applyModelOverride = applyModelOverride
+        ) {
             if (repository.state.value.routeKey(profileId) != route) throw CancellationException()
         }
     }
@@ -807,13 +934,31 @@ data class AcpProfileConfigState(
         if (expectedRoute != null && route != expectedRoute) return null
         if (!profileConfigMutex.tryLock()) return null
         return try {
+            val savedOverrides = repository.state.value.effectiveProfileOverrides(route)
+            val savedModel = savedOverrides.activeModelOverride()
             if (expectedRoute != null && repository.state.value.routeKey(profileId) != expectedRoute) return null
-            _profileConfig.value = AcpProfileConfigState(profileId, route, loading = true)
-            val rawOptions = probeProfileOptions(profileId, route)
+            _profileConfig.update { current ->
+                if (current?.profileId == profileId && current.route == route) current.copy(loading = true, errorRes = null)
+                else AcpProfileConfigState(profileId, route, loading = true)
+            }
+            val probe = probeProfileOptions(profileId, route, applyModelOverride = savedModel)
             if (expectedRoute != null && repository.state.value.routeKey(profileId) != expectedRoute) return null
-            val preview = rawOptions.previewOverrides(repository.state.value.effectiveProfileOverrides(route))
+            if (savedModel != null && !probe.modelConfirmed) {
+                val latest = repository.state.value.effectiveProfileOverrides(route)
+                    .filterValues { !it.isModelOverride() }
+                val preview = probe.options.previewOverrides(latest)
+                editProfileConfig(profileId, route) {
+                    it.copy(options = preview, errorRes = com.mozhi.reader.R.string.acp_saved_config_unavailable)
+                }
+                return null
+            }
+            if (savedModel != null && probe.modelConfirmed) {
+                val stale = savedOverrides.incompatibleWith(probe.options, probe.fullSnapshot)
+                if (stale.isNotEmpty()) repository.pruneProfileConfigOverrides(route, savedModel, stale)
+            }
+            val preview = probe.options.previewOverrides(repository.state.value.effectiveProfileOverrides(route))
             editProfileConfig(profileId, route) { it.copy(options = preview) }
-            rawOptions
+            probe.options
         } catch (e: Exception) {
             if (e is CancellationException) {
                 editProfileConfig(profileId, route) { it.copy(loading = false) }
@@ -919,6 +1064,21 @@ data class AcpProfileConfigState(
             repository.setProfileConfigOverride(route, override)
             editProfileConfig(profileId, route) { it.copy(options = it.options.previewOverrides(mapOf(option.id to override))) }
             syncIdleSessionOption(route, override)
+            if (override.isModelOverride()) {
+                val live = state.value
+                val confirmedLive = live.connectionStatus == AcpConnectionStatus.CONNECTED &&
+                    live.activeProfileId == route.profileId &&
+                    live.activeConnectionId == route.connectionId &&
+                    repository.state.value.routeKey(route.profileId) == route &&
+                    live.configOptions.any { it.accepts(override) && it.currentValue == override.value }
+                if (confirmedLive) {
+                    val currentOverrides = repository.state.value.effectiveProfileOverrides(route)
+                    val stale = currentOverrides.incompatibleWith(live.configOptions, fullSnapshot = true)
+                    if (stale.isNotEmpty()) repository.pruneProfileConfigOverrides(route, override, stale)
+                    val preview = live.configOptions.previewOverrides(repository.state.value.effectiveProfileOverrides(route))
+                    editProfileConfig(profileId, route) { it.copy(options = preview) }
+                }
+            }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             editProfileConfig(profileId, route) { it.copy(errorRes = com.mozhi.reader.R.string.acp_error) }

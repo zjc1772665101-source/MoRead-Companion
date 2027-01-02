@@ -101,13 +101,15 @@ fun ProactiveAnnotationSettingsScreen(
                 BookCompanionStatus(
                     vm = it,
                     settings = state,
-                    onEnableShowAiAnnotations = { viewModel.setShowAiAnnotations(true) }
+                    onEnableShowAiAnnotations = { viewModel.setShowAiAnnotations(true) },
+                    onProbeAcpModels = viewModel::probeAcpModels
                 )
             }
         },
         bookSearch = { bookViewModel?.let { BookCompanionSearch(it) } },
         onSetOpenTrigger = viewModel::setAnnotationOpenTrigger,
-        onSetGenerationMode = viewModel::setAnnotationGenerationMode
+        onSetGenerationMode = viewModel::setAnnotationGenerationMode,
+        onProbeAcpModels = viewModel::probeAcpModels
     )
 }
 
@@ -136,7 +138,8 @@ internal fun ProactiveAnnotationSettingsContent(
     bookStatus: @Composable () -> Unit = {},
     bookSearch: @Composable () -> Unit = {},
     onSetOpenTrigger: (com.mozhi.reader.core.datastore.AnnotationOpenTrigger) -> Unit = {},
-    onSetGenerationMode: (com.mozhi.reader.core.datastore.AnnotationGenerationMode) -> Unit = {}
+    onSetGenerationMode: (com.mozhi.reader.core.datastore.AnnotationGenerationMode) -> Unit = {},
+    onProbeAcpModels: (com.mozhi.reader.core.acp.AcpBookRouteKey, Boolean) -> Unit = { _, _ -> }
 ) {
     val global = state.autonomy.annotationLimits
     val override = bookId?.let { state.autonomy.annotationLimitsByBook[it] }
@@ -432,7 +435,8 @@ internal fun ProactiveAnnotationSettingsContent(
                         TaskOverrideRow(
                             task = AiTask.LIVE,
                             state = state,
-                            title = stringResource(R.string.reading_annotation_live_model)
+                            title = stringResource(R.string.reading_annotation_live_model),
+                            onProbeAcpModels = onProbeAcpModels
                         )
                     }
                 }
@@ -662,7 +666,7 @@ internal fun ProactiveAnnotationSettingsContent(
         }
     }
     if (mapSettingsOpen) {
-        StoryMapSettingsDialog(state = state, onDismiss = { mapSettingsOpen = false })
+        StoryMapSettingsDialog(state = state, onDismiss = { mapSettingsOpen = false }, onProbeAcpModels = onProbeAcpModels)
     }
     if (help) AlertDialog(
         onDismissRequest = { help = false },

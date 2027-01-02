@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.mozhi.reader.R
 import com.mozhi.reader.ai.acp.AcpLibraryPermission
 import com.mozhi.reader.ai.acp.AcpLibraryRunner
+import com.mozhi.reader.ai.acp.isModelOption
 import com.mozhi.reader.ai.acp.protocol.AcpConfigOption
 import com.mozhi.reader.ai.acp.protocol.AcpPermissionOutcome
 import com.mozhi.reader.ai.chat.AiChatRepository
@@ -25,6 +26,7 @@ import com.mozhi.reader.core.acp.AcpBookLookupGrant
 import com.mozhi.reader.core.acp.AcpBookRouteKey
 import com.mozhi.reader.core.acp.AcpRepository
 import com.mozhi.reader.core.acp.effectiveLibraryOverrides
+import com.mozhi.reader.core.acp.isLibraryLookupAllowed
 import com.mozhi.reader.core.acp.libraryLookupRoute
 import com.mozhi.reader.core.acp.libraryRouteKey
 import com.mozhi.reader.core.acp.libraryProfile
@@ -148,7 +150,7 @@ class LibraryCompanionViewModel @Inject constructor(
             state.connections.associate { it.id to it.name },
             savedConfigSummary = route?.let { state.effectiveLibraryOverrides(it).savedSummary(onLabel, offLabel) }.orEmpty(),
             lookupRoute = lookupRoute,
-            lookupAllowed = lookupRoute != null && state.libraryLookupGrant == lookupRoute)
+            lookupAllowed = lookupRoute != null && state.isLibraryLookupAllowed(lookupRoute))
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryEngine())
     internal val libraryLookupStatus = acpLibraryRunner.lookupStatus
     val libraryAcpConfig = acpLibraryRunner.libraryConfig
@@ -218,7 +220,12 @@ class LibraryCompanionViewModel @Inject constructor(
     fun openLibraryAcpConfig() { viewModelScope.launch { acpLibraryRunner.loadLibraryConfig() } }
     fun resetLibraryAcpConfig() { viewModelScope.launch { acpLibraryRunner.resetLibraryConfig() } }
     fun updateLibraryAcpConfig(option: AcpConfigOption, value: String) {
-        viewModelScope.launch { acpLibraryRunner.updateLibraryConfig(option, value) }
+        viewModelScope.launch {
+            acpLibraryRunner.updateLibraryConfig(option, value)
+            if (option.isModelOption()) {
+                acpLibraryRunner.loadLibraryConfig()
+            }
+        }
     }
     internal fun setLibraryLookup(engine: LibraryEngine, allow: Boolean) {
         val expected = engine.lookupRoute ?: return

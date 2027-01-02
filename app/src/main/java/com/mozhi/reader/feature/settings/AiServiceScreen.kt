@@ -73,7 +73,8 @@ fun AiServiceScreen(
     }
     Box(Modifier.fillMaxSize()) {
         AiServiceContent(state, onBack, onOpenProvider, viewModel::assignModel,
-            viewModel::retryEmbedding, viewModel::rebuildEmbedding, onOpenAcpConnections)
+            viewModel::retryEmbedding, viewModel::rebuildEmbedding, onOpenAcpConnections,
+            viewModel::probeAcpModels)
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(20.dp))
     }
 }
@@ -82,7 +83,8 @@ fun AiServiceScreen(
 internal fun AiServiceContent(
     state: SettingsUiState, onBack: () -> Unit, onOpenProvider: (Long) -> Unit,
     onAssign: (ModelRole, Long?, () -> Unit) -> Unit, onRetry: () -> Unit = {}, onRebuild: () -> Unit = {},
-    onOpenAcpConnections: () -> Unit = {}
+    onOpenAcpConnections: () -> Unit = {},
+    onProbeAcpModels: (com.mozhi.reader.core.acp.AcpBookRouteKey, Boolean) -> Unit = { _, _ -> }
 ) {
     val modelsByProvider = remember(state.models) { state.models.groupBy(AiModelEntity::providerId) }
     var usage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -121,7 +123,7 @@ internal fun AiServiceContent(
             ProviderRow(provider, modelsByProvider[provider.id].orEmpty()) { onOpenProvider(provider.id) }
         }
         item { DashedAddRow(label = stringResource(R.string.ai_add_provider), onClick = { onOpenProvider(0) }) }
-        item { ModelAssignmentCard(state, onAssign) }
+        item { ModelAssignmentCard(state, onProbeAcpModels = onProbeAcpModels, onAssign = onAssign) }
         item {
             Text(stringResource(R.string.ai_hint),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -163,10 +165,14 @@ private fun ProviderRow(provider: AiProviderEntity, models: List<AiModelEntity>,
 }
 
 @Composable
-internal fun ModelAssignmentCard(state: SettingsUiState, onAssign: (ModelRole, Long?, () -> Unit) -> Unit) {
+internal fun ModelAssignmentCard(
+    state: SettingsUiState,
+    onProbeAcpModels: (com.mozhi.reader.core.acp.AcpBookRouteKey, Boolean) -> Unit = { _, _ -> },
+    onAssign: (ModelRole, Long?, () -> Unit) -> Unit
+) {
     val providersById = remember(state.providers) { state.providers.associateBy { it.id } }
     Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        ModelRoutingTree(state, onAssign)
+        ModelRoutingTree(state, onProbeAcpModels = onProbeAcpModels, onAssign = onAssign)
         MoReadSection(title = stringResource(R.string.ai_routing_media)) {
             if (state.taskSources.profiles.isNotEmpty()) Text(stringResource(R.string.acp_task_special),
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),

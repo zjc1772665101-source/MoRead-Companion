@@ -175,13 +175,47 @@ class AcpLibraryRunner private constructor(
         }
         return try {
             if (expectedRoute != null && repository.state.value.libraryRouteKey() != expectedRoute) return null
-            config.value = AcpLibraryConfigState(route, loading = true)
+            val savedState = repository.state.value
+            val savedOverrides = overrides(route)
+            val taskModelOverride = if (savedState.libraryCompanionProfileId == null && savedState.globalLibrary == route) {
+                savedState.globalLibraryModel
+            } else null
+            val savedModel = savedOverrides.activeModelOverride()
+            config.update { existing ->
+                if (existing?.route == route) existing.copy(loading = true, errorRes = null)
+                else AcpLibraryConfigState(route, loading = true)
+            }
             val captured = snapshot(route)
-            val options = repository.probeCompanionConfig(captured, ACP_LIBRARY_SESSION_BOOK_ID, client(captured)) {
+            val probe = repository.probeCompanionConfig(
+                route = captured,
+                bookId = ACP_LIBRARY_SESSION_BOOK_ID,
+                client = client(captured),
+                applyModelOverride = savedModel
+            ) {
                 validateRoute(route)
             }
+            val options = probe.options
             if (expectedRoute != null && repository.state.value.libraryRouteKey() != expectedRoute) return null
-            val preview = options.previewOverrides(overrides(route))
+            if (savedModel != null && !probe.modelConfirmed) {
+                val latestNoModel = overrides(route).filterValues { !it.isModelOverride() }
+                editConfig(route) {
+                    it.copy(
+                        options = options.previewOverrides(latestNoModel),
+                        errorRes = R.string.acp_saved_config_unavailable
+                    )
+                }
+                return null
+            }
+            if (savedModel != null && probe.modelConfirmed && taskModelOverride == null) {
+                val stale = savedOverrides.incompatibleWith(options, probe.fullSnapshot)
+                if (stale.isNotEmpty()) repository.pruneProfileConfigOverrides(route, savedModel, stale)
+            }
+            val latestOverrides = overrides(route).let { latest ->
+                if (taskModelOverride != null && probe.modelConfirmed) {
+                    latest - latest.incompatibleWith(options, probe.fullSnapshot).keys
+                } else latest
+            }
+            val preview = options.previewOverrides(latestOverrides)
             editConfig(route) { it.copy(options = preview) }
             options
         } catch (error: Exception) {
@@ -199,6 +233,16 @@ class AcpLibraryRunner private constructor(
         if (!remoteLock.tryLock()) return
         try {
             repository.clearProfileConfigOverrides(route)
+            if (repository.state.value.libraryCompanionProfileId == null) {
+                val libraryModelKey = com.mozhi.reader.ai.client.AcpTaskRoutes.modelKey(
+                    com.mozhi.reader.core.database.entity.ModelRole.CHAT,
+                    com.mozhi.reader.ai.client.AiTask.LIBRARY
+                )
+                val binding = com.mozhi.reader.ai.client.AcpTaskRoutes.modelBindings(context)[libraryModelKey]
+                if (binding != null && (with(com.mozhi.reader.ai.client.AcpTaskRoutes) { binding.isCorrupt() } || binding.route == route)) {
+                    com.mozhi.reader.ai.client.AcpTaskRoutes.saveModelOverride(context, libraryModelKey, route, null)
+                }
+            }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             editConfig(route) { it.copy(errorRes = errorResource(e)) }
@@ -219,6 +263,15 @@ class AcpLibraryRunner private constructor(
         try {
             validateRoute(route)
             repository.setProfileConfigOverride(route, override)
+            val stateAfter = repository.state.value
+            if (stateAfter.libraryCompanionProfileId == null && override.isModelOverride() &&
+                stateAfter.globalLibraryModel != null && stateAfter.globalLibraryModel != override) {
+                val libraryModelKey = com.mozhi.reader.ai.client.AcpTaskRoutes.modelKey(
+                    com.mozhi.reader.core.database.entity.ModelRole.CHAT,
+                    com.mozhi.reader.ai.client.AiTask.LIBRARY
+                )
+                com.mozhi.reader.ai.client.AcpTaskRoutes.saveModelOverride(context, libraryModelKey, route, override)
+            }
             editConfig(route) { it.copy(options = it.options.previewOverrides(mapOf(option.id to override))) }
             sessionManager.syncIdleSessionOption(route, override)
         } catch (error: Exception) {
@@ -245,15 +298,24 @@ class AcpLibraryRunner private constructor(
                 it.profileId == profileId && it.profileRevision == profileRevision && it.connectionRevision == connectionRevision
             } ?: throw issue(R.string.acp_library_route_changed)
             val expectedLookup = saved.libraryLookupRoute()
+            val followsGlobalLibrary = saved.libraryCompanionProfileId == null
+            if (followsGlobalLibrary && saved.globalLibraryModelCorrupt) throw issue(R.string.acp_saved_config_unavailable)
+            val capturedEffectiveModel = saved.effectiveLibraryOverrides(route).activeModelOverride()
             val activeLookup = libraryAccess?.takeIf {
-                it.names.isNotEmpty() && expectedLookup != null && saved.libraryLookupGrant == expectedLookup
+                it.names.isNotEmpty() && expectedLookup != null && saved.isLibraryLookupAllowed(expectedLookup)
             }
             fun validateRouteAndLookup() {
                 val state = repository.state.value
                 if (state.libraryRouteKey() != route) throw issue(R.string.acp_library_route_changed)
                 if (activeLookup != null && (expectedLookup == null ||
                         state.libraryLookupRoute() != expectedLookup ||
-                        state.libraryLookupGrant != expectedLookup)) {
+                        !state.isLibraryLookupAllowed(expectedLookup))) {
+                    throw issue(R.string.acp_library_route_changed)
+                }
+                if (followsGlobalLibrary && state.globalLibraryModelCorrupt) {
+                    throw issue(R.string.acp_library_route_changed)
+                }
+                if (state.effectiveLibraryOverrides(route).activeModelOverride() != capturedEffectiveModel) {
                     throw issue(R.string.acp_library_route_changed)
                 }
             }
@@ -372,9 +434,22 @@ class AcpLibraryRunner private constructor(
                         val effort = if (repository.state.value.libraryCompanionProfileId == null)
                             com.mozhi.reader.ai.client.AiTask.LIBRARY.effort(context)?.takeUnless { it == "default" } else null
                         fun effectiveLocal() = if (effort != null) overrides(route).filterValues { !it.isEffortOverride() } else overrides(route)
-                        val local = effectiveLocal()
+                        val currentSaved = repository.state.value
+                        val rawLocal = effectiveLocal()
+                        val taskModelOverride = if (currentSaved.libraryCompanionProfileId == null && currentSaved.globalLibrary == route) {
+                            currentSaved.globalLibraryModel
+                        } else null
+                        val profileModel = currentSaved.effectiveProfileOverrides(route).activeModelOverride()
+                        val local = if (taskModelOverride != null && taskModelOverride != profileModel) {
+                            remoteConfig.applySaved(
+                                mapOf(taskModelOverride.optionId to taskModelOverride),
+                                { issue(R.string.acp_saved_config_unavailable) }
+                            ) { validateRouteAndLookup() }
+                            rawLocal.filterValues { it.isModelOverride() || remoteConfig.options.any { opt -> opt.accepts(it) } }
+                        } else rawLocal
                         remoteConfig.applySaved(local, { issue(R.string.acp_saved_config_unavailable) }) { validateRouteAndLookup() }
                         remoteConfig.applyTaskEffort(effort, local) { issue(R.string.acp_task_effort_unavailable) }
+                        remoteConfig.verifySaved(local) { issue(R.string.acp_saved_config_unavailable) }
                         config.update { state -> if (state?.route == route) state.copy(options = remoteConfig.options, errorRes = null)
                             else AcpLibraryConfigState(route, remoteConfig.options) }
 
@@ -703,7 +778,7 @@ class AcpLibraryRunner private constructor(
                 val focused = turn.scopes.filter { it.bookId in turn.focus }
                 val savedState = repository.state.value
                 val expectedLookup = savedState.libraryLookupRoute()
-                val nativeLookupAllowed = expectedLookup != null && savedState.libraryLookupGrant == expectedLookup
+                val nativeLookupAllowed = expectedLookup != null && savedState.isLibraryLookupAllowed(expectedLookup)
                 val webReady = webSearchService?.isConfigured() == true
                 val host = tools.forConversation(
                     sources,
@@ -725,7 +800,7 @@ class AcpLibraryRunner private constructor(
                     val state = repository.state.value
                     if (state.libraryRouteKey() != turn.route ||
                         state.libraryLookupRoute() != expectedLookup ||
-                        state.libraryLookupGrant != expectedLookup) {
+                        !state.isLibraryLookupAllowed(expectedLookup)) {
                         throw issue(R.string.acp_library_route_changed)
                     }
                     sources.validate()

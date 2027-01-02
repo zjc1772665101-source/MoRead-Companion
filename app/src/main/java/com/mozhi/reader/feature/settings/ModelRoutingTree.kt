@@ -134,14 +134,20 @@ private class RoutingState(
     fun explicitAcp(node: RoutingNode) = (node.role ?: node.task?.role)?.let {
         sources.bound[AcpTaskRoutes.key(it, node.task)]
     }
-    fun effectiveAcp(node: RoutingNode) = (node.role ?: node.task?.role)?.let {
-        sources.effective(it, node.task, assignments)
+    fun effectiveAcpResolution(node: RoutingNode) = (node.role ?: node.task?.role)?.let {
+        sources.resolve(it, node.task, assignments)
     }
-    fun independent(node: RoutingNode) = explicitAcp(node) != null || explicitId(node) != null
+    fun effectiveAcp(node: RoutingNode) = effectiveAcpResolution(node)?.route
+    fun explicitAcpModel(node: RoutingNode) = (node.role ?: node.task?.role)?.let {
+        sources.explicitModel(it, node.task, effectiveAcp(node))
+    }
+    fun independent(node: RoutingNode) =
+        explicitAcp(node) != null || explicitId(node) != null || explicitAcpModel(node) != null
     fun explicitId(node: RoutingNode) = if (node.role != null) assignments[node.role] else overrides[node.task]?.modelId
     fun effort(node: RoutingNode) = overrides[node.task]?.effort
-    fun invalid(node: RoutingNode) = effectiveAcp(node)?.let { it !in sources.profiles }
-        ?: (explicitId(node)?.let { catalog.model(it) == null } == true)
+    fun invalid(node: RoutingNode) = effectiveAcpResolution(node)?.let {
+        it.modelCorrupt || it.route !in sources.profiles
+    } ?: (explicitId(node)?.let { catalog.model(it) == null } == true)
     fun suggestionUsesChat() = assignments[ModelRole.CHEAP] == null && AcpTaskRoutes.key(ModelRole.CHEAP) !in sources.bound
 
     fun inheritedId(node: RoutingNode, parentId: Long?): Long? =
@@ -170,7 +176,11 @@ private class RoutingState(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ModelRoutingTree(state: SettingsUiState, onAssign: (ModelRole, Long?, () -> Unit) -> Unit) {
+internal fun ModelRoutingTree(
+    state: SettingsUiState,
+    onProbeAcpModels: (com.mozhi.reader.core.acp.AcpBookRouteKey, Boolean) -> Unit = { _, _ -> },
+    onAssign: (ModelRole, Long?, () -> Unit) -> Unit
+) {
     val overrides = rememberRoutingOverrides()
     val catalog = remember(state.providers, state.models) { taskRoutingHelper(state) }
     val routes = remember(state.assignments, overrides, catalog, state.taskSources) { RoutingState(state.assignments, overrides, catalog, state.taskSources) }
@@ -213,7 +223,8 @@ internal fun ModelRoutingTree(state: SettingsUiState, onAssign: (ModelRole, Long
                 },
                 onAssign = node.role?.let { role -> { id, onAssigned -> onAssign(role, id, onAssigned) } }
             ),
-            onDismiss = { editing = null }
+            onDismiss = { editing = null },
+            onProbeAcpModels = onProbeAcpModels
         )
     }
 }
@@ -325,7 +336,8 @@ private fun RoutingNodeCard(
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val title = stringResource(node.title)
-    val acp = routes.effectiveAcp(node)
+    val resolution = routes.effectiveAcpResolution(node)
+    val acp = resolution?.route
     val model = if (acp == null) routes.catalog.model(effectiveId) else null
     val effort = routes.effort(node)
     val corner = if (root) 20.dp else 12.dp
@@ -365,8 +377,11 @@ private fun RoutingNodeCard(
                         effortName(effort ?: routes.catalog.inheritedEffort(model))),
                         style = typography.bodySmall, color = colors.onSurfaceVariant)
                 } else if (acp != null && !invalid) {
+                    val onLabel = stringResource(R.string.acp_switch_on)
+                    val offLabel = stringResource(R.string.acp_switch_off)
                     val acpDetail = listOfNotNull(
-                        routes.sources.profileSummaries[acp]?.takeIf(String::isNotBlank),
+                        routes.sources.effectiveDetailSummary(acp, resolution.modelOverride, onLabel, offLabel)
+                            .takeIf(String::isNotBlank),
                         effort?.takeUnless { it == "default" }?.let { effortName(it) }
                     ).joinToString(" · ")
                     if (acpDetail.isNotBlank()) {

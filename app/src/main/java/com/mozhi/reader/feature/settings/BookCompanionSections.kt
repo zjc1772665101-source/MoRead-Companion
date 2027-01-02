@@ -49,7 +49,8 @@ private fun SettingsUiState.assignedChatLabel(role: ModelRole): String? {
 internal fun BookCompanionStatus(
     vm: BookCompanionViewModel,
     settings: SettingsUiState,
-    onEnableShowAiAnnotations: () -> Unit = {}
+    onEnableShowAiAnnotations: () -> Unit = {},
+    onProbeAcpModels: (com.mozhi.reader.core.acp.AcpBookRouteKey, Boolean) -> Unit = { _, _ -> }
 ) {
     val book by vm.book.collectAsStateWithLifecycle()
     val chapters by vm.chapters.collectAsStateWithLifecycle()
@@ -143,7 +144,8 @@ internal fun BookCompanionStatus(
     if (mapSettingsOpen) {
         StoryMapSettingsDialog(
             state = settings,
-            onDismiss = { mapSettingsOpen = false }
+            onDismiss = { mapSettingsOpen = false },
+            onProbeAcpModels = onProbeAcpModels
         )
     }
 }

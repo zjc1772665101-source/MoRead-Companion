@@ -69,15 +69,19 @@ class AiClientFactory @Inject constructor(
     private suspend fun taskRoute(role: ModelRole, task: AiTask?) = resolve(role, task?.modelId(context)
         ?: if (task == AiTask.BAND) AiTask.MAP.modelId(context) else null)
 
-    private suspend fun acpRoute(role: ModelRole, task: AiTask?): AcpBookRouteKey? {
+    private suspend fun acpResolution(role: ModelRole, task: AiTask?): AcpTaskResolution? {
         if (role !in AcpTaskRoutes.textRoles) return null
         val routes = AcpTaskRoutes.bindings(context)
         if (routes.isEmpty()) return null
+        val models = AcpTaskRoutes.modelBindings(context)
         val assigned = providerDao.observeAssignments().first().associate { it.role to it.modelId }
-        return AcpTaskRoutes.effective(role, task, routes, assigned) { it.modelId(context) }
+        return AcpTaskRoutes.resolve(role, task, routes, models, assigned) { it.modelId(context) }
     }
 
-    internal suspend fun selectedAcp(task: AiTask) = acpRoute(task.role,task)
+    private suspend fun acpRoute(role: ModelRole, task: AiTask?): AcpBookRouteKey? =
+        acpResolution(role, task)?.route
+
+    internal suspend fun selectedAcp(task: AiTask) = acpRoute(task.role, task)
 
     private suspend fun routeName(route: AcpBookRouteKey): String {
         val state = acpRepository.load()
@@ -85,14 +89,26 @@ class AiClientFactory @Inject constructor(
         return state.profiles.first { it.id == route.profileId }.name
     }
 
-    private fun acpIdentity(route: AcpBookRouteKey, effort: String?) =
-        com.mozhi.reader.ai.knowledge.ChapterKnowledgeCodec.hash(listOf("ACP", route.profileId, route.connectionId,
-            route.profileRevision, route.connectionRevision, effort).joinToString("|"))
+    private fun acpIdentity(route: AcpBookRouteKey, modelOverride: AcpBookConfigOverride?, effort: String?) =
+        com.mozhi.reader.ai.knowledge.ChapterKnowledgeCodec.hash(
+            listOf(
+                "ACP",
+                route.profileId,
+                route.connectionId,
+                route.profileRevision,
+                route.connectionRevision,
+                modelOverride?.optionId,
+                modelOverride?.source,
+                modelOverride?.value,
+                effort
+            ).joinToString("|")
+        )
 
     /** No key lookup or client construction while previewing a background job. */
     internal suspend fun mapBudget(): Pair<Int?, Boolean> {
-        acpRoute(AiTask.MAP.role, AiTask.MAP)?.let { route ->
-            routeName(route)
+        acpResolution(AiTask.MAP.role, AiTask.MAP)?.let { resolved ->
+            if (resolved.modelCorrupt) throw AiClientException.Unsupported(context.getString(R.string.acp_task_reselect))
+            routeName(resolved.route)
             return null to (ReasoningEffort.fromWire(AiTask.MAP.effort(context)) != null)
         }
         val (provider, model) = taskRoute(AiTask.MAP.role, AiTask.MAP)
@@ -102,7 +118,17 @@ class AiClientFactory @Inject constructor(
     }
 
     internal suspend fun routeInfo(task: AiTask): Pair<String, String> {
-        acpRoute(task.role, task)?.let { return routeName(it) to acpIdentity(it, task.effort(context)) }
+        acpResolution(task.role, task)?.let { resolved ->
+            if (resolved.modelCorrupt) throw AiClientException.Unsupported(context.getString(R.string.acp_task_reselect))
+            val state = acpRepository.load()
+            if (state.routeKey(resolved.route.profileId) != resolved.route) {
+                throw AiClientException.Unsupported(context.getString(R.string.acp_task_reselect))
+            }
+            val name = state.profiles.first { it.id == resolved.route.profileId }.name
+            val effectiveModel = resolved.modelOverride ?: state.effectiveProfileOverrides(resolved.route).activeModelOverride()
+            val label = effectiveModel?.let { "$name · ${it.displayLabel()}" } ?: name
+            return label to acpIdentity(resolved.route, effectiveModel, task.effort(context))
+        }
         val (provider, model) = taskRoute(task.role, task)
         return "${provider.name} · ${model.modelName}" to routeKey(provider, model, task.effort(context))
     }
@@ -124,20 +150,42 @@ class AiClientFactory @Inject constructor(
         pinnedBookApi: Long? = null, requireApi: Boolean = false): ResolvedChatClient {
         require(pinnedBookApi == null || (role == ModelRole.CHAT && task == AiTask.CHAT && expectedAcp == null))
         val effort = if (pinnedBookApi != null) null else task?.effort(context)
-        val bound = if (pinnedBookApi == null) acpRoute(role, task) else null
+        val resolution = if (pinnedBookApi == null) acpResolution(role, task) else null
+        val bound = resolution?.route
         if (requireApi && bound != null) throw AiClientException.Unsupported(context.getString(R.string.acp_task_reselect))
         if (expectedAcp != null && bound != expectedAcp) throw AiClientException.Unsupported(context.getString(R.string.acp_task_reselect))
+        if (resolution?.modelCorrupt == true) throw AiClientException.Unsupported(context.getString(R.string.acp_task_reselect))
+        val requestedModel = resolution?.modelOverride
         val (resolved, identity) = if (bound != null) {
-            val name = routeName(bound)
+            val state = acpRepository.load()
+            if (state.routeKey(bound.profileId) != bound) throw AiClientException.Unsupported(context.getString(R.string.acp_task_reselect))
+            val name = state.profiles.first { it.id == bound.profileId }.name
+            val effectiveModel = requestedModel ?: state.effectiveProfileOverrides(bound).activeModelOverride()
+            val label = effectiveModel?.let { "$name · ${it.displayLabel()}" } ?: name
             val changes = combine(AcpTaskRoutes.changes(context), providerDao.observeAssignments()) { _, rows ->
-                AcpTaskRoutes.effective(role, task, AcpTaskRoutes.bindings(context),
-                    rows.associate { it.role to it.modelId }) { it.modelId(context) } == bound && task?.effort(context) == effort
+                val current = AcpTaskRoutes.resolve(
+                    role,
+                    task,
+                    AcpTaskRoutes.bindings(context),
+                    AcpTaskRoutes.modelBindings(context),
+                    rows.associate { it.role to it.modelId }
+                ) { it.modelId(context) }
+                current?.route == bound && !current.modelCorrupt &&
+                    current.modelOverride == requestedModel && task?.effort(context) == effort
             }
-            val client = AcpTaskClient(context, acpRepository, acpHttpClient, bound, effort, task,
-                { acpRoute(role, task) == bound && task?.effort(context) == effort }, changes)
-            val source = acpIdentity(bound, effort)
+            val client = AcpTaskClient(
+                context, acpRepository, acpHttpClient, bound, effort, task,
+                {
+                    val current = acpResolution(role, task)
+                    current?.route == bound && !current.modelCorrupt &&
+                        current.modelOverride == requestedModel && task?.effort(context) == effort
+                },
+                changes,
+                requestedModel = requestedModel
+            )
+            val source = acpIdentity(bound, effectiveModel, effort)
             ResolvedChatClient(client, ChatOptions(reasoning = ReasoningEffort.fromWire(effort)),
-                null, name, source) to source
+                null, label, source) to source
         } else {
             val (provider, model) = if (pinnedBookApi != null) resolve(role, pinnedBookApi) else taskRoute(role, task)
             val base = forModel(provider, model, effort)

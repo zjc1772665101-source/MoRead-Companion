@@ -55,4 +55,6 @@
     <string name="acp_free_chat_inject_presets_hint">Inject enabled global prompt presets when sending messages.</string>
     <string name="acp_free_chat_inject_mask">Apply user mask</string>
     <string name="acp_free_chat_inject_mask_hint">Include the active user mask persona when sending messages.</string>
+    <string name="acp_default_lookup_title">Allow reading lookups by default</string>
+    <string name="acp_default_lookup_summary">When enabled, secure Bridge agents can look up read passages and recaps by default in book and library chats (excluding unread text, notes, or remote cleartext endpoints). You can still turn it off per book.</string>
 </resources>

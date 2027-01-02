@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,11 +25,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.mozhi.reader.R
+import com.mozhi.reader.ai.acp.accepts
+import com.mozhi.reader.ai.acp.overrideWith
 import com.mozhi.reader.ai.client.*
 import com.mozhi.reader.ai.knowledge.MapBatchPolicy
 import com.mozhi.reader.ai.knowledge.MapPreset
 import com.mozhi.reader.ai.provider.ModelProtocolRoute
 import com.mozhi.reader.ai.provider.ProviderProtocolPolicy
+import com.mozhi.reader.core.acp.AcpBookConfigOverride
+import com.mozhi.reader.core.acp.AcpBookRouteKey
+import com.mozhi.reader.core.acp.displayLabel
 import com.mozhi.reader.core.database.entity.*
 import com.mozhi.reader.ui.components.MoReadNumberRow
 import com.mozhi.reader.ui.components.MoReadRow
@@ -173,7 +179,12 @@ internal fun taskRoutingHelper(state: SettingsUiState): TaskRoutingHelper {
 }
 
 internal fun SettingsUiState.resolvedStoryMapModelName(mapId: Long?): String? {
-    taskSources.effective(ModelRole.CHEAP, AiTask.MAP, assignments)?.let { return taskSources.profiles[it] }
+    taskSources.resolve(ModelRole.CHEAP, AiTask.MAP, assignments)?.let { resolved ->
+        if (resolved.modelCorrupt) return null
+        val name = taskSources.profiles[resolved.route] ?: return null
+        val model = resolved.modelOverride ?: taskSources.profileModels[resolved.route]
+        return model?.let { "$name · ${it.displayLabel()}" } ?: name
+    }
     val helper = taskRoutingHelper(this)
     return helper.model(mapId ?: assignments[ModelRole.CHEAP])?.modelName
 }
@@ -284,7 +295,8 @@ internal fun StoryMapSettingsContent(
     state: SettingsUiState,
     follow: Boolean,
     onFollowChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onProbeAcpModels: (AcpBookRouteKey, Boolean) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val snapshot = rememberMapTaskSnapshot()
@@ -320,8 +332,8 @@ internal fun StoryMapSettingsContent(
             )
         }
         if (advanced) {
-            TaskOverrideRow(AiTask.MAP, state, stringResource(AiTask.MAP.title))
-            TaskOverrideRow(AiTask.BAND, state, stringResource(AiTask.BAND.title))
+            TaskOverrideRow(AiTask.MAP, state, stringResource(AiTask.MAP.title), onProbeAcpModels = onProbeAcpModels)
+            TaskOverrideRow(AiTask.BAND, state, stringResource(AiTask.BAND.title), onProbeAcpModels = onProbeAcpModels)
             MapBatchNumberControls(effective = effective) { limit, chapters, chars ->
                 AiTask.setMapLimit(context, limit)
                 AiTask.setMapBatch(context, chapters, chars)
@@ -334,7 +346,8 @@ internal fun StoryMapSettingsContent(
 @Composable
 internal fun StoryMapSettingsDialog(
     state: SettingsUiState,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onProbeAcpModels: (AcpBookRouteKey, Boolean) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val snapshot = rememberMapTaskSnapshot()
@@ -384,7 +397,8 @@ internal fun StoryMapSettingsDialog(
                             StoryMapSettingsContent(
                                 state = state,
                                 follow = snapshot.follow,
-                                onFollowChange = { AiTask.setFollowReading(context, it) }
+                                onFollowChange = { AiTask.setFollowReading(context, it) },
+                                onProbeAcpModels = onProbeAcpModels
                             )
                         }
                         Spacer(Modifier.height(12.dp))
@@ -408,7 +422,8 @@ internal fun TaskOverrideRow(
     task: AiTask,
     state: SettingsUiState,
     title: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onProbeAcpModels: (AcpBookRouteKey, Boolean) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     var editing by remember { mutableStateOf(false) }
@@ -416,10 +431,17 @@ internal fun TaskOverrideRow(
     val (modelId, effort) = rememberTaskRoutingSnapshot(task)
     val effectiveModel = helper.model(modelId ?: helper.fallback(context, state, task))
     val missing = stringResource(R.string.ai_missing)
-    val selectedRoute = state.taskSources.effective(task.role, task, state.assignments)
-    val subtitle = if (selectedRoute != null) {
-        state.taskSources.profiles[selectedRoute]?.let { stringResource(R.string.acp_task_profile_label, it) }
-            ?: stringResource(R.string.ai_routing_invalid)
+    val resolution = state.taskSources.resolve(task.role, task, state.assignments)
+    val subtitle = if (resolution != null) {
+        if (resolution.modelCorrupt) {
+            stringResource(R.string.ai_routing_invalid)
+        } else {
+            state.taskSources.profiles[resolution.route]?.let { agentName ->
+                val base = stringResource(R.string.acp_task_profile_label, agentName)
+                val model = resolution.modelOverride ?: state.taskSources.profileModels[resolution.route]
+                model?.let { "$base · ${it.displayLabel()}" } ?: base
+            } ?: stringResource(R.string.ai_routing_invalid)
+        }
     } else if (effectiveModel == null) {
         missing
     } else {
@@ -438,7 +460,8 @@ internal fun TaskOverrideRow(
             task = task,
             state = state,
             includeMapPreset = false,
-            onDismiss = { editing = false }
+            onDismiss = { editing = false },
+            onProbeAcpModels = onProbeAcpModels
         )
     }
 }
@@ -459,18 +482,29 @@ internal fun TaskOverrideDialog(
     state: SettingsUiState,
     includeMapPreset: Boolean,
     assignment: RoutingDialogAssignment? = null,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onProbeAcpModels: (AcpBookRouteKey, Boolean) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val helper = remember(state.providers, state.models) { taskRoutingHelper(state) }
     val missing = stringResource(R.string.ai_missing)
     val role = assignment?.role ?: requireNotNull(task).role
     val sourceKey = AcpTaskRoutes.key(role, task)
+    val modelKey = AcpTaskRoutes.modelKey(role, task)
     val bound = state.taskSources.bound[sourceKey]
+    val rawBoundModel = state.taskSources.boundModels[modelKey]
+    val initialApiId = if (assignment == null) task?.modelId(context) else assignment.selectedId
     var acp by remember(sourceKey, bound) { mutableStateOf(bound) }
-    var id by remember(sourceKey) { mutableStateOf(if (assignment == null) task?.modelId(context) else assignment.selectedId) }
-    val parentRoute = state.taskSources.effective(role, task, state.assignments, exclude = sourceKey)
+    var id by remember(sourceKey) { mutableStateOf(initialApiId) }
+    val parentResolution = state.taskSources.resolve(role, task, state.assignments, exclude = sourceKey, excludeModel = modelKey)
+    val parentRoute = parentResolution?.route
+    val initialEffectiveRoute = bound ?: parentRoute.takeIf { initialApiId == null }
+    val matchingBoundModel = rawBoundModel?.takeIf { !with(AcpTaskRoutes) { it.isCorrupt() } && it.route == initialEffectiveRoute }?.override
+    val boundModelCorrupt = rawBoundModel != null && with(AcpTaskRoutes) { rawBoundModel.isCorrupt() }
+    var acpModel by remember(sourceKey, bound, rawBoundModel) { mutableStateOf(matchingBoundModel) }
+    var acpModelCorrupt by remember(sourceKey, bound, rawBoundModel) { mutableStateOf(boundModelCorrupt) }
     val selectedRoute = acp ?: parentRoute.takeIf { id == null }
+    val activeProbe = selectedRoute?.takeIf { it in state.taskSources.profiles }?.let { state.acpModelProbes[it] }
     var effort by remember(task) { mutableStateOf(task?.effort(context)) }
     var limit by remember(task) { mutableIntStateOf(AiTask.mapLimit(context)) }
     var batch by remember(task) { mutableStateOf(AiTask.mapBatch(context)) }
@@ -480,10 +514,33 @@ internal fun TaskOverrideDialog(
     val inheritedId = if (assignment != null) assignment.inheritedId else task?.let { helper.fallback(context, state, it) }
     val m = helper.model(id ?: inheritedId)
     val responses = helper.isResponses(m)
-    fun save(modelId: Long?, reasoning: String?, source: com.mozhi.reader.core.acp.AcpBookRouteKey? = acp) {
+    LaunchedEffect(selectedRoute, selectedRoute != null && selectedRoute in state.taskSources.profiles) {
+        if (selectedRoute != null && selectedRoute in state.taskSources.profiles) {
+            onProbeAcpModels(selectedRoute, false)
+        }
+    }
+    fun save(
+        modelId: Long?,
+        reasoning: String?,
+        source: AcpBookRouteKey? = acp,
+        nextAcpModel: AcpBookConfigOverride? = if (selectedRoute != null) acpModel else null,
+        updateModelOverride: Boolean = true
+    ) {
+        val nextEffectiveRoute = source ?: parentRoute.takeIf { modelId == null }
         fun saved() {
             val changed = task?.takeIf { assignment?.onAssign == null || reasoning != it.effort(context) }
-            AcpTaskRoutes.save(context, sourceKey, source, changed, if (source != null) changed?.modelId(context) else modelId, reasoning)
+            AcpTaskRoutes.save(
+                context = context,
+                key = sourceKey,
+                route = source,
+                task = changed,
+                apiId = if (source != null) changed?.modelId(context) else modelId,
+                effort = reasoning,
+                modelKey = modelKey,
+                effectiveRoute = nextEffectiveRoute,
+                modelOverride = nextAcpModel?.takeIf { nextEffectiveRoute != null },
+                updateModelOverride = updateModelOverride
+            )
             onDismiss()
         }
         if (includeMapPreset && task == AiTask.MAP) {
@@ -497,6 +554,32 @@ internal fun TaskOverrideDialog(
             assignment.onAssign.invoke(modelId, ::saved)
         else saved()
     }
+    val candidateRoutes = if (acp != null) state.taskSources.bound + (sourceKey to acp!!) else state.taskSources.bound - sourceKey
+    val candidateModelBindings = when {
+        selectedRoute == null || (acpModel == null && !acpModelCorrupt) -> state.taskSources.boundModels - modelKey
+        acpModelCorrupt -> state.taskSources.boundModels + (modelKey to AcpTaskRoutes.CORRUPT_MODEL_BINDING)
+        else -> state.taskSources.boundModels + (modelKey to com.mozhi.reader.core.acp.AcpTaskModelBinding(selectedRoute, acpModel!!))
+    }
+    val candidateApiRoles = if (assignment?.role != null && acp == null) {
+        if (id != null) state.assignments + (assignment.role to id) else state.assignments - assignment.role
+    } else state.assignments
+    val candidateResolution = AcpTaskRoutes.resolve(
+        role = role,
+        task = task,
+        routes = candidateRoutes,
+        modelBindings = candidateModelBindings,
+        apiRoles = candidateApiRoles,
+        apiTask = { t ->
+            if (assignment == null && t == task && acp == null) id
+            else state.taskSources.taskModels[t]
+        }
+    )
+    val inheritedCorrupt = candidateResolution?.modelCorrupt == true
+    val effectiveCorrupt = acpModelCorrupt || inheritedCorrupt
+    val subModelUnavailable = selectedRoute != null && acpModel != null &&
+        activeProbe?.loaded == true && activeProbe.errorRes == null &&
+        activeProbe.option?.accepts(acpModel!!) != true
+    val canSaveSubModel = selectedRoute == null || (!effectiveCorrupt && !subModelUnavailable)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(assignment?.title ?: stringResource(requireNotNull(task).title)) },
@@ -523,11 +606,164 @@ internal fun TaskOverrideDialog(
                         else SettingChoice(it.id.toString(), it.modelName, provider, it.type.icon(), modelBrand(it.modelName))
                     },
                     { choice ->
-                        acp = if (choice.startsWith("acp:")) state.taskSources.profiles.keys.firstOrNull { it.profileId == choice.removePrefix("acp:") } else null
-                        id = choice.toLongOrNull()
-                        if (acp != null && bound != acp) effort = null
+                        val nextAcp = if (choice.startsWith("acp:")) state.taskSources.profiles.keys.firstOrNull { it.profileId == choice.removePrefix("acp:") } else null
+                        val nextId = choice.toLongOrNull()
+                        val nextRoute = nextAcp ?: parentRoute.takeIf { nextId == null }
+                        if (nextRoute != selectedRoute) {
+                            acpModel = null
+                            acpModelCorrupt = false
+                        }
+                        acp = nextAcp
+                        id = nextId
+                        if (nextAcp != null && bound != nextAcp) effort = null
                     }
                 )
+                if (selectedRoute != null && selectedRoute in state.taskSources.profiles) {
+                    val agentDefaultName = if (acp == null && parentResolution?.modelOverride != null) {
+                        parentResolution.modelOverride.displayLabel()
+                    } else {
+                        state.taskSources.profileModels[selectedRoute]?.displayLabel()
+                            ?: activeProbe?.option?.let { opt ->
+                                opt.choices.find { it.value == opt.currentValue }
+                                    ?.let { it.name.ifBlank { it.value } }
+                                    ?: opt.currentValue?.takeIf(String::isNotBlank)
+                            }
+                    }
+                    val defaultSubModelLabel = when {
+                        acp == null && parentResolution?.modelOverride != null ->
+                            stringResource(R.string.ai_routing_follow, parentResolution.modelOverride.displayLabel())
+                        !agentDefaultName.isNullOrBlank() ->
+                            stringResource(R.string.acp_task_submodel_agent_default_named, agentDefaultName)
+                        else -> stringResource(R.string.acp_task_agent_default)
+                    }
+                    val option = activeProbe?.option?.takeIf { it.choices.isNotEmpty() }
+                    val selectedSubModel = acpModel
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (option != null) {
+                            val distinctChoices = remember(option.choices) { option.choices.distinctBy { it.value } }
+                            val selectedLabel = when {
+                                acpModelCorrupt -> stringResource(R.string.ai_routing_invalid)
+                                selectedSubModel == null -> defaultSubModelLabel
+                                option.accepts(selectedSubModel) -> distinctChoices.find { it.value == selectedSubModel.value }
+                                    ?.let { it.name.ifBlank { it.value } } ?: selectedSubModel.displayLabel()
+                                else -> selectedSubModel.displayLabel()
+                            }
+                            SettingChoiceField(
+                                title = stringResource(R.string.acp_task_submodel_title),
+                                value = selectedLabel,
+                                selected = selectedSubModel?.value.orEmpty(),
+                                choices = listOf(SettingChoice("", defaultSubModelLabel, "", Icons.Outlined.AutoAwesome)) +
+                                    distinctChoices.map { choice ->
+                                        val label = choice.name.ifBlank { choice.value }
+                                        SettingChoice(
+                                            key = choice.value,
+                                            title = label,
+                                            subtitle = choice.description.orEmpty(),
+                                            icon = Icons.Outlined.AutoAwesome,
+                                            brand = modelBrand(label) ?: modelBrand(choice.value)
+                                        )
+                                    },
+                                onSelect = { picked ->
+                                    acpModelCorrupt = false
+                                    acpModel = if (picked.isEmpty()) null else option.overrideWith(picked)
+                                },
+                                icon = Icons.Outlined.AutoAwesome,
+                                brand = selectedSubModel?.let { modelBrand(it.displayLabel()) ?: modelBrand(it.value) }
+                            )
+                            if (effectiveCorrupt || subModelUnavailable) {
+                                Text(
+                                    stringResource(R.string.acp_task_submodel_unavailable),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                if (acpModelCorrupt || subModelUnavailable) {
+                                    TextButton(onClick = { acpModel = null; acpModelCorrupt = false }) {
+                                        Text(stringResource(R.string.acp_task_submodel_clear))
+                                    }
+                                }
+                            }
+                            TextButton(
+                                enabled = !activeProbe.loading,
+                                onClick = { onProbeAcpModels(selectedRoute, true) }
+                            ) {
+                                if (activeProbe.loading) {
+                                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Text(stringResource(R.string.acp_task_submodel_refresh))
+                            }
+                        } else if (activeProbe?.loading == true) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text(
+                                    stringResource(R.string.acp_task_submodel_loading),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (acpModelCorrupt || selectedSubModel != null) {
+                                Text(
+                                    if (acpModelCorrupt) stringResource(R.string.acp_task_submodel_unavailable)
+                                    else selectedSubModel!!.displayLabel(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (acpModelCorrupt) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                TextButton(onClick = { acpModel = null; acpModelCorrupt = false }) {
+                                    Text(stringResource(R.string.acp_task_submodel_clear))
+                                }
+                            }
+                        } else if (activeProbe?.errorRes != null) {
+                            Text(
+                                stringResource(activeProbe.errorRes),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            if (acpModelCorrupt || selectedSubModel != null) {
+                                Text(
+                                    if (acpModelCorrupt) stringResource(R.string.acp_task_submodel_unavailable)
+                                    else selectedSubModel!!.displayLabel(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (acpModelCorrupt) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                TextButton(onClick = { acpModel = null; acpModelCorrupt = false }) {
+                                    Text(stringResource(R.string.acp_task_submodel_clear))
+                                }
+                            }
+                            TextButton(onClick = { onProbeAcpModels(selectedRoute, true) }) {
+                                Text(stringResource(R.string.acp_task_submodel_retry))
+                            }
+                        } else if (activeProbe?.loaded == true) {
+                            Text(
+                                stringResource(R.string.acp_task_submodel_none),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (acpModelCorrupt || selectedSubModel != null) {
+                                Text(
+                                    stringResource(R.string.acp_task_submodel_unavailable),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                TextButton(onClick = { acpModel = null; acpModelCorrupt = false }) {
+                                    Text(stringResource(R.string.acp_task_submodel_clear))
+                                }
+                            }
+                            TextButton(onClick = { onProbeAcpModels(selectedRoute, true) }) {
+                                Text(stringResource(R.string.acp_task_submodel_refresh))
+                            }
+                        }
+                        if (inheritedCorrupt && option == null) {
+                            Text(
+                                stringResource(R.string.acp_task_submodel_unavailable),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
                 if (selectedRoute != null) Text(stringResource(R.string.acp_task_scope_hint), style = MaterialTheme.typography.bodySmall)
                 if (task != null) {
                     if (selectedRoute != null && !effortOpen) TextButton(onClick = { effortOpen = true }) { Text(stringResource(R.string.ai_effort)) }
@@ -538,8 +774,13 @@ internal fun TaskOverrideDialog(
                 } else {
                     Text(stringResource(R.string.ai_routing_batch_effort), style = MaterialTheme.typography.bodySmall)
                 }
-                if (assignment != null && task != null && task != AiTask.CHAT && (id != null || effort != null || acp != null)) {
-                    TextButton(onClick = { save(null, null, null) }) {
+                if (assignment != null && task != null && task != AiTask.CHAT &&
+                    (id != null || effort != null || acp != null || matchingBoundModel != null || acpModel != null || acpModelCorrupt)) {
+                    TextButton(onClick = {
+                        acpModel = null
+                        acpModelCorrupt = false
+                        save(null, null, null, nextAcpModel = null, updateModelOverride = true)
+                    }) {
                         Text(stringResource(R.string.ai_routing_reset))
                     }
                 }
@@ -569,8 +810,10 @@ internal fun TaskOverrideDialog(
         },
         confirmButton = {
             TextButton(enabled = (acp?.let { it in state.taskSources.profiles } != false) &&
-                (acp != null || id == null || m != null) && (effort != "none" || (responses && selectedRoute == null)),
-                onClick = { save(id, effort) }) {
+                (acp != null || id == null || m != null) &&
+                (effort != "none" || (responses && selectedRoute == null)) &&
+                canSaveSubModel,
+                onClick = { save(id, effort, acp, nextAcpModel = acpModel.takeIf { selectedRoute != null }, updateModelOverride = true) }) {
                 Text(stringResource(android.R.string.ok))
             }
         },

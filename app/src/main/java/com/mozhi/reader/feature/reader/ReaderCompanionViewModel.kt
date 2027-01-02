@@ -1,5 +1,6 @@
 package com.mozhi.reader.feature.reader
 
+import com.mozhi.reader.ai.acp.isModelOption
 import com.mozhi.reader.ai.acp.protocol.AcpConfigOption
 import com.mozhi.reader.core.acp.AcpBookRouteKey
 import com.mozhi.reader.core.acp.bookRouteKey
@@ -7,6 +8,7 @@ import com.mozhi.reader.core.acp.bookProfile
 import com.mozhi.reader.core.acp.bookFollowsGlobal
 import com.mozhi.reader.core.acp.effectiveBookOverrides
 import com.mozhi.reader.core.acp.hasBookOnlyConfig
+import com.mozhi.reader.core.acp.isBookLookupAllowed
 import com.mozhi.reader.core.acp.memoryRequiresApi
 import com.mozhi.reader.core.acp.routeKey
 import com.mozhi.reader.core.acp.savedSummary
@@ -292,7 +294,7 @@ class ReaderCompanionViewModel @Inject constructor(
         val onLabel = acpReaderRunner.message(R.string.acp_switch_on)
         val offLabel = acpReaderRunner.message(R.string.acp_switch_off)
         BookEngine(id?.let { saved.bookProfile(it) }, saved.profiles, loaded, selecting,
-            id, route, route != null && saved.bookLookupGrants[id] == route, configRoute,
+            id, route, route != null && saved.isBookLookupAllowed(id, route), configRoute,
             id != null && saved.bookFollowsGlobal(id),
             saved.connections.associate { it.id to it.name }, id?.let { saved.bookApiModels[it] }, api.first,
             saved.globalBook?.let { global ->
@@ -328,7 +330,12 @@ class ReaderCompanionViewModel @Inject constructor(
 
     fun updateBookAcpConfig(option: AcpConfigOption, value: String) {
         val book = bookId.value ?: return
-        viewModelScope.launch { acpReaderRunner.updateBookConfig(book, option, value) }
+        viewModelScope.launch {
+            acpReaderRunner.updateBookConfig(book, option, value)
+            if (option.isModelOption() && bookId.value == book) {
+                acpReaderRunner.loadBookConfig(book)
+            }
+        }
     }
     fun respondAcpReaderPermission(request: AcpReaderPermission, outcome: AcpPermissionOutcome) =
         acpReaderRunner.respond(request, outcome)
@@ -381,7 +388,7 @@ class ReaderCompanionViewModel @Inject constructor(
         val connection = saved.connections.find { it.id == profile.connectionId }
             ?: throw IllegalStateException(acpReaderRunner.message(R.string.acp_book_profile_unavailable))
         return TurnEngine(id, profile.routeRevision, connection.routeRevision,
-            saved.lookupRoute(book)?.takeIf { it == saved.bookLookupGrants[book] })
+            saved.lookupRoute(book)?.takeIf { saved.isBookLookupAllowed(book, it) })
     }
     private fun onConversationClosed() {
         val old = session.value
@@ -1486,7 +1493,7 @@ class ReaderCompanionViewModel @Inject constructor(
                             if (personaRepository.getPersona(persona.id) != persona ||
                                 userMaskStore.activeMask() != acpUserMask ||
                                 libraryRepository.bookTextRevision(book) != sourceRev ||
-                                saved.lookupRoute(book) != expected || saved.bookLookupGrants[book] != expected)
+                                saved.lookupRoute(book) != expected || !saved.isBookLookupAllowed(book, expected))
                                 throw ReadingPositionChangedException()
                         }
                     }

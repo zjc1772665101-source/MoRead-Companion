@@ -461,6 +461,13 @@ class AcpReaderRunnerTest {
 
         val reload = async { f.runner.setBookConfigOnly(11, false) }
         val reloaded = f.open("probe-reload", extraResult = configurableSession)
+        val applyModel = reloaded.sent.receive()
+        assertEquals(JsonPrimitive("session/set_config_option"), applyModel["method"])
+        assertEquals(JsonPrimitive("strong"), applyModel["params"]!!.jsonObject["value"])
+        reloaded.response(
+            applyModel,
+            """{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"strong","options":[{"value":"fast"},{"value":"strong"}]},{"id":"effort","type":"boolean","currentValue":false}]}"""
+        )
         reload.await()
         assertFalse(reloaded.isOpen)
         assertFalse(f.runner.bookConfig.value!!.bookOnly)
@@ -596,5 +603,91 @@ class AcpReaderRunnerTest {
         f.runner.resetBookConfig(11)
         assertTrue(f.created.tryReceive().isFailure)
         coVerify(exactly = 0) { f.sessionManager.syncIdleSessionToProfileDefaults(any(), any()) }
+    }
+
+    @Test fun defaultAllowBookLookupAuthorizesTurnAndRevokingAbortsActiveTurn() = runTest {
+        val f = Fixture(backgroundScope)
+        val grant = f.saved.value.lookupRoute(11)!!
+        f.saved.value = f.saved.value.copy(defaultAllowBookLookup = true)
+        f.messages[7] = listOf(message(1, 7, "user", "look", 0, 2))
+        val searchTool = object : com.mozhi.reader.ai.agent.AgentTool {
+            override val displayName = "search_book"
+            override val spec = com.mozhi.reader.ai.client.ToolSpec("search_book", "search",
+                Json.parseToJsonElement("""{"type":"object","properties":{"query":{"type":"string"}}}""").jsonObject)
+            override suspend fun execute(arguments: JsonObject) = com.mozhi.reader.ai.agent.ToolResult.Success("ok")
+        }
+        val readerToolset = mockk<com.mozhi.reader.ai.agent.ReaderToolset>()
+        every {
+            readerToolset.forBook(11L, 2L, 7L, any(), any(), any(), any(), any(), any())
+        } returns listOf(searchTool)
+        // Mirror ReaderCompanionViewModel's real validateDisclosure check against isBookLookupAllowed.
+        val access = AcpReaderBookAccess.fromSelection(readerToolset, 11L, 2L, 7L, guard(0, 2), setOf("search_book")) {
+            val saved = f.saved.value
+            if (saved.lookupRoute(11) != grant || !saved.isBookLookupAllowed(11, grant)) {
+                throw com.mozhi.reader.ai.agent.ReadingPositionChangedException()
+            }
+        }
+        val turn = async { runCatching { f.runner.run("p", 0, 0, identity(), "ctx", guard(0, 2), 1, bookAccess = access).toList() } }
+        val socket = f.open("default-lookup")
+        val prompt = socket.sent.receive()
+        assertEquals(JsonPrimitive("session/prompt"), prompt["method"])
+        // Revoking the global default lookup toggle while a lookup-authorized turn is running must abort it.
+        f.saved.value = f.saved.value.copy(defaultAllowBookLookup = false)
+        assertTrue(f.saved.value.bookLookupGrants.isEmpty())
+        assertFalse(f.saved.value.isBookLookupAllowed(11, grant))
+        val res = turn.await()
+        assertEquals("resource:${R.string.acp_book_route_changed}", res.exceptionOrNull()?.message)
+        assertFalse(socket.isOpen)
+    }
+
+    @Test fun taskModelProbeDoesNotPruneGlobalProfileAndGlobalModelEditAbortsActiveTurn() = runTest {
+        val f = Fixture(backgroundScope)
+        val prefs = mockk<android.content.SharedPreferences>(relaxed = true)
+        every { f.app.getSharedPreferences(any(), any()) } returns prefs
+        every { prefs.getString(any(), any()) } returns null
+        val route = AcpBookRouteKey("p", "c", 0, 0)
+        val modelA = AcpBookConfigOverride("model", "model-a", category = "model")
+        val modelB = AcpBookConfigOverride("model", "model-b", category = "model")
+        val xhigh = AcpBookConfigOverride("effort", "xhigh", category = "thought_level")
+        f.saved.value = f.saved.value.copy(
+            bookCompanionProfiles = emptyMap(),
+            globalBook = route,
+            globalBookModel = modelB,
+            profileConfigOverrides = mapOf("p" to AcpBookRouteConfig(route, mapOf("model" to modelA, "effort" to xhigh)))
+        )
+        val load = async { f.runner.loadBookConfig(11) }
+        val probe = f.open("probe-task-model", extraResult = ""","configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"model-a","options":[{"value":"model-a"},{"value":"model-b"}]},
+          {"id":"effort","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"high"},{"value":"xhigh"}]}
+        ]""")
+        val setB = probe.sent.receive()
+        assertEquals(JsonPrimitive("model-b"), setB["params"]!!.jsonObject["value"])
+        probe.response(setB, """{"configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"model-b","options":[{"value":"model-a"},{"value":"model-b"}]},
+          {"id":"effort","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"high"}]}
+        ]}""")
+        load.await()
+        // Global profile retains model-a and xhigh untouched because only task slot overrode to model-b.
+        assertEquals(xhigh, f.saved.value.profileConfigOverrides["p"]?.overrides?.get("effort"))
+        assertEquals(modelA, f.saved.value.profileConfigOverrides["p"]?.overrides?.get("model"))
+        coVerify(exactly = 0) { f.repo.pruneProfileConfigOverrides(any(), any(), any()) }
+
+        // Following global profile default model aborts turn immediately if profile default model changes mid-turn.
+        f.saved.value = f.saved.value.copy(
+            globalBookModel = null,
+            profileConfigOverrides = mapOf("p" to AcpBookRouteConfig(route, mapOf("model" to modelA)))
+        )
+        f.messages[7] = listOf(message(2, 7, "user", "hi", 0, 2))
+        val turn = async { runCatching { f.runner.run("p", 0, 0, identity(), "ctx", guard(0, 2), 2).toList() } }
+        val socket = f.open("active-profile-model", extraResult = ""","configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"model-a","options":[{"value":"model-a"},{"value":"model-b"}]}
+        ]""")
+        val prompt = socket.sent.receive()
+        assertEquals(JsonPrimitive("session/prompt"), prompt["method"])
+        f.saved.value = f.saved.value.copy(
+            profileConfigOverrides = mapOf("p" to AcpBookRouteConfig(route, mapOf("model" to modelB)))
+        )
+        assertEquals("resource:${R.string.acp_book_route_changed}", turn.await().exceptionOrNull()?.message)
+        assertFalse(socket.isOpen)
     }
 }

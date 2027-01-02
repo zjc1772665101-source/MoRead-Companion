@@ -55,4 +55,6 @@
     <string name="acp_free_chat_inject_presets_hint">发送消息时按配置位置注入已启用的全局预设提示词。</string>
     <string name="acp_free_chat_inject_mask">应用用户面具</string>
     <string name="acp_free_chat_inject_mask_hint">发送消息时附带当前启用的用户面具人设。</string>
+    <string name="acp_default_lookup_title">默认允许伴读回查已读内容</string>
+    <string name="acp_default_lookup_summary">开启后，安全的 Bridge 智能体在单书和书库伴读中默认可回查已读原文与前情（不含未读内容、笔记或明文远程连接）；单书内仍可随时单独关闭。</string>
 </resources>

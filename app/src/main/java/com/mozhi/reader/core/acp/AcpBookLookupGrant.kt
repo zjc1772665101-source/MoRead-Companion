@@ -38,12 +38,44 @@ internal fun AcpPersistedState.libraryLookupRoute(): AcpBookLookupGrant? {
         globalLibrary?.profileId.takeIf { libraryCompanionProfileId == null })
 }
 
+internal fun AcpPersistedState.isBookLookupAllowed(
+    book: Long,
+    expected: AcpBookLookupGrant? = lookupRoute(book)
+): Boolean = expected != null && (
+    bookLookupGrants[book] == expected ||
+        (defaultAllowBookLookup && bookLookupDenials[book] != expected)
+)
+
+internal fun AcpPersistedState.isLibraryLookupAllowed(
+    expected: AcpBookLookupGrant? = libraryLookupRoute()
+): Boolean = expected != null && (
+    libraryLookupGrant == expected ||
+        (defaultAllowBookLookup && libraryLookupDenial != expected)
+)
+
 internal fun AcpPersistedState.withLookupDecision(book: Long, expected: AcpBookLookupGrant, allow: Boolean): AcpPersistedState {
     require(lookupRoute(book) == expected) { "Book route changed" }
-    return copy(bookLookupGrants = if (allow) bookLookupGrants + (book to expected) else bookLookupGrants - book)
+    return if (allow) {
+        copy(
+            bookLookupGrants = bookLookupGrants + (book to expected),
+            bookLookupDenials = bookLookupDenials - book
+        )
+    } else {
+        copy(
+            bookLookupGrants = bookLookupGrants - book,
+            bookLookupDenials = if (defaultAllowBookLookup) bookLookupDenials + (book to expected) else bookLookupDenials - book
+        )
+    }
 }
 
 internal fun AcpPersistedState.withLibraryLookupDecision(expected: AcpBookLookupGrant, allow: Boolean): AcpPersistedState {
     require(libraryLookupRoute() == expected) { "Library route changed" }
-    return copy(libraryLookupGrant = if (allow) expected else null)
+    return if (allow) {
+        copy(libraryLookupGrant = expected, libraryLookupDenial = null)
+    } else {
+        copy(
+            libraryLookupGrant = null,
+            libraryLookupDenial = if (defaultAllowBookLookup) expected else null
+        )
+    }
 }

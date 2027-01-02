@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.mozhi.reader.ai.acp.AcpBridgeDiscoveryClient
 import com.mozhi.reader.ai.acp.AcpSessionManager
 import com.mozhi.reader.ai.acp.AcpConnectionTestResult
+import com.mozhi.reader.ai.acp.isModelOption
 import com.mozhi.reader.ai.acp.protocol.isAcpAuthenticationRequired
 import com.mozhi.reader.core.acp.AcpAgentProfile
 import com.mozhi.reader.core.acp.AcpConnectionConfig
@@ -115,10 +116,24 @@ class AcpConnectionsViewModel @Inject constructor(
     }
     fun dismissTest() { testedRoute = null; _testResult.value = null }
     fun dismissError() { _failed.value = false }
+    fun setDefaultAllowBookLookup(enabled: Boolean) = run { repository.setDefaultAllowBookLookup(enabled) }
     fun openProfileConfig(profileId: String) { viewModelScope.launch { manager.loadProfileConfig(profileId) } }
     fun updateProfileConfig(option: com.mozhi.reader.ai.acp.protocol.AcpConfigOption, value: String) {
-        val profileId = profileConfig.value?.profileId ?: return
-        viewModelScope.launch { manager.updateProfileConfig(profileId, option, value) }
+        val cfg = profileConfig.value ?: return
+        val profileId = cfg.profileId
+        viewModelScope.launch {
+            manager.updateProfileConfig(profileId, option, value)
+            if (option.isModelOption()) {
+                val live = manager.state.value
+                val alreadyConfirmedLive = live.connectionStatus == com.mozhi.reader.ai.acp.AcpConnectionStatus.CONNECTED &&
+                    live.activeProfileId == profileId &&
+                    live.activeConnectionId == cfg.route.connectionId &&
+                    live.configOptions.any { it.id == option.id && it.currentValue == value }
+                if (!alreadyConfirmedLive) {
+                    manager.loadProfileConfig(profileId)
+                }
+            }
+        }
     }
     fun resetProfileConfig() {
         val profileId = profileConfig.value?.profileId ?: return

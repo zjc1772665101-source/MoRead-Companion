@@ -56,6 +56,18 @@ fun AcpConnectionsScreen(onBack: () -> Unit, onChat: (String) -> Unit, vm: AcpCo
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
+        item {
+            MoReadSection {
+                MoReadSwitchRow(
+                    title = stringResource(R.string.acp_default_lookup_title),
+                    subtitle = stringResource(R.string.acp_default_lookup_summary),
+                    checked = state.defaultAllowBookLookup,
+                    enabled = !busy,
+                    onCheckedChange = vm::setDefaultAllowBookLookup,
+                    subtitleMaxLines = 4
+                )
+            }
+        }
         item { DashedAddRow(stringResource(R.string.acp_add_connection), enabled = !busy, onClick = {
             connection = AcpConnectionConfig(UUID.randomUUID().toString(), "", "")
             editingConnection = true

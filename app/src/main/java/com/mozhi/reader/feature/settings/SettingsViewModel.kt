@@ -45,6 +45,7 @@ import kotlinx.coroutines.launch
 data class SettingsUiState(
     val isLoaded: Boolean = false,
     val taskSources: TaskSourceCatalog = TaskSourceCatalog(),
+    val acpModelProbes: Map<com.mozhi.reader.core.acp.AcpBookRouteKey, com.mozhi.reader.ai.acp.AcpModelProbeState> = emptyMap(),
     val providers: List<AiProviderEntity> = emptyList(),
     /** All models across providers, in provider order. */
     val models: List<AiModelEntity> = emptyList(),
@@ -86,7 +87,8 @@ class SettingsViewModel @Inject constructor(
     annotationQuota: com.mozhi.reader.core.datastore.ProactiveAnnotationQuota,
     private val mediaService: com.mozhi.reader.ai.media.AiMediaGenerationService,
     @dagger.hilt.android.qualifiers.ApplicationContext context: android.content.Context,
-    acpRepository: com.mozhi.reader.core.acp.AcpRepository
+    acpRepository: com.mozhi.reader.core.acp.AcpRepository,
+    private val acpSessionManager: com.mozhi.reader.ai.acp.AcpSessionManager
 ) : ViewModel() {
     /**
      * 今日随读段评用量。额度用完时页面必须自己说清楚，否则用户只会看到「怎么突然不段评了」——
@@ -207,6 +209,9 @@ class SettingsViewModel @Inject constructor(
             localStorageBytes = usage?.totalBytes
         )
     }.combine(taskSources(context, acpRepository)) { state, sources -> state.copy(taskSources = sources) }
+    .combine(acpSessionManager.probedModels) { state, probes ->
+        state.copy(acpModelProbes = probes.filterKeys { it in state.taskSources.profiles })
+    }
     .combine(companions) { state, (personas, active) ->
         state.copy(personas = personas, activePersonaId = active)
     }.stateIn(
@@ -241,6 +246,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setCompanionOrbVisible(visible: Boolean) {
         viewModelScope.launch { readerSettingsRepository.setCompanionOrbVisible(visible) }
+    }
+
+    fun probeAcpModels(route: com.mozhi.reader.core.acp.AcpBookRouteKey, forceRefresh: Boolean = false) {
+        acpSessionManager.probeProfileModels(route, forceRefresh)
     }
 
     fun assignModel(role: ModelRole, modelId: Long?, onAssigned: () -> Unit = {}) {

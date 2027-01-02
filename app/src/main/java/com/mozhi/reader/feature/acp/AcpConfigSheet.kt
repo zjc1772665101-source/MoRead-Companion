@@ -145,7 +145,7 @@ internal fun AcpConfigOptionsSheet(
                         enabled = enabled,
                         onCheckedChange = { onSelect(option, it.toString()) }
                     )
-                    option.isEffortOption() && option.choices.size in 2..6 -> EffortChipConfigRow(option, enabled, onSelect)
+                    option.isEffortOption() && option.choices.size in 2..8 -> EffortChipConfigRow(option, enabled, onSelect)
                     option.isPermissionMode() || option.choices.size >= 4 -> CollapsibleConfigCard(option, enabled, onSelect)
                     else -> InlineChoiceConfigGroup(option, enabled, onSelect)
                 }

@@ -77,12 +77,10 @@ internal fun CompanionEnginePicker(
             if (profileId != null && (active == null || !routeAvailable)) Text(current, color = MaterialTheme.colorScheme.error)
             Column(Modifier.selectableGroup()) {
                 EngineOption(followLabel, selected = apiModelId == null && (profileId == null || followsGlobal), enabled = enabled) {
-                    open = false
                     if (apiModelId != null || (profileId != null && !followsGlobal)) onSelect(null)
                 }
                 profiles.forEach { profile ->
                     EngineOption(display(profile), profileId == profile.id && !followsGlobal, enabled) {
-                        open = false
                         if (apiModelId != null || profile.id != profileId || followsGlobal) onSelect(profile.id)
                     }
                 }
@@ -90,7 +88,6 @@ internal fun CompanionEnginePicker(
                     Text(stringResource(R.string.acp_choose_api_model), modifier = Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelMedium)
                     apiModels.forEach { (id, name) ->
                         EngineOption(name, apiModelId == id, enabled) {
-                            open = false
                             if (apiModelId != id) onSelectApi(id)
                         }
                     }

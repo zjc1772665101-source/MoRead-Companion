@@ -424,6 +424,38 @@ class AcpLibraryRunnerTest {
         assertEquals(listOf(11L), failSources.all.map { it.bookId })
     }
 
+    @Test fun defaultAllowBookLookupAuthorizesLibraryTurnAndRevokingAborts() = runTest {
+        val f = Fixture(backgroundScope)
+        val expected = f.saved.value.libraryLookupRoute()!!
+        f.saved.value = f.saved.value.copy(defaultAllowBookLookup = true, libraryLookupGrant = null)
+        val chartTool = object : AgentTool {
+            override val displayName = "Chart"
+            override val spec = ToolSpec("create_chart", "", JsonObject(emptyMap()))
+            override suspend fun execute(arguments: JsonObject) = ToolResult.Success("ok")
+        }
+        val access = AcpLibraryBookAccess(listOf(chartTool)) {
+            val state = f.saved.value
+            if (state.libraryRouteKey() != f.route || state.libraryLookupRoute() != expected ||
+                !state.isLibraryLookupAllowed(expected)) {
+                throw IllegalStateException("resource:${R.string.acp_library_route_changed}")
+            }
+        }
+        val job = async {
+            runCatching {
+                f.runner.run(
+                    f.profile.id, 0, 0, 7, f.scopes, "CTX", 5,
+                    hostTools = listOf(chartTool), libraryAccess = access
+                ) {}.toList()
+            }
+        }
+        val socket = f.open("lib-default-lookup")
+        val prompt = socket.sent.receive()
+        assertEquals(JsonPrimitive("session/prompt"), prompt["method"])
+        f.saved.value = f.saved.value.copy(defaultAllowBookLookup = false)
+        assertEquals("res:${R.string.acp_library_route_changed}", job.await().exceptionOrNull()?.message)
+        assertFalse(socket.isOpen)
+    }
+
     private companion object {
         fun row(id: Long, role: String, content: String, focus: String? = null) =
             MessageEntity(id = id, conversationId = 7, role = role, content = content, createdAt = id, sourceBookIdsJson = focus)

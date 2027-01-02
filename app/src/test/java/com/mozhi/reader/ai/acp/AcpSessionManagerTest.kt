@@ -1550,4 +1550,202 @@ class AcpSessionManagerTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun probeProfileModelsCachesForceRefreshesWithoutStaleOverwriteReusesLiveAndPrunes() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.BRIDGE, routeRevision = 0L)
+        val profile = AcpAgentProfile("p", "c", "Agent", "a", routeRevision = 0L)
+        val route = AcpBookRouteKey("p", "c", 0L, 0L)
+        val saved = MutableStateFlow(AcpPersistedState(connections = listOf(connection), profiles = listOf(profile)))
+        val repo = mockk<AcpRepository>()
+        every { repo.state } returns saved
+        coEvery { repo.load() } answers { saved.value }
+        coEvery { repo.snapshotRoute("p") } answers {
+            val s = saved.value
+            val p = s.profiles.first { it.id == "p" }
+            val c = s.connections.first { it.id == p.connectionId }
+            AcpRepository.RouteSnapshot(p, c, null)
+        }
+        coEvery { repo.markTaskSession(any(), any()) } just Runs
+        coEvery { repo.setLastActiveProfileId(any()) } just Runs
+        coEvery { repo.recordRecentSession(any()) } just Runs
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+
+        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks)
+        val created = Channel<Fake>(Channel.UNLIMITED)
+        var transportCalls = 0
+        manager.transportFactory = { _, _ ->
+            transportCalls++
+            Fake().also { created.trySend(it) }
+        }
+
+        // First probe caches result and hits cache on non-forced repeat.
+        manager.probeProfileModels(route)
+        val f1 = created.receive()
+        f1.reply(f1.sent.receive(), """{"protocolVersion":1}""")
+        f1.reply(f1.sent.receive(), """{"sessionId":"probe-1","configOptions":[{"id":"model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1","name":"Model 1"},{"value":"m2","name":"Model 2"}]}]}""")
+        val firstProbe = withTimeout(5_000) {
+            manager.probedModels.mapNotNull { it[route] }.first { !it.loading }
+        }
+        assertEquals("transport=$transportCalls loaded=${firstProbe.loaded} err=${firstProbe.errorRes}", 1, transportCalls)
+        assertEquals("probe=$firstProbe", listOf("m1", "m2"), firstProbe.option?.choices?.map { it.value })
+        manager.probeProfileModels(route, forceRefresh = false)
+        runCurrent()
+        assertEquals(1, transportCalls)
+
+        // Force refresh cancels stale probe so stale reply cannot overwrite fresh options.
+        manager.probeProfileModels(route, forceRefresh = true)
+        val stale = created.receive()
+        stale.sent.receive() // initialize
+        manager.probeProfileModels(route, forceRefresh = true)
+        val fresh = created.receive()
+        fresh.reply(fresh.sent.receive(), """{"protocolVersion":1}""")
+        fresh.reply(fresh.sent.receive(), """{"sessionId":"probe-3","configOptions":[{"id":"model","category":"model","type":"select","currentValue":"m3","options":[{"value":"m3","name":"Model 3"}]}]}""")
+        val freshProbe = withTimeout(5_000) {
+            manager.probedModels.mapNotNull { it[route] }.first { !it.loading && it.option?.choices?.any { c -> c.value == "m3" } == true }
+        }
+        assertEquals(listOf("m3"), freshProbe.option?.choices?.map { it.value })
+
+        // Route revision bump prunes cached probe entry.
+        val bumpedState = saved.value.copy(profiles = listOf(profile.copy(routeRevision = 1L)))
+        saved.value = bumpedState
+        manager.pruneProbedModels(bumpedState)
+        assertNull(manager.probedModels.value[route])
+
+        // Connected free-chat session supplies model options without opening a new probe transport.
+        val bumpedRoute = AcpBookRouteKey("p", "c", 1L, 0L)
+        val start = async { manager.selectProfile("p") }
+        val liveFake = created.receive()
+        liveFake.reply(liveFake.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+        liveFake.reply(liveFake.sent.receive(), """{"sessionId":"live-1","configOptions":[{"id":"model","category":"model","type":"select","currentValue":"live-m","options":[{"value":"live-m","name":"Live Model"}]}]}""")
+        start.await()
+        val beforeLiveProbe = transportCalls
+        manager.probeProfileModels(bumpedRoute, forceRefresh = false)
+        assertEquals(beforeLiveProbe, transportCalls)
+        assertEquals(listOf("live-m"), manager.probedModels.value[bumpedRoute]?.option?.choices?.map { it.value })
+        manager.disconnect()
+    }
+
+    @Test fun loadProfileConfigAppliesSavedModelToFetchDependentEffortsAndPrunesStaleOverride() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.BRIDGE, routeRevision = 0L)
+        val profile = AcpAgentProfile("p", "c", "Agent", "a", routeRevision = 0L)
+        val route = AcpBookRouteKey("p", "c", 0L, 0L)
+        val saved = MutableStateFlow(
+            AcpPersistedState(
+                connections = listOf(connection),
+                profiles = listOf(profile),
+                profileConfigOverrides = mapOf(
+                    "p" to AcpBookRouteConfig(
+                        route,
+                        mapOf(
+                            "model" to AcpBookConfigOverride("model", "kimi-k3.2-flash", category = "model"),
+                            "thought_level" to AcpBookConfigOverride("thought_level", "legacy-only", category = "thought_level")
+                        )
+                    )
+                )
+            )
+        )
+        val repo = mockk<AcpRepository>()
+        every { repo.state } returns saved
+        coEvery { repo.load() } answers { saved.value }
+        coEvery { repo.snapshotRoute("p") } returns AcpRepository.RouteSnapshot(profile, connection, null)
+        coEvery { repo.markTaskSession(any(), any()) } just Runs
+        coEvery { repo.pruneProfileConfigOverrides(route, any(), any()) } answers {
+            val expectedModel = secondArg<AcpBookConfigOverride>()
+            val stale = thirdArg<Map<String, AcpBookConfigOverride>>()
+            val cur = saved.value.profileConfigOverrides["p"]!!
+            if (cur.overrides.activeModelOverride() == expectedModel) {
+                saved.value = saved.value.copy(
+                    profileConfigOverrides = mapOf("p" to cur.copy(overrides = cur.overrides.filterNot { (k, v) -> stale[k] == v }))
+                )
+            }
+        }
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks)
+        val fake = Fake()
+        manager.transportFactory = { _, _ -> fake }
+
+        val load = async { manager.loadProfileConfig("p") }
+        fake.reply(fake.sent.receive(), """{"protocolVersion":1}""")
+        fake.reply(fake.sent.receive(), """{"sessionId":"probe-kimi","configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"default-m","options":[{"value":"default-m"},{"value":"kimi-k3.2-flash"}]},
+          {"id":"thought_level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"high"},{"value":"enabled"},{"value":"legacy-only"}]}
+        ]}""")
+        val setModel = fake.sent.receive()
+        assertEquals(JsonPrimitive("session/set_config_option"), setModel["method"])
+        assertEquals(JsonPrimitive("kimi-k3.2-flash"), setModel["params"]!!.jsonObject["value"])
+        fake.reply(setModel, """{"configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"kimi-k3.2-flash","options":[{"value":"default-m"},{"value":"kimi-k3.2-flash"}]},
+          {"id":"thought_level","category":"thought_level","type":"select","currentValue":"enabled","options":[{"value":"low"},{"value":"medium"},{"value":"high"},{"value":"xhigh"},{"value":"max"},{"value":"enabled"}]}
+        ]}""")
+        load.await()
+        val effortChoices = manager.profileConfig.value!!.options.first { it.id == "thought_level" }.choices.map { it.value }
+        assertEquals(listOf("low", "medium", "high", "xhigh", "max", "enabled"), effortChoices)
+        assertNull(saved.value.profileConfigOverrides["p"]?.overrides?.get("thought_level"))
+
+        // Empty ACK on probe model switch must report error, show actual remote model (no fake preview), and skip pruning.
+        val unconfirmedModel = AcpBookConfigOverride("model", "kimi-k3.2-flash", category = "model")
+        val keepEffort = AcpBookConfigOverride("thought_level", "legacy-only", category = "thought_level")
+        saved.value = saved.value.copy(
+            profileConfigOverrides = mapOf("p" to AcpBookRouteConfig(route, mapOf("model" to unconfirmedModel, "thought_level" to keepEffort)))
+        )
+        val fake2 = Fake()
+        manager.transportFactory = { _, _ -> fake2 }
+        val load2 = async { manager.loadProfileConfig("p") }
+        fake2.reply(fake2.sent.receive(), """{"protocolVersion":1}""")
+        fake2.reply(fake2.sent.receive(), """{"sessionId":"probe-empty","configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"default-m","options":[{"value":"default-m"},{"value":"kimi-k3.2-flash"}]},
+          {"id":"thought_level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"high"}]}
+        ]}""")
+        fake2.reply(fake2.sent.receive(), "{}")
+        load2.await()
+        assertEquals(com.mozhi.reader.R.string.acp_saved_config_unavailable, manager.profileConfig.value!!.errorRes)
+        assertEquals("default-m", manager.profileConfig.value!!.options.first { it.id == "model" }.currentValue)
+        assertEquals(keepEffort, saved.value.profileConfigOverrides["p"]?.overrides?.get("thought_level"))
+
+        // When confirmed full snapshot drops an old effort option ID entirely, that stale effort is pruned safely.
+        val fake3 = Fake()
+        manager.transportFactory = { _, _ -> fake3 }
+        val load3 = async { manager.loadProfileConfig("p") }
+        fake3.reply(fake3.sent.receive(), """{"protocolVersion":1}""")
+        fake3.reply(fake3.sent.receive(), """{"sessionId":"probe-drop","configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"default-m","options":[{"value":"default-m"},{"value":"kimi-k3.2-flash"}]},
+          {"id":"thought_level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"high"}]}
+        ]}""")
+        fake3.reply(fake3.sent.receive(), """{"configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"kimi-k3.2-flash","options":[{"value":"default-m"},{"value":"kimi-k3.2-flash"}]}
+        ]}""")
+        load3.await()
+        assertNull(saved.value.profileConfigOverrides["p"]?.overrides?.get("thought_level"))
+
+        // Real repository-style compare-and-prune rejects deleting a newer value written concurrently during probe.
+        val newerEffort = AcpBookConfigOverride("thought_level", "xhigh", category = "thought_level")
+        saved.value = saved.value.copy(
+            profileConfigOverrides = mapOf("p" to AcpBookRouteConfig(route, mapOf("model" to unconfirmedModel, "thought_level" to keepEffort)))
+        )
+        val fake4 = Fake()
+        manager.transportFactory = { _, _ -> fake4 }
+        val load4 = async { manager.loadProfileConfig("p") }
+        fake4.reply(fake4.sent.receive(), """{"protocolVersion":1}""")
+        fake4.reply(fake4.sent.receive(), """{"sessionId":"probe-race","configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"default-m","options":[{"value":"default-m"},{"value":"kimi-k3.2-flash"}]},
+          {"id":"thought_level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"high"}]}
+        ]}""")
+        val set4 = fake4.sent.receive()
+        // Concurrent user update replaces effort before probe finishes.
+        saved.value = saved.value.copy(
+            profileConfigOverrides = mapOf("p" to AcpBookRouteConfig(route, mapOf("model" to unconfirmedModel, "thought_level" to newerEffort)))
+        )
+        fake4.reply(set4, """{"configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"kimi-k3.2-flash","options":[{"value":"default-m"},{"value":"kimi-k3.2-flash"}]},
+          {"id":"thought_level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"high"},{"value":"xhigh"}]}
+        ]}""")
+        load4.await()
+        assertEquals(newerEffort, saved.value.profileConfigOverrides["p"]?.overrides?.get("thought_level"))
+    }
 }

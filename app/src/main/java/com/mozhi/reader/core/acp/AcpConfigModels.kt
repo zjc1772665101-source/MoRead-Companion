@@ -42,6 +42,12 @@ data class AcpBookRouteConfig(
 )
 
 @Serializable
+data class AcpTaskModelBinding(
+    val route: AcpBookRouteKey,
+    val override: AcpBookConfigOverride
+)
+
+@Serializable
 data class AcpPersistedState(
     val version: Int = 1,
     val connections: List<AcpConnectionConfig> = emptyList(),
@@ -52,6 +58,9 @@ data class AcpPersistedState(
     val readerSessions: List<AcpReaderSessionMarker> = emptyList(),
     val bookLookupGrants: Map<Long, AcpBookLookupGrant> = emptyMap(),
     val libraryLookupGrant: AcpBookLookupGrant? = null,
+    val defaultAllowBookLookup: Boolean = false,
+    val bookLookupDenials: Map<Long, AcpBookLookupGrant> = emptyMap(),
+    val libraryLookupDenial: AcpBookLookupGrant? = null,
     val bookConfigOverrides: Map<Long, AcpBookRouteConfig> = emptyMap(),
     val libraryCompanionProfileId: String? = null,
     val libraryConfigOverrides: AcpBookRouteConfig? = null,
@@ -63,7 +72,11 @@ data class AcpPersistedState(
     // Derived from this device's task picker; never duplicated in ACP JSON or a backup.
     @kotlinx.serialization.Transient val globalBook: AcpBookRouteKey? = null,
     @kotlinx.serialization.Transient val globalLibrary: AcpBookRouteKey? = null,
-    @kotlinx.serialization.Transient val globalChatSelection: String? = null
+    @kotlinx.serialization.Transient val globalChatSelection: String? = null,
+    @kotlinx.serialization.Transient val globalBookModel: AcpBookConfigOverride? = null,
+    @kotlinx.serialization.Transient val globalBookModelCorrupt: Boolean = false,
+    @kotlinx.serialization.Transient val globalLibraryModel: AcpBookConfigOverride? = null,
+    @kotlinx.serialization.Transient val globalLibraryModelCorrupt: Boolean = false
 )
 
 internal fun AcpPersistedState.bookProfile(book: Long) = if (book in bookApiModels) null
@@ -94,11 +107,31 @@ fun AcpPersistedState.effectiveProfileOverrides(route: AcpBookRouteKey): Map<Str
 fun AcpPersistedState.hasBookOnlyConfig(bookId: Long, route: AcpBookRouteKey): Boolean =
     bookConfigOverrides[bookId]?.route == route
 
+internal fun AcpBookConfigOverride.displayLabel(): String =
+    displayValue?.takeIf(String::isNotBlank) ?: value
+
+internal fun Map<String, AcpBookConfigOverride>.activeModelOverride(): AcpBookConfigOverride? =
+    values.firstOrNull { it.isModelOverride() }
+
+internal fun Map<String, AcpBookConfigOverride>.withModelOverride(
+    override: AcpBookConfigOverride?
+): Map<String, AcpBookConfigOverride> =
+    if (override == null) this
+    else filterValues { !it.isModelOverride() } + (override.optionId to override)
+
 fun AcpPersistedState.effectiveBookOverrides(bookId: Long, route: AcpBookRouteKey): Map<String, AcpBookConfigOverride> =
-    bookConfigOverrides[bookId]?.takeIf { it.route == route }?.overrides ?: effectiveProfileOverrides(route)
+    bookConfigOverrides[bookId]?.takeIf { it.route == route }?.overrides
+        ?: effectiveProfileOverrides(route).let { base ->
+            if (bookFollowsGlobal(bookId) && globalBook == route) base.withModelOverride(globalBookModel)
+            else base
+        }
 
 fun AcpPersistedState.effectiveLibraryOverrides(route: AcpBookRouteKey): Map<String, AcpBookConfigOverride> =
-    libraryConfigOverrides?.takeIf { it.route == route }?.overrides ?: effectiveProfileOverrides(route)
+    libraryConfigOverrides?.takeIf { it.route == route }?.overrides
+        ?: effectiveProfileOverrides(route).let { base ->
+            if (libraryCompanionProfileId == null && globalLibrary == route) base.withModelOverride(globalLibraryModel)
+            else base
+        }
 
 internal val ACP_EFFORT_IDS = setOf(
     "effort", "thought_level", "reasoning", "reasoning_effort", "reasoning_level", "thinking", "thinking_level"

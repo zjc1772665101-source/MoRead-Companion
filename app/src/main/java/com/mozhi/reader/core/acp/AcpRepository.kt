@@ -38,14 +38,27 @@ class AcpRepository @Inject constructor(
 
     private fun AcpPersistedState.withDefaults(): AcpPersistedState {
         val bindings = AcpTaskRoutes.bindings(context)
-        fun selected(task: AiTask) = AcpTaskRoutes.effective(ModelRole.CHAT, task, bindings, emptyMap()) { it.modelId(context) }
-        return copy(globalBook = selected(AiTask.CHAT), globalLibrary = selected(AiTask.LIBRARY),
-            globalChatSelection = AcpTaskRoutes.prefs(context).getString(AcpTaskRoutes.CHAT_SELECTION, null))
+        val modelBindings = AcpTaskRoutes.modelBindings(context)
+        fun selected(task: AiTask) = AcpTaskRoutes.resolve(ModelRole.CHAT, task, bindings, modelBindings, emptyMap()) { it.modelId(context) }
+        val book = selected(AiTask.CHAT)
+        val library = selected(AiTask.LIBRARY)
+        return copy(
+            globalBook = book?.route,
+            globalLibrary = library?.route,
+            globalChatSelection = AcpTaskRoutes.prefs(context).getString(AcpTaskRoutes.CHAT_SELECTION, null),
+            globalBookModel = book?.modelOverride,
+            globalBookModelCorrupt = book?.modelCorrupt == true,
+            globalLibraryModel = library?.modelOverride,
+            globalLibraryModelCorrupt = library?.modelCorrupt == true
+        )
     }
     // Implement the listener on this @Singleton so R8 full mode cannot drop the strong reference.
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
         if (key == null || key == AcpTaskRoutes.CHAT_SELECTION || key == AcpTaskRoutes.key(ModelRole.CHAT) ||
-            key == AcpTaskRoutes.key(ModelRole.CHAT, AiTask.LIBRARY) || key == "LIBRARY.model" || key == "CHAT.model") {
+            key == AcpTaskRoutes.key(ModelRole.CHAT, AiTask.LIBRARY) ||
+            key == AcpTaskRoutes.modelKey(ModelRole.CHAT) ||
+            key == AcpTaskRoutes.modelKey(ModelRole.CHAT, AiTask.LIBRARY) ||
+            key == "LIBRARY.model" || key == "CHAT.model") {
             mutableState.update { it.withDefaults() }
         }
     }
@@ -79,7 +92,9 @@ class AcpRepository @Inject constructor(
         persist(s.copy(connections = s.connections.filterNot { it.id == config.id } + routed,
             recentSessions = if (changed) s.recentSessions.filterNot { it.connectionId == config.id } else s.recentSessions,
             bookLookupGrants = if (changed) s.bookLookupGrants.filterValues { it.connectionId != config.id } else s.bookLookupGrants,
-            libraryLookupGrant = if (changed && s.libraryLookupGrant?.connectionId == config.id) null else s.libraryLookupGrant).pruneConfigOverrides())
+            libraryLookupGrant = if (changed && s.libraryLookupGrant?.connectionId == config.id) null else s.libraryLookupGrant,
+            bookLookupDenials = if (changed) s.bookLookupDenials.filterValues { it.connectionId != config.id } else s.bookLookupDenials,
+            libraryLookupDenial = if (changed && s.libraryLookupDenial?.connectionId == config.id) null else s.libraryLookupDenial).pruneConfigOverrides())
         if (!newToken.isNullOrBlank()) apiKeyStore.put(alias, newToken.trim())
         if (changed) transcriptStore.deleteByConnection(config.id)
         routed
@@ -101,7 +116,9 @@ class AcpRepository @Inject constructor(
         readLocked(); val s = mutableState.value; val removedIds = s.profiles.filter { it.connectionId == connectionId }.map { it.id }.toSet()
         persist(s.copy(connections = s.connections.filterNot { it.id == connectionId }, profiles = s.profiles.filterNot { it.connectionId == connectionId }, recentSessions = s.recentSessions.filterNot { it.connectionId == connectionId }, lastActiveProfileId = s.lastActiveProfileId?.takeUnless { it in removedIds },
             bookLookupGrants = s.bookLookupGrants.filterValues { it.connectionId != connectionId },
-            libraryLookupGrant = s.libraryLookupGrant?.takeUnless { it.connectionId == connectionId }).pruneConfigOverrides())
+            libraryLookupGrant = s.libraryLookupGrant?.takeUnless { it.connectionId == connectionId },
+            bookLookupDenials = s.bookLookupDenials.filterValues { it.connectionId != connectionId },
+            libraryLookupDenial = s.libraryLookupDenial?.takeUnless { it.connectionId == connectionId }).pruneConfigOverrides())
         apiKeyStore.removeDurably(credentialAlias(connectionId))
         transcriptStore.deleteByConnection(connectionId)
     } } }
@@ -115,7 +132,9 @@ class AcpRepository @Inject constructor(
             s.copy(profiles = s.profiles.filterNot { it.id == profile.id } + next,
                 recentSessions = if (changed) s.recentSessions.filterNot { it.profileId == profile.id } else s.recentSessions,
                 bookLookupGrants = if (changed) s.bookLookupGrants.filterValues { it.profileId != profile.id } else s.bookLookupGrants,
-                libraryLookupGrant = if (changed && s.libraryLookupGrant?.profileId == profile.id) null else s.libraryLookupGrant).pruneConfigOverrides() to next
+                libraryLookupGrant = if (changed && s.libraryLookupGrant?.profileId == profile.id) null else s.libraryLookupGrant,
+                bookLookupDenials = if (changed) s.bookLookupDenials.filterValues { it.profileId != profile.id } else s.bookLookupDenials,
+                libraryLookupDenial = if (changed && s.libraryLookupDenial?.profileId == profile.id) null else s.libraryLookupDenial).pruneConfigOverrides() to next
         }
         if (changed) transcriptStore.deleteByProfile(profile.id)
         return routed
@@ -123,7 +142,9 @@ class AcpRepository @Inject constructor(
     suspend fun deleteProfile(profileId: String) {
         mutate { s -> s.copy(profiles = s.profiles.filterNot { it.id == profileId }, recentSessions = s.recentSessions.filterNot { it.profileId == profileId }, lastActiveProfileId = s.lastActiveProfileId?.takeUnless { it == profileId },
             bookLookupGrants = s.bookLookupGrants.filterValues { it.profileId != profileId },
-            libraryLookupGrant = s.libraryLookupGrant?.takeUnless { it.profileId == profileId }).pruneConfigOverrides() to Unit }
+            libraryLookupGrant = s.libraryLookupGrant?.takeUnless { it.profileId == profileId },
+            bookLookupDenials = s.bookLookupDenials.filterValues { it.profileId != profileId },
+            libraryLookupDenial = s.libraryLookupDenial?.takeUnless { it.profileId == profileId }).pruneConfigOverrides() to Unit }
         transcriptStore.deleteByProfile(profileId)
     }
     suspend fun upsertDiscoveredProfiles(connectionId: String, discovered: List<AcpDiscoveredAgent>): List<AcpAgentProfile> = mutate { s ->
@@ -165,7 +186,8 @@ class AcpRepository @Inject constructor(
         s.copy(bookCompanionProfiles = if (profileId == null) s.bookCompanionProfiles - bookId
             else s.bookCompanionProfiles + (bookId to profileId),
             bookApiModels = if (apiModelId == null) s.bookApiModels - bookId else s.bookApiModels + (bookId to apiModelId),
-            bookLookupGrants = if (!changed) s.bookLookupGrants else s.bookLookupGrants - bookId).pruneConfigOverrides() to Unit
+            bookLookupGrants = if (!changed) s.bookLookupGrants else s.bookLookupGrants - bookId,
+            bookLookupDenials = if (!changed) s.bookLookupDenials else s.bookLookupDenials - bookId).pruneConfigOverrides() to Unit
     }
 
     suspend fun clearBookConfigOverrides(bookId: Long, expectedRoute: AcpBookRouteKey) = mutate { s ->
@@ -188,7 +210,8 @@ class AcpRepository @Inject constructor(
         require(profileId == null || s.profiles.any { it.id == profileId })
         val changed = s.libraryCompanionProfileId != profileId
         s.copy(libraryCompanionProfileId = profileId,
-            libraryLookupGrant = if (changed) null else s.libraryLookupGrant).pruneConfigOverrides() to Unit
+            libraryLookupGrant = if (changed) null else s.libraryLookupGrant,
+            libraryLookupDenial = if (changed) null else s.libraryLookupDenial).pruneConfigOverrides() to Unit
     }
 
     suspend fun setLibraryConfigOverride(expectedRoute: AcpBookRouteKey, override: AcpBookConfigOverride) =
@@ -219,12 +242,51 @@ class AcpRepository @Inject constructor(
         ) to Unit
     }
 
+    suspend fun pruneProfileConfigOverrides(
+        expectedRoute: AcpBookRouteKey,
+        expectedModel: AcpBookConfigOverride,
+        staleOverrides: Map<String, AcpBookConfigOverride>
+    ) {
+        if (staleOverrides.isEmpty()) return
+        mutate { s ->
+            require(s.routeKey(expectedRoute.profileId) == expectedRoute)
+            val current = s.profileConfigOverrides[expectedRoute.profileId]?.takeIf { it.route == expectedRoute }
+                ?: return@mutate s to Unit
+            if (current.overrides.activeModelOverride() != expectedModel) return@mutate s to Unit
+            val filtered = current.overrides.filterNot { (id, value) -> staleOverrides[id] == value }
+            if (filtered.size == current.overrides.size) return@mutate s to Unit
+            val updated = if (filtered.isEmpty()) s.profileConfigOverrides - expectedRoute.profileId
+            else s.profileConfigOverrides + (expectedRoute.profileId to current.copy(overrides = filtered))
+            s.copy(profileConfigOverrides = updated) to Unit
+        }
+    }
+
+    suspend fun pruneBookConfigOverrides(
+        bookId: Long,
+        expectedRoute: AcpBookRouteKey,
+        expectedModel: AcpBookConfigOverride,
+        staleOverrides: Map<String, AcpBookConfigOverride>
+    ) {
+        if (staleOverrides.isEmpty()) return
+        mutate { s ->
+            require(s.bookRouteKey(bookId) == expectedRoute)
+            val current = s.bookConfigOverrides[bookId]?.takeIf { it.route == expectedRoute }
+                ?: return@mutate s to Unit
+            if (current.overrides.activeModelOverride() != expectedModel) return@mutate s to Unit
+            val filtered = current.overrides.filterNot { (id, value) -> staleOverrides[id] == value }
+            if (filtered.size == current.overrides.size) return@mutate s to Unit
+            val updated = if (filtered.isEmpty()) s.bookConfigOverrides - bookId
+            else s.bookConfigOverrides + (bookId to current.copy(overrides = filtered))
+            s.copy(bookConfigOverrides = updated) to Unit
+        }
+    }
+
     suspend fun setBookConfigOverrideScope(bookId: Long, expectedRoute: AcpBookRouteKey, bookOnly: Boolean) =
         mutate { s ->
             require(s.bookRouteKey(bookId) == expectedRoute)
             val next = if (bookOnly) {
                 val base = s.bookConfigOverrides[bookId]?.takeIf { it.route == expectedRoute }?.overrides
-                    ?: s.effectiveProfileOverrides(expectedRoute)
+                    ?: s.effectiveBookOverrides(bookId, expectedRoute)
                 s.bookConfigOverrides + (bookId to AcpBookRouteConfig(expectedRoute, base))
             } else {
                 s.bookConfigOverrides - bookId
@@ -241,6 +303,10 @@ class AcpRepository @Inject constructor(
 
     suspend fun setFreeChatContextOptions(injectPresets: Boolean, injectMask: Boolean) =
         updateFreeChatContextOptions(injectPresets, injectMask)
+    internal suspend fun setDefaultAllowBookLookup(enabled: Boolean) = mutate { s ->
+        // Preserve per-book/library denials across global toggle flips so explicit opt-outs stay sticky.
+        s.copy(defaultAllowBookLookup = enabled) to Unit
+    }
     internal suspend fun setBookLookup(book: Long, expected: AcpBookLookupGrant, allow: Boolean) = mutate { s ->
         s.withLookupDecision(book, expected, allow) to Unit
     }
@@ -256,6 +322,9 @@ class AcpRepository @Inject constructor(
             bookApiModels = emptyMap(),
             bookLookupGrants = emptyMap(),
             libraryLookupGrant = null,
+            defaultAllowBookLookup = false,
+            bookLookupDenials = emptyMap(),
+            libraryLookupDenial = null,
             bookConfigOverrides = emptyMap(),
             readerSessions = state.readerSessions.filter { it.bookId == ACP_LIBRARY_SESSION_BOOK_ID }
         )

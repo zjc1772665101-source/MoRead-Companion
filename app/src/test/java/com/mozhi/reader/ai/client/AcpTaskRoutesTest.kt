@@ -72,4 +72,99 @@ class AcpTaskRoutesTest {
         assertNull(stale.bookRouteKey(3)); assertNull(stale.lookupRoute(3)); assertNull(stale.libraryRouteKey())
         assertNull(s.copy(libraryCompanionProfileId="removed").libraryRouteKey())
     }
+
+    @Test fun subModelFollowsInheritanceChainStopsAtExplicitRouteAndFlagsCorrupt() {
+        val pro = AcpBookConfigOverride("model", "model-pro", category = "model", displayValue = "Model Pro")
+        val flash = AcpBookConfigOverride("model", "model-flash", category = "model", displayValue = "Model Flash")
+        val mapModel = AcpBookConfigOverride("model", "model-map", category = "model", displayValue = "Model Map")
+        val routes = mapOf(role(ModelRole.CHAT) to primary, role(ModelRole.CHEAP) to primary)
+        val models = mapOf(
+            AcpTaskRoutes.modelKey(ModelRole.CHAT) to AcpTaskModelBinding(primary, pro),
+            AcpTaskRoutes.modelKey(ModelRole.CHEAP) to AcpTaskModelBinding(primary, flash)
+        )
+        // CHAT inherits to TRANSLATION and DISCUSS; CHEAP uses flash independently.
+        assertEquals(pro, AcpTaskRoutes.resolve(ModelRole.TRANSLATION, AiTask.TRANSLATE, routes, models, emptyMap()) { null }?.modelOverride)
+        assertEquals(pro, AcpTaskRoutes.resolve(ModelRole.CHAT, AiTask.DISCUSS, routes, models, emptyMap()) { null }?.modelOverride)
+        assertEquals(flash, AcpTaskRoutes.resolve(ModelRole.CHEAP, AiTask.MAP, routes, models, emptyMap()) { null }?.modelOverride)
+        assertEquals(flash, AcpTaskRoutes.resolve(ModelRole.PROACTIVE_ANNOTATION, AiTask.ANNOTATE, routes, models, emptyMap()) { null }?.modelOverride)
+
+        // MAP overrides sub-model and BAND inherits MAP; route mismatch is skipped safely.
+        val withMap = models + (AcpTaskRoutes.modelKey(ModelRole.CHEAP, AiTask.MAP) to AcpTaskModelBinding(primary, mapModel))
+        assertEquals(mapModel, AcpTaskRoutes.resolve(ModelRole.CHEAP, AiTask.BAND, routes, withMap, emptyMap()) { null }?.modelOverride)
+        val staleRoute = models + (AcpTaskRoutes.modelKey(ModelRole.TRANSLATION, AiTask.TRANSLATE) to AcpTaskModelBinding(other, mapModel))
+        assertEquals(pro, AcpTaskRoutes.resolve(ModelRole.TRANSLATION, AiTask.TRANSLATE, routes, staleRoute, emptyMap()) { null }?.modelOverride)
+
+        // Explicit route on child stops parent sub-model inheritance even for the same agent.
+        val explicitChild = routes + (role(ModelRole.TRANSLATION) to primary)
+        assertNull(AcpTaskRoutes.resolve(ModelRole.TRANSLATION, AiTask.TRANSLATE, explicitChild, models, emptyMap()) { null }?.modelOverride)
+
+        // Different route revision ignores old sub-model binding.
+        val bumped = AcpBookRouteKey("p", "c", 2, 1)
+        val bumpedRoutes = mapOf(role(ModelRole.CHAT) to bumped)
+        assertNull(AcpTaskRoutes.resolve(ModelRole.CHAT, AiTask.CHAT, bumpedRoutes, models, emptyMap()) { null }?.modelOverride)
+
+        // Corrupt model binding fails closed without falling back to default model.
+        val corruptModels = mapOf(AcpTaskRoutes.modelKey(ModelRole.CHAT) to AcpTaskRoutes.CORRUPT_MODEL_BINDING)
+        val corruptResolved = AcpTaskRoutes.resolve(ModelRole.CHAT, AiTask.CHAT, routes, corruptModels, emptyMap()) { null }
+        assertNotNull(corruptResolved)
+        assertTrue(corruptResolved!!.modelCorrupt)
+        assertNull(corruptResolved.modelOverride)
+
+        // effectiveBookOverrides / effectiveLibraryOverrides prefer task sub-model over profile default, and bookOnly wins over global.
+        val c = AcpConnectionConfig(id = "c", name = "Fixture", endpointUrl = "https://fixture.invalid", routeRevision = 1)
+        val p = AcpAgentProfile(id = "p", connectionId = "c", name = "Agent", agentId = "fixture", routeRevision = 1)
+        val profileDefault = AcpBookConfigOverride("legacy_m", "agent-default", category = "model", displayValue = "Default")
+        val bookOnlyModel = AcpBookConfigOverride("model", "book-only", category = "model", displayValue = "Book Only")
+        val state = AcpPersistedState(
+            connections = listOf(c),
+            profiles = listOf(p),
+            profileConfigOverrides = mapOf("p" to AcpBookRouteConfig(primary, mapOf("legacy_m" to profileDefault))),
+            bookConfigOverrides = mapOf(9L to AcpBookRouteConfig(primary, mapOf("model" to bookOnlyModel))),
+            globalBook = primary,
+            globalBookModel = pro,
+            globalLibrary = primary,
+            globalLibraryModel = flash
+        )
+        assertEquals(mapOf("model" to pro), state.effectiveBookOverrides(3L, primary))
+        assertEquals(mapOf("model" to bookOnlyModel), state.effectiveBookOverrides(9L, primary))
+        assertEquals(mapOf("model" to flash), state.effectiveLibraryOverrides(primary))
+    }
+
+    @Test fun restoreSettingsClearsBothRouteAndSubModelKeysAndBindingsIgnoresModelPrefix() {
+        val backing = linkedMapOf<String, Any?>(
+            AcpTaskRoutes.key(ModelRole.CHAT) to kotlinx.serialization.json.Json.encodeToString(AcpBookRouteKey.serializer(), primary),
+            AcpTaskRoutes.modelKey(ModelRole.CHAT) to kotlinx.serialization.json.Json.encodeToString(
+                AcpTaskModelBinding.serializer(),
+                AcpTaskModelBinding(primary, AcpBookConfigOverride("model", "model-pro", category = "model"))
+            ),
+            AcpTaskRoutes.modelKey(ModelRole.CHEAP, AiTask.MAP) to "not-json"
+        )
+        val editor = io.mockk.mockk<android.content.SharedPreferences.Editor>()
+        val staged = linkedMapOf<String, Any?>()
+        val removed = mutableSetOf<String>()
+        io.mockk.every { editor.remove(any()) } answers { removed += firstArg<String>(); editor }
+        io.mockk.every { editor.putLong(any(), any()) } answers { staged[firstArg()] = secondArg<Long>(); editor }
+        io.mockk.every { editor.putString(any(), any()) } answers { staged[firstArg()] = secondArg<String?>(); editor }
+        io.mockk.every { editor.putInt(any(), any()) } answers { staged[firstArg()] = secondArg<Int>(); editor }
+        io.mockk.every { editor.putBoolean(any(), any()) } answers { staged[firstArg()] = secondArg<Boolean>(); editor }
+        io.mockk.every { editor.commit() } answers {
+            removed.forEach { backing.remove(it) }
+            backing.putAll(staged)
+            true
+        }
+        val prefs = io.mockk.mockk<android.content.SharedPreferences>()
+        io.mockk.every { prefs.all } answers { HashMap(backing) }
+        io.mockk.every { prefs.edit() } returns editor
+        val context = io.mockk.mockk<android.content.Context>()
+        io.mockk.every { context.getSharedPreferences(AiTask.PREFS_NAME, android.content.Context.MODE_PRIVATE) } returns prefs
+
+        // acp.model.* must never pollute AcpTaskRoutes.bindings().
+        assertEquals(mapOf(AcpTaskRoutes.key(ModelRole.CHAT) to primary), AcpTaskRoutes.bindings(context))
+        val parsedModels = AcpTaskRoutes.modelBindings(context)
+        assertEquals("model-pro", parsedModels[AcpTaskRoutes.modelKey(ModelRole.CHAT)]?.override?.value)
+        assertTrue(with(AcpTaskRoutes) { requireNotNull(parsedModels[AcpTaskRoutes.modelKey(ModelRole.CHEAP, AiTask.MAP)]).isCorrupt() })
+
+        AiTask.restoreSettings(context, null)
+        assertTrue(backing.keys.none { it.startsWith(AcpTaskRoutes.PREFIX) || it.startsWith(AcpTaskRoutes.MODEL_PREFIX) })
+    }
 }

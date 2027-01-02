@@ -155,7 +155,15 @@ class AcpReaderRunner @Inject constructor(
             if (expectedRoute != null && savedState.bookRouteKey(bookId) != expectedRoute) return null
             val bookOnly = savedState.hasBookOnlyConfig(bookId, route)
             val currentOverrides = savedState.overrides(bookId, route)
-            _bookConfig.value = AcpBookConfigState(bookId, route, loading = true, bookOnly = bookOnly)
+            val taskModelOverride = if (!bookOnly && savedState.bookFollowsGlobal(bookId) && savedState.globalBook == route) {
+                savedState.globalBookModel
+            } else null
+            val savedModel = currentOverrides.activeModelOverride()
+            _bookConfig.update { existing ->
+                if (existing?.bookId == bookId && existing.route == route)
+                    existing.copy(loading = true, bookOnly = bookOnly, errorRes = null)
+                else AcpBookConfigState(bookId, route, loading = true, bookOnly = bookOnly)
+            }
             val idle = reusable?.takeIf {
                 it.identity.bookId == bookId && it.route.key == route && it.transport.isOpen &&
                     it.overrides == currentOverrides
@@ -164,14 +172,43 @@ class AcpReaderRunner @Inject constructor(
                 reusable = null
                 it.client.close()
             }
-            val options = if (idle != null) idle.config.options else {
+            val probe = if (idle != null) AcpConfigProbeResult(idle.config.options, modelConfirmed = true, fullSnapshot = true) else {
                 val captured = repository.snapshotRoute(route.profileId)
                 if (captured.key() != route) throw issue(R.string.acp_book_route_changed)
                 val client = AcpClient(createTransport(captured), scope)
-                repository.probeCompanionConfig(captured, bookId, client) { validateConfigRoute(bookId, route) }
-                    .previewOverrides(repository.state.value.overrides(bookId, route))
+                repository.probeCompanionConfig(
+                    route = captured,
+                    bookId = bookId,
+                    client = client,
+                    applyModelOverride = savedModel
+                ) { validateConfigRoute(bookId, route) }
             }
+            val rawOptions = probe.options
             if (expectedRoute != null && repository.state.value.bookRouteKey(bookId) != expectedRoute) return null
+            if (savedModel != null && !probe.modelConfirmed) {
+                val latestNoModel = repository.state.value.overrides(bookId, route).filterValues { !it.isModelOverride() }
+                editConfig(bookId, route) {
+                    it.copy(
+                        options = rawOptions.previewOverrides(latestNoModel),
+                        bookOnly = repository.state.value.hasBookOnlyConfig(bookId, route),
+                        errorRes = R.string.acp_saved_config_unavailable
+                    )
+                }
+                return null
+            }
+            if (savedModel != null && probe.modelConfirmed && (bookOnly || taskModelOverride == null)) {
+                val stale = currentOverrides.incompatibleWith(rawOptions, probe.fullSnapshot)
+                if (stale.isNotEmpty()) {
+                    if (bookOnly) repository.pruneBookConfigOverrides(bookId, route, savedModel, stale)
+                    else repository.pruneProfileConfigOverrides(route, savedModel, stale)
+                }
+            }
+            val latestOverrides = repository.state.value.overrides(bookId, route).let { latest ->
+                if (!bookOnly && taskModelOverride != null && probe.modelConfirmed) {
+                    latest - latest.incompatibleWith(rawOptions, probe.fullSnapshot).keys
+                } else latest
+            }
+            val options = if (idle != null) rawOptions else rawOptions.previewOverrides(latestOverrides)
             editConfig(bookId, route) { it.copy(options = options, bookOnly = repository.state.value.hasBookOnlyConfig(bookId, route)) }
             options
         } catch (e: Exception) {
@@ -191,7 +228,18 @@ class AcpReaderRunner @Inject constructor(
         try {
             bookOnly = repository.state.value.hasBookOnlyConfig(bookId, route)
             if (bookOnly) repository.clearBookConfigOverrides(bookId, route)
-            else repository.clearProfileConfigOverrides(route)
+            else {
+                repository.clearProfileConfigOverrides(route)
+                if (repository.state.value.bookFollowsGlobal(bookId)) {
+                    val chatModelKey = com.mozhi.reader.ai.client.AcpTaskRoutes.modelKey(
+                        com.mozhi.reader.core.database.entity.ModelRole.CHAT
+                    )
+                    val binding = com.mozhi.reader.ai.client.AcpTaskRoutes.modelBindings(context)[chatModelKey]
+                    if (binding != null && (with(com.mozhi.reader.ai.client.AcpTaskRoutes) { binding.isCorrupt() } || binding.route == route)) {
+                        com.mozhi.reader.ai.client.AcpTaskRoutes.saveModelOverride(context, chatModelKey, route, null)
+                    }
+                }
+            }
             reusable?.takeIf { it.identity.bookId == bookId }?.let { idle -> reusable = null; idle.client.close() }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -250,6 +298,15 @@ class AcpReaderRunner @Inject constructor(
             if (bookOnly) repository.setBookConfigOverride(bookId, route, override)
             else {
                 repository.setProfileConfigOverride(route, override)
+                if (repository.state.value.bookFollowsGlobal(bookId) && override.isModelOverride()) {
+                    val chatModelKey = com.mozhi.reader.ai.client.AcpTaskRoutes.modelKey(
+                        com.mozhi.reader.core.database.entity.ModelRole.CHAT
+                    )
+                    val binding = com.mozhi.reader.ai.client.AcpTaskRoutes.modelBindings(context)[chatModelKey]
+                    if (binding != null && !with(com.mozhi.reader.ai.client.AcpTaskRoutes) { binding.isCorrupt() } && binding.route == route) {
+                        com.mozhi.reader.ai.client.AcpTaskRoutes.saveModelOverride(context, chatModelKey, route, override)
+                    }
+                }
                 sessionManager.syncIdleSessionOption(route, override)
             }
             val idle = if (!locked) null else reusable?.takeIf {
@@ -264,8 +321,21 @@ class AcpReaderRunner @Inject constructor(
                     if (idle.config.options.none { it.accepts(override) && it.currentValue == value })
                         throw issue(R.string.acp_saved_config_unavailable)
                     validateConfigRoute(bookId, route)
-                    reusable = idle.copy(overrides = idle.overrides + (option.id to override))
-                    editConfig(bookId, route) { it.copy(bookOnly = bookOnly) }
+                    val updatedOptions = idle.config.options
+                    val updatedOverrides = idle.overrides + (option.id to override)
+                    val latestState = repository.state.value
+                    val taskModelOverride = if (!bookOnly && latestState.bookFollowsGlobal(bookId) && latestState.globalBook == route) {
+                        latestState.globalBookModel
+                    } else null
+                    val stale = if (override.isModelOverride() && updatedOptions.any { it.accepts(override) && it.currentValue == value }) {
+                        updatedOverrides.incompatibleWith(updatedOptions, fullSnapshot = true)
+                    } else emptyMap()
+                    if (stale.isNotEmpty() && (bookOnly || taskModelOverride == null)) {
+                        if (bookOnly) repository.pruneBookConfigOverrides(bookId, route, override, stale)
+                        else repository.pruneProfileConfigOverrides(route, override, stale)
+                    }
+                    reusable = idle.copy(overrides = updatedOverrides - stale.keys)
+                    editConfig(bookId, route) { it.copy(options = updatedOptions, bookOnly = bookOnly) }
                 } catch (e: Exception) {
                     reusable = null
                     withContext(NonCancellable) { runCatching { idle.client.close() } }
@@ -292,8 +362,12 @@ class AcpReaderRunner @Inject constructor(
 
     private suspend fun newRemote(identity: AcpReaderIdentity, route: Route, waterline: ReadingScope, grants: Set<String>): Remote {
         val captured = repository.snapshotRoute(route.profile.id)
+        val snapshotState = repository.state.value
         if (!route.same(Route(captured.profile, captured.connection)) ||
-            !route.stillMatches(repository.state.value, identity.bookId)) throw issue(R.string.acp_book_route_changed)
+            !route.stillMatches(snapshotState, identity.bookId)) throw issue(R.string.acp_book_route_changed)
+        if (snapshotState.bookFollowsGlobal(identity.bookId) &&
+            !snapshotState.hasBookOnlyConfig(identity.bookId, route.key) &&
+            snapshotState.globalBookModelCorrupt) throw issue(R.string.acp_saved_config_unavailable)
         val transport = createTransport(captured)
         val client = AcpClient(transport, scope)
         try {
@@ -320,10 +394,24 @@ class AcpReaderRunner @Inject constructor(
                     }
                     client.notificationHandler = config::accept
                     val effort = inheritedEffort(identity.bookId)
-                    val overrides = effectiveSavedOverrides(repository.state.value, identity.bookId, route.key, effort)
+                    val currentSaved = repository.state.value
+                    val rawOverrides = effectiveSavedOverrides(currentSaved, identity.bookId, route.key, effort)
+                    val bookOnly = currentSaved.hasBookOnlyConfig(identity.bookId, route.key)
+                    val taskModelOverride = if (!bookOnly && currentSaved.bookFollowsGlobal(identity.bookId) && currentSaved.globalBook == route.key) {
+                        currentSaved.globalBookModel
+                    } else null
+                    val profileModel = currentSaved.effectiveProfileOverrides(route.key).activeModelOverride()
+                    val overrides = if (taskModelOverride != null && taskModelOverride != profileModel) {
+                        config.applySaved(
+                            mapOf(taskModelOverride.optionId to taskModelOverride),
+                            { issue(R.string.acp_saved_config_unavailable) }
+                        ) { validateConfigRoute(identity.bookId, route.key) }
+                        rawOverrides.filterValues { it.isModelOverride() || config.options.any { opt -> opt.accepts(it) } }
+                    } else rawOverrides
                     config.applySaved(overrides, { issue(R.string.acp_saved_config_unavailable) }) { validateConfigRoute(identity.bookId, route.key) }
                     config.applyTaskEffort(effort, overrides) { issue(R.string.acp_task_effort_unavailable) }
-                    Remote(identity, route, transport, client, id, waterline, "", config, overrides, effort, dynamic, caps.supportsImagePrompt)
+                    config.verifySaved(overrides) { issue(R.string.acp_saved_config_unavailable) }
+                    Remote(identity, route, transport, client, id, waterline, "", config, rawOverrides, effort, dynamic, caps.supportsImagePrompt)
                 } finally {
                     preSessionRequests.cancelAndJoin()
                     connectionWatch.cancelAndJoin()
@@ -358,10 +446,18 @@ class AcpReaderRunner @Inject constructor(
             if (profile.routeRevision != profileRevision || connection.routeRevision != connectionRevision)
                 throw issue(R.string.acp_book_route_changed)
             val expectedLookup = saved.lookupRoute(identity.bookId)
+            val followsGlobalWithoutBookConfig = saved.bookFollowsGlobal(identity.bookId) && !saved.hasBookOnlyConfig(identity.bookId, route.key)
+            if (followsGlobalWithoutBookConfig && saved.globalBookModelCorrupt) throw issue(R.string.acp_saved_config_unavailable)
+            val capturedEffectiveModel = saved.effectiveBookOverrides(identity.bookId, route.key).activeModelOverride()
             fun validateRoute() {
                 val state = repository.state.value
                 if (!route.stillMatches(state, identity.bookId) || (bookAccess != null &&
-                    (expectedLookup == null || state.lookupRoute(identity.bookId) != expectedLookup || state.bookLookupGrants[identity.bookId] != expectedLookup)))
+                    (expectedLookup == null || state.lookupRoute(identity.bookId) != expectedLookup ||
+                        !state.isBookLookupAllowed(identity.bookId, expectedLookup))))
+                    throw issue(R.string.acp_book_route_changed)
+                if (followsGlobalWithoutBookConfig && state.globalBookModelCorrupt)
+                    throw issue(R.string.acp_book_route_changed)
+                if (state.effectiveBookOverrides(identity.bookId, route.key).activeModelOverride() != capturedEffectiveModel)
                     throw issue(R.string.acp_book_route_changed)
             }
             validateRoute()

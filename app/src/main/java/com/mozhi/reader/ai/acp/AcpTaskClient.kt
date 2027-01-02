@@ -23,11 +23,20 @@ internal class AcpTaskClient(
     private val task: AiTask?,
     private val stillAssigned: suspend () -> Boolean,
     private val routeChanges: Flow<Boolean>,
-    private val transportForTest: ((AcpRepository.RouteSnapshot) -> com.mozhi.reader.ai.acp.transport.AcpTransport)? = null
+    private val transportForTest: ((AcpRepository.RouteSnapshot) -> com.mozhi.reader.ai.acp.transport.AcpTransport)? = null,
+    private val requestedModel: AcpBookConfigOverride? = null
 ) : ChatApiClient {
     private fun issue(res: Int) = AiClientException.Unsupported(context.getString(res))
-    private suspend fun validate() {
-        if (repo.state.value.routeKey(route.profileId) != route || !stillAssigned()) throw issue(R.string.acp_task_reselect)
+    private fun effectiveModel(state: AcpPersistedState): AcpBookConfigOverride? =
+        state.effectiveProfileOverrides(route)
+            .filterValues { !it.isPermissionMode() }
+            .withModelOverride(requestedModel)
+            .activeModelOverride()
+    private suspend fun validate(capturedModel: AcpBookConfigOverride?) {
+        val state = repo.state.value
+        if (state.routeKey(route.profileId) != route || effectiveModel(state) != capturedModel || !stillAssigned()) {
+            throw issue(R.string.acp_task_reselect)
+        }
     }
 
     override suspend fun embed(texts: List<String>): List<FloatArray> = throw issue(R.string.acp_task_special)
@@ -44,15 +53,17 @@ internal class AcpTaskClient(
         val offered = if (task == AiTask.DISCUSS) emptyList() else tools
         val prompt = AcpTaskFormat.prompt(messages, offered)
         val done = withTimeoutOrNull(5 * 60_000L) { slots.withPermit { coroutineScope {
-            validate()
+            val capturedModel = effectiveModel(repo.state.value)
+            validate(capturedModel)
             val saved = repo.snapshotRoute(route.profileId)
-            if (saved.key() != route) throw issue(R.string.acp_task_reselect)
+            if (saved.key() != route || effectiveModel(repo.state.value) != capturedModel) throw issue(R.string.acp_task_reselect)
             val client = saved.createClient(http, this, transportForTest?.let { f -> { _, _ -> f(saved) } })
             var id: String? = null
             var completed = false
             val watch = launch(start = CoroutineStart.UNDISPATCHED) {
-                combine(repo.state, routeChanges) { s, assigned -> assigned && s.routeKey(route.profileId) == route }
-                    .first { !it }
+                combine(repo.state, routeChanges) { s, assigned ->
+                    assigned && s.routeKey(route.profileId) == route && effectiveModel(s) == capturedModel
+                }.first { !it }
                 throw issue(R.string.acp_task_reselect)
             }
             val failed = CompletableDeferred<Throwable>()
@@ -99,20 +110,21 @@ internal class AcpTaskClient(
                 }
                 val profileDefaults = repo.state.value.effectiveProfileOverrides(route)
                     .filterValues { !it.isPermissionMode() }
+                    .withModelOverride(requestedModel)
                 config.applyProfileDefaults(
                     overrides = profileDefaults,
                     excludePermissionMode = true,
                     strictModelUnavailable = { issue(R.string.acp_saved_config_unavailable) }
-                ) { validate() }
+                ) { validate(capturedModel) }
                 config.applyTaskEffort(requestedEffort) { issue(R.string.acp_task_effort_unavailable) }
                 config.verifyStrictModels(profileDefaults, excludePermissionMode = true) { issue(R.string.acp_saved_config_unavailable) }
-                validate()
+                validate(capturedModel)
                 val result = trackedAcpPrompt(context, saved.profile.name, task) {
                     if (images) client.promptBlocks(sessionId, AcpTaskFormat.promptBlocks(prompt, messages))
                     else client.prompt(sessionId, prompt)
                 }
                 client.awaitNotifications()
-                validate()
+                validate(capturedModel)
                 if (invalidRemoteTool) throw issue(R.string.acp_task_permission)
                 if (result.string("stopReason") != "end_turn") throw issue(R.string.acp_task_incomplete)
                 if (buffer.isBlank()) throw AiClientException.Empty()

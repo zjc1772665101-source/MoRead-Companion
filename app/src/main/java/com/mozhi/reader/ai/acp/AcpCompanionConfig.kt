@@ -35,12 +35,19 @@ internal fun AcpBookRouteKey.sessionMarker(sessionId: String, bookId: Long) =
 internal fun AcpRepository.RouteSnapshot.key() =
     AcpBookRouteKey(profile.id, connection.id, profile.routeRevision, connection.routeRevision)
 
+internal data class AcpConfigProbeResult(
+    val options: List<AcpConfigOption>,
+    val modelConfirmed: Boolean = true,
+    val fullSnapshot: Boolean = true
+)
+
 internal suspend fun AcpRepository.probeCompanionConfig(
     route: AcpRepository.RouteSnapshot,
     bookId: Long?,
     client: AcpClient,
+    applyModelOverride: AcpBookConfigOverride? = null,
     validateRoute: () -> Unit
-): List<AcpConfigOption> = try {
+): AcpConfigProbeResult = try {
     coroutineScope {
         val requests = launch(start = CoroutineStart.UNDISPATCHED) { client.rejectSetupPermissions() }
         val watcher = launch(start = CoroutineStart.UNDISPATCHED) { state.collect { validateRoute() } }
@@ -53,7 +60,34 @@ internal suspend fun AcpRepository.probeCompanionConfig(
             if (bookId != null) markReaderSession(route.key().sessionMarker(id, bookId))
             else markTaskSession(route.key(), id)
             validateRoute()
-            parseConfigOptionsFromSessionResult(result)
+            val initial = parseConfigOptionsFromSessionResult(result)
+            if (applyModelOverride != null && applyModelOverride.isModelOverride()) {
+                val modelOption = initial.firstOrNull { it.accepts(applyModelOverride) }
+                    ?: return@coroutineScope AcpConfigProbeResult(initial, modelConfirmed = false, fullSnapshot = true)
+                if (modelOption.currentValue == applyModelOverride.value) {
+                    return@coroutineScope AcpConfigProbeResult(initial, modelConfirmed = true, fullSnapshot = true)
+                }
+                val remoteConfig = AcpRemoteConfig(client, id, initial) {}
+                client.notificationHandler = remoteConfig::accept
+                var failed = false
+                try {
+                    remoteConfig.set(modelOption, applyModelOverride.value)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    failed = true
+                }
+                validateRoute()
+                val confirmed = !failed && remoteConfig.options.any {
+                    it.accepts(applyModelOverride) && it.currentValue == applyModelOverride.value
+                }
+                return@coroutineScope if (confirmed) {
+                    AcpConfigProbeResult(remoteConfig.options, modelConfirmed = true, fullSnapshot = true)
+                } else {
+                    AcpConfigProbeResult(initial, modelConfirmed = false, fullSnapshot = true)
+                }
+            }
+            AcpConfigProbeResult(initial, modelConfirmed = true, fullSnapshot = true)
         } finally {
             watcher.cancel()
             requests.cancel()
@@ -61,6 +95,21 @@ internal suspend fun AcpRepository.probeCompanionConfig(
     }
 } finally {
     withContext(NonCancellable) { runCatching { client.close() } }
+}
+
+internal fun Map<String, AcpBookConfigOverride>.incompatibleWith(
+    options: List<AcpConfigOption>,
+    fullSnapshot: Boolean = true
+): Map<String, AcpBookConfigOverride> = filterValues { override ->
+    if (override.isModelOverride()) false
+    else {
+        val matching = options.any { it.id == override.optionId }
+        when {
+            matching -> options.none { it.accepts(override) }
+            fullSnapshot && override.isEffortOverride() -> true
+            else -> false
+        }
+    }
 }
 
 internal fun AcpConfigOption.accepts(override: AcpBookConfigOverride): Boolean =

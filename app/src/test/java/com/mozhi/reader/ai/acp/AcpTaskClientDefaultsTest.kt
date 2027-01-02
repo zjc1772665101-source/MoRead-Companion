@@ -269,4 +269,132 @@ class AcpTaskClientDefaultsTest {
         val trailing = generateSequence { fake.sent.tryReceive().getOrNull() }.toList()
         assertTrue(trailing.none { it["method"] == JsonPrimitive("session/prompt") })
     } }
+
+    @Test fun requestedModelReplacesProfileDefaultWithDifferentOptionIdAndAbortsOnRejectOrRouteChange() = runBlocking { withTimeout(15_000) {
+        val context = mockk<Context>()
+        every { context.getString(any()) } answers { "res:${firstArg<Int>()}" }
+        val prefs = mockk<android.content.SharedPreferences>(relaxed = true)
+        every { context.getSharedPreferences(any(), any()) } returns prefs
+        every { prefs.getString(any(), any()) } returns null
+        every { prefs.getInt(any(), any()) } returns 0
+
+        val connection = AcpConnectionConfig("c", "Bridge", "wss://fixture.test", AcpEndpointMode.BRIDGE)
+        val profile = AcpAgentProfile("p", "c", "Agent", "fixture")
+        val route = AcpBookRouteKey("p", "c", 0, 0)
+        val state = MutableStateFlow(
+            AcpPersistedState(
+                connections = listOf(connection),
+                profiles = listOf(profile),
+                profileConfigOverrides = mapOf(
+                    "p" to AcpBookRouteConfig(
+                        route,
+                        mapOf("legacy_model" to AcpBookConfigOverride("legacy_model", "old-default", category = "model"))
+                    )
+                )
+            )
+        )
+        val repo = mockk<AcpRepository>()
+        every { repo.state } returns state
+        coEvery { repo.load() } answers { state.value }
+        coEvery { repo.snapshotRoute("p") } returns AcpRepository.RouteSnapshot(profile, connection, null)
+        coEvery { repo.markTaskSession(route, any()) } just Runs
+
+        val requested = AcpBookConfigOverride("model", "slot-pro", category = "model")
+
+        // (a) requestedModel replaces profile default model across option IDs; old model is not sent.
+        val fake1 = FakeTransport()
+        val client1 = AcpTaskClient(
+            context = context,
+            repo = repo,
+            http = OkHttpClient(),
+            route = route,
+            requestedEffort = null,
+            task = AiTask.TRANSLATE,
+            stillAssigned = { true },
+            routeChanges = flowOf(true),
+            transportForTest = { fake1 },
+            requestedModel = requested
+        )
+        val job1 = launch {
+            val out = client1.chatStream(listOf(ChatMessage(ChatRole.USER, "Hi")), emptyList(), ChatOptions()).toList()
+            assertEquals("OK-PRO", out.filterIsInstance<ChatDelta.Text>().joinToString("") { it.text })
+        }
+        fake1.reply(fake1.sent.receive(), """{"protocolVersion":1}""")
+        fake1.reply(fake1.sent.receive(), """{"sessionId":"rm-1","configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"m-base","options":[{"value":"m-base"},{"value":"slot-pro"}]}
+        ]}""")
+        val setModel1 = fake1.sent.receive()
+        assertEquals(JsonPrimitive("model"), setModel1["params"]!!.jsonObject["configId"])
+        assertEquals(JsonPrimitive("slot-pro"), setModel1["params"]!!.jsonObject["value"])
+        fake1.reply(setModel1, """{"configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"slot-pro","options":[{"value":"m-base"},{"value":"slot-pro"}]}
+        ]}""")
+        val prompt1 = fake1.sent.receive()
+        assertEquals(JsonPrimitive("session/prompt"), prompt1["method"])
+        fake1.finish(prompt1, "rm-1", "OK-PRO")
+        job1.join()
+
+        // (b) Route change (e.g. sub-model edited mid-flight) aborts active turn before sending prompt.
+        val routeChanges = MutableStateFlow(true)
+        val fake2 = FakeTransport()
+        val client2 = AcpTaskClient(
+            context = context,
+            repo = repo,
+            http = OkHttpClient(),
+            route = route,
+            requestedEffort = null,
+            task = AiTask.TRANSLATE,
+            stillAssigned = { routeChanges.value },
+            routeChanges = routeChanges,
+            transportForTest = { fake2 },
+            requestedModel = requested
+        )
+        val result2 = async {
+            runCatching { client2.chatStream(listOf(ChatMessage(ChatRole.USER, "Secret")), emptyList(), ChatOptions()).toList() }
+        }
+        fake2.reply(fake2.sent.receive(), """{"protocolVersion":1}""")
+        fake2.reply(fake2.sent.receive(), """{"sessionId":"rm-2","configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"m-base","options":[{"value":"m-base"},{"value":"slot-pro"}]}
+        ]}""")
+        val setModel2 = fake2.sent.receive()
+        routeChanges.value = false
+        fake2.reply(setModel2, """{"configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"slot-pro","options":[{"value":"m-base"},{"value":"slot-pro"}]}
+        ]}""")
+        assertTrue(result2.await().isFailure)
+        assertFalse(fake2.isOpen)
+        val trailing2 = generateSequence { fake2.sent.tryReceive().getOrNull() }.toList()
+        assertTrue(trailing2.none { it["method"] == JsonPrimitive("session/prompt") })
+
+        // (c) Following profile default model aborts when profile default model changes mid-turn,
+        // while changing an unrelated non-model profile setting does not abort.
+        val modelA = AcpBookConfigOverride("model", "m-a", category = "model")
+        val modelB = AcpBookConfigOverride("model", "m-b", category = "model")
+        val concise = AcpBookConfigOverride("concise", "true", valueType = AcpConfigValueType.BOOLEAN)
+        state.value = AcpPersistedState(
+            connections = listOf(connection),
+            profiles = listOf(profile),
+            profileConfigOverrides = mapOf("p" to AcpBookRouteConfig(route, mapOf("model" to modelA)))
+        )
+        val fake3 = FakeTransport()
+        val client3 = AcpTaskClient(context, repo, OkHttpClient(), route, null, AiTask.TRANSLATE, { true }, flowOf(true), { fake3 })
+        val result3 = async {
+            runCatching { client3.chatStream(listOf(ChatMessage(ChatRole.USER, "Secret")), emptyList(), ChatOptions()).toList() }
+        }
+        fake3.reply(fake3.sent.receive(), """{"protocolVersion":1}""")
+        fake3.reply(fake3.sent.receive(), """{"sessionId":"rm-3","configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"m-a","options":[{"value":"m-a"},{"value":"m-b"}]}
+        ]}""")
+        val prompt3 = fake3.sent.receive()
+        assertEquals(JsonPrimitive("session/prompt"), prompt3["method"])
+        state.value = state.value.copy(
+            profileConfigOverrides = mapOf("p" to AcpBookRouteConfig(route, mapOf("model" to modelA, "concise" to concise)))
+        )
+        assertTrue(result3.isActive)
+        state.value = state.value.copy(
+            profileConfigOverrides = mapOf("p" to AcpBookRouteConfig(route, mapOf("model" to modelB, "concise" to concise)))
+        )
+        assertTrue(result3.await().isFailure)
+        assertFalse(fake3.isOpen)
+    } }
 }

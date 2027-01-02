@@ -35,4 +35,12 @@
     <string name="acp_local_progress">把这本书的阅读进度和笔记、批注数量发给当前智能体？</string>
     <string name="acp_local_secure">只能通过安全连接查阅更多内容。请在「AI 服务」换用 HTTPS、WSS 或本机连接。</string>
     <string name="acp_recap_ahead">原有梗概覆盖到更靠后的章节。这次回读不会覆盖它。</string>
+    <string name="acp_task_submodel_title">Agent 子模型</string>
+    <string name="acp_task_submodel_agent_default_named">跟随 Agent 默认（%1$s）</string>
+    <string name="acp_task_submodel_loading">正在获取 Agent 可用模型…</string>
+    <string name="acp_task_submodel_refresh">刷新模型列表</string>
+    <string name="acp_task_submodel_retry">重试获取模型</string>
+    <string name="acp_task_submodel_none">这个 Agent 没有提供可选模型，将使用它的默认模型。</string>
+    <string name="acp_task_submodel_unavailable">已选子模型在当前 Agent 中不可用，请重新选择或改回跟随默认。</string>
+    <string name="acp_task_submodel_clear">改回跟随默认</string>
 </resources>

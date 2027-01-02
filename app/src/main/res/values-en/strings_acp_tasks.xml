@@ -35,4 +35,12 @@
     <string name="acp_local_progress">Share this book’s reading progress and counts of notes and annotations with this agent?</string>
     <string name="acp_local_secure">To share additional content, use HTTPS, WSS or a loopback connection in AI Services.</string>
     <string name="acp_recap_ahead">Your saved recap covers a later reading position. It was not replaced during this reread.</string>
+    <string name="acp_task_submodel_title">Agent model</string>
+    <string name="acp_task_submodel_agent_default_named">Agent default (%1$s)</string>
+    <string name="acp_task_submodel_loading">Loading available agent models…</string>
+    <string name="acp_task_submodel_refresh">Refresh models</string>
+    <string name="acp_task_submodel_retry">Retry loading models</string>
+    <string name="acp_task_submodel_none">This agent does not expose selectable models and will use its default model.</string>
+    <string name="acp_task_submodel_unavailable">The selected sub-model is unavailable on this agent. Choose another model or follow default.</string>
+    <string name="acp_task_submodel_clear">Use default model</string>
 </resources>
