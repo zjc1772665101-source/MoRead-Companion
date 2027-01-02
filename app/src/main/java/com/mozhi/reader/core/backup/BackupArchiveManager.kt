@@ -476,12 +476,18 @@ object BackupRestoreBootstrap {
     // This marker follows the staged directory across its atomic commit and is never acted
     // on during rollback. The WorkRequest stays queued; it rechecks restored rows from zero.
     private const val RESET_MAP_CURSORS = ".reset-map-cursors"
+    private const val RESET_ACP_BOOK_STATE = ".reset-acp-book-state"
 
     private fun finishCommitted(context: Context, applied: File, legacy: File): Boolean {
         val pending = File(applied, RESET_MAP_CURSORS)
         if (pending.exists()) {
             check(context.getSharedPreferences(BookMapWorker.CURSOR_PREFS, Context.MODE_PRIVATE).edit().clear().commit())
             check(pending.delete())
+        }
+        val pendingAcp = File(applied, RESET_ACP_BOOK_STATE)
+        if (pendingAcp.exists()) {
+            com.mozhi.reader.core.acp.AcpRepository.clearBookScopedStateOnDisk(context)
+            check(pendingAcp.delete())
         }
         return (!legacy.exists() || legacy.delete()) && applied.deleteRecursively()
     }
@@ -542,6 +548,8 @@ object BackupRestoreBootstrap {
             AiTask.restoreSettings(context, BackupArchiveManager.readTaskSettings(prepared))
             val pending = File(prepared, RESET_MAP_CURSORS)
             check(pending.isFile || pending.createNewFile())
+            val pendingAcp = File(prepared, RESET_ACP_BOOK_STATE)
+            check(pendingAcp.isFile || pendingAcp.createNewFile())
             move(prepared, applied)
         } catch (error: Exception) {
             rollback(context, slots, journal)

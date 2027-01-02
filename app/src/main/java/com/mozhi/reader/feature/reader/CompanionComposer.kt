@@ -95,7 +95,7 @@ internal fun CompanionComposer(
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         AnimatedVisibility(
-            visible = panelExpanded,
+            visible = actions.isNotEmpty() && panelExpanded,
             enter = expandVertically(tween(180)) + fadeIn(tween(140)),
             exit = shrinkVertically(tween(160)) + fadeOut(tween(100))
         ) {
@@ -126,17 +126,19 @@ internal fun CompanionComposer(
             onSend = onSend,
             onStop = onStop,
             inputEnabled = inputEnabled,
-            leading = {
-                ComposerRoundAction(
-                    icon = Icons.Outlined.Add,
-                    description = if (panelExpanded) "收起更多输入" else "更多输入",
-                    tint = palette.onBackground,
-                    background = palette.onBackground.copy(alpha = if (palette.isDark) 0.10f else 0.06f),
-                    border = Color.Transparent,
-                    iconSize = 20.dp,
-                    iconModifier = Modifier.rotate(plusRotation),
-                    onClick = { panelExpanded = !panelExpanded }
-                )
+            leading = if (actions.isEmpty()) null else {
+                {
+                    ComposerRoundAction(
+                        icon = Icons.Outlined.Add,
+                        description = if (panelExpanded) "收起更多输入" else "更多输入",
+                        tint = palette.onBackground,
+                        background = palette.onBackground.copy(alpha = if (palette.isDark) 0.10f else 0.06f),
+                        border = Color.Transparent,
+                        iconSize = 20.dp,
+                        iconModifier = Modifier.rotate(plusRotation),
+                        onClick = { panelExpanded = !panelExpanded }
+                    )
+                }
             }
         )
     }

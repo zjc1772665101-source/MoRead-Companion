@@ -28,6 +28,7 @@ class AcpReaderRunnerTest {
         override val incomingFrames = inbound.receiveAsFlow()
         override val events = emptyFlow<AcpTransportEvent>()
         override var isOpen = false
+        override var supportsBookLookupV1 = false
         override suspend fun connect() { isOpen = true }
         override suspend fun send(text: String) { sent.send(Json.parseToJsonElement(text).jsonObject) }
         override suspend fun close(code: Int, reason: String) { isOpen = false }
@@ -309,5 +310,97 @@ class AcpReaderRunnerTest {
         assertFalse(remote.isOpen)
         assertTrue(remote.drain().any { it["id"] == JsonPrimitive(202) &&
             it["result"]?.jsonObject?.get("outcome")?.jsonObject?.get("outcome") == JsonPrimitive("cancelled") })
+    }
+
+    @Test fun ordinarySessionSendsEmptyMcpServersAndExcessiveThoughtAborts() = runTest {
+        val f = Fixture(backgroundScope)
+        f.messages[7] = listOf(message(1, 7, "user", "hi", 0, 2))
+        val turn = async { runCatching { f.runner.run("p", 0, 0, identity(), "ctx", guard(0, 2), 1).toList() } }
+        val transport = f.created.receive()
+        val init = transport.sent.receive()
+        transport.response(init, """{"protocolVersion":1}""")
+        val newSession = transport.sent.receive()
+        assertEquals(buildJsonObject { put("mcpServers", JsonArray(emptyList())) }, newSession["params"])
+        transport.response(newSession, """{"sessionId":"ordinary"}""")
+        val prompt = transport.sent.receive()
+        transport.update("ordinary", """{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"${"t".repeat(AcpTaskFormat.MAX_OUTPUT + 10)}"}}""")
+        transport.response(prompt, """{"stopReason":"end_turn"}""")
+        assertEquals("resource:${R.string.acp_task_output_long}", turn.await().exceptionOrNull()?.message)
+        assertFalse(transport.isOpen)
+    }
+
+    @Test fun dynamicBookToolsExcludeOrdinaryMultiTurnHostTools() = runTest {
+        val f = Fixture(backgroundScope)
+        val expectedGrant = AcpBookLookupGrant("p", "c", 0, 0)
+        f.saved.value = f.saved.value.copy(bookLookupGrants = mapOf(11L to expectedGrant))
+        val searchTool = object : com.mozhi.reader.ai.agent.AgentTool {
+            override val displayName = "search_book"
+            override val spec = com.mozhi.reader.ai.client.ToolSpec("search_book", "search",
+                Json.parseToJsonElement("""{"type":"object","properties":{"query":{"type":"string"}}}""").jsonObject)
+            override suspend fun execute(arguments: JsonObject) = com.mozhi.reader.ai.agent.ToolResult.Success("ok")
+        }
+        val notesTool = object : com.mozhi.reader.ai.agent.AgentTool {
+            override val displayName = "list_notes"
+            override val spec = com.mozhi.reader.ai.client.ToolSpec("list_notes", "notes",
+                Json.parseToJsonElement("""{"type":"object","properties":{}}""").jsonObject)
+            override suspend fun execute(arguments: JsonObject) = com.mozhi.reader.ai.agent.ToolResult.Success("note")
+        }
+        val readerToolset = mockk<com.mozhi.reader.ai.agent.ReaderToolset>()
+        every {
+            readerToolset.forBook(11L, 2L, 7L, any(), any(), any(), any(), any(), any())
+        } returns listOf(searchTool)
+        val access = AcpReaderBookAccess.fromSelection(readerToolset, 11L, 2L, 7L, guard(0, 2), setOf("search_book")) {}
+        f.messages[7] = listOf(message(1, 7, "user", "where?", 0, 2))
+        f.runner.transportFactory = { _, _ ->
+            Transport().also { it.supportsBookLookupV1 = true; f.transports += it; f.created.trySend(it) }
+        }
+        val turn = async {
+            f.runner.run("p", 0, 0, identity(), "ctx", guard(0, 2), 1,
+                bookAccess = access, hostTools = listOf(notesTool, searchTool)).toList()
+        }
+        val transport = f.created.receive()
+        transport.response(transport.sent.receive(), """{"protocolVersion":1}""")
+        val prepare = transport.sent.receive()
+        assertEquals(JsonPrimitive("_mozhi/book-tools/prepare"), prepare["method"])
+        transport.response(prepare, """{"version":1,"names":["search_book"]}""")
+        val newSession = transport.sent.receive()
+        assertEquals(JsonPrimitive("session/new"), newSession["method"])
+        transport.response(newSession, """{"sessionId":"dynamic"}""")
+        val prompt = transport.sent.receive()
+        val body = promptText(prompt)
+        assertFalse(body.contains("list_notes"))
+        assertTrue(body.contains("Enabled read-only lookups for this turn: search_book"))
+        transport.finish(prompt, "dynamic", "Answer from book")
+        turn.await()
+        assertEquals("Answer from book", f.messages[7]?.last()?.content)
+    }
+
+    @Test fun duplicateTerminalToolNotificationsEmitOnceAndExcessiveNotificationsAbort() = runTest {
+        val f = Fixture(backgroundScope)
+        f.messages[7] = listOf(message(1, 7, "user", "hi", 0, 2))
+        val events = mutableListOf<com.mozhi.reader.ai.agent.AgentEvent>()
+        val dedupTurn = async {
+            f.runner.run("p", 0, 0, identity(), "ctx", guard(0, 2), 1).collect { events += it }
+        }
+        val transport = f.open("dedup")
+        val prompt = transport.sent.receive()
+        transport.update("dedup", """{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Lookup","status":"completed"}""")
+        transport.update("dedup", """{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}""")
+        transport.update("dedup", """{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"failed"}""")
+        transport.finish(prompt, "dedup", "ok")
+        dedupTurn.await()
+        assertEquals(1, events.count { it is com.mozhi.reader.ai.agent.AgentEvent.ToolFinished })
+        f.runner.invalidate(11)
+
+        f.messages[7] = listOf(message(2, 7, "user", "flood", 0, 2))
+        val floodTurn = async { runCatching { f.runner.run("p", 0, 0, identity(), "ctx", guard(0, 2), 2).toList() } }
+        val floodTransport = f.open("flood")
+        val floodPrompt = floodTransport.sent.receive()
+        repeat(MAX_TOOL_NOTIFICATIONS + 1) {
+            floodTransport.update("flood", """{"sessionUpdate":"tool_call_update","toolCallId":"same","status":"completed"}""")
+        }
+        floodTransport.response(floodPrompt, """{"stopReason":"end_turn"}""")
+        assertEquals("resource:${R.string.acp_task_output_long}", floodTurn.await().exceptionOrNull()?.message)
+        assertFalse(floodTransport.isOpen)
     }
 }

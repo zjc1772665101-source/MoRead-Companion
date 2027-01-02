@@ -82,6 +82,10 @@
     <string name="settings_ai_services">AI 服务</string>
     <string name="settings_ai_services_empty">连接模型供应商或 ACP 智能体</string>
     <string name="settings_ai_services_counts">%1$d 个供应商 · %2$d 个模型</string>
+    <string name="settings_ai_services_acp_only">%1$d 个 ACP 智能体</string>
+    <string name="settings_ai_services_all">%1$d 个供应商 · %2$d 个模型 · %3$d 个智能体</string>
+    <string name="acp_settings_counts">%1$d 个连接 · %2$d 个智能体</string>
+    <string name="ai_add_provider">添加模型供应商</string>
     <string name="settings_companion">伴读与联网</string>
     <string name="settings_companion_summary">记忆、多气泡、主动行为与联网</string>
     <string name="settings_section_data">数据管理</string>

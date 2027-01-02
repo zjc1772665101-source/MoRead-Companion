@@ -27,7 +27,14 @@ class RollingSummarizer @Inject constructor(
     /**
      * 为 [conversationId] 推进一次提要。返回 true 表示提要有更新（调用方可据此决定是否重取）。
      */
-    suspend fun refresh(conversationId: Long, expectedAcp: com.mozhi.reader.core.acp.AcpBookRouteKey? = null, requireApi: Boolean = false): Boolean {
+    suspend fun refresh(
+        conversationId: Long,
+        expectedAcp: com.mozhi.reader.core.acp.AcpBookRouteKey? = null,
+        requireApi: Boolean = false,
+        maxMessageId: Long? = null,
+        validateScope: (suspend () -> Boolean)? = null
+    ): Boolean {
+        if (validateScope != null && !validateScope()) return false
         val conversation = chatDao.getConversation(conversationId) ?: return false
         // 固化水位之前的消息已是长期记忆；提要水位必须跟上，否则提要会重复讲已固化的内容。
         RollingSummaryPlanner.watermarkAfterConsolidation(
@@ -39,10 +46,12 @@ class RollingSummarizer @Inject constructor(
 
         val refreshed = chatDao.getConversation(conversationId) ?: return false
         val work = RollingSummaryPlanner.plan(
-            messages = chatDao.getMessages(conversationId),
+            messages = chatDao.getMessages(conversationId)
+                .let { list -> if (maxMessageId != null) list.filter { it.id <= maxMessageId } else list },
             consolidatedThrough = refreshed.memoryConsolidatedThroughMessageId,
             summarizedThrough = refreshed.summarizedThroughMessageId
         ) ?: return false
+        if (validateScope != null && !validateScope()) return false
 
         val resolved = try {
             if (expectedAcp == null) clientFactory.get().forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.ROLLING, requireApi = requireApi)
@@ -54,6 +63,7 @@ class RollingSummarizer @Inject constructor(
             throw error
         }
 
+        if (validateScope != null && !validateScope()) return false
         val summary = try {
             resolved.client.chat(
                 messages = listOf(
@@ -71,6 +81,7 @@ class RollingSummarizer @Inject constructor(
 
         val cleaned = clean(summary)
         if (cleaned.isBlank()) return false
+        if (validateScope != null && !validateScope()) return false
         chatDao.updateRollingSummary(conversationId, cleaned, work.throughMessageId)
         return true
     }

@@ -79,6 +79,10 @@
     <string name="settings_ai_services">AI services</string>
     <string name="settings_ai_services_empty">Connect a model provider or an ACP agent.</string>
     <string name="settings_ai_services_counts">Providers: %1$d · Models: %2$d</string>
+    <string name="settings_ai_services_acp_only">%1$d ACP agents</string>
+    <string name="settings_ai_services_all">Providers: %1$d · Models: %2$d · Agents: %3$d</string>
+    <string name="acp_settings_counts">Connections: %1$d · Agents: %2$d</string>
+    <string name="ai_add_provider">Add model provider</string>
     <string name="settings_companion">Companion &amp; web</string>
     <string name="settings_companion_summary">Memory, multi-bubble replies, proactive behavior and web search</string>
     <string name="settings_section_data">Data</string>

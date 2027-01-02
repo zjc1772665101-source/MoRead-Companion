@@ -345,8 +345,13 @@ class AcpReaderRunner @Inject constructor(
             val answer = StringBuilder()
             val deliberation = StringBuilder()
             val startedTools = mutableSetOf<String>()
+            val finishedTools = mutableSetOf<String>()
+            var toolNotifications = 0
             val roundId = UUID.randomUUID().toString()
-            val available = (hostTools + listOfNotNull(action?.tool)).distinctBy { it.spec.name }
+            // Single-turn dynamic book leases retire on the first prompt response. Only allow
+            // single-shot explicit host actions alongside dynamic lookups so no follow-up prompt is sent.
+            val available = if (remote.dynamicBookTools) listOfNotNull(action?.tool)
+                else (hostTools + listOfNotNull(action?.tool)).distinctBy { it.spec.name }
             val once = mutableSetOf<Int>()
             val journal by lazy { AcpActionReceipts(context,identity.conversationId,
                 (user.clientRoundId ?: user.id.toString()) + "|" + historyFingerprint(listOf(user)),
@@ -464,19 +469,28 @@ class AcpReaderRunner @Inject constructor(
                                             send(AgentEvent.Text(answer.substring(sentChars))); sentChars = answer.length
                                         }
                                     }
-                                    is AcpSessionUpdate.AgentThoughtChunk -> { deliberation.append(update.text); send(AgentEvent.Reasoning(update.text)) }
+                                    is AcpSessionUpdate.AgentThoughtChunk -> {
+                                        if (update.text.length > AcpTaskFormat.MAX_OUTPUT - deliberation.length) throw issue(R.string.acp_task_output_long)
+                                        deliberation.append(update.text); send(AgentEvent.Reasoning(update.text))
+                                    }
                                     is AcpSessionUpdate.ToolCallStarted -> {
+                                        if (++toolNotifications > MAX_TOOL_NOTIFICATIONS) throw issue(R.string.acp_task_output_long)
                                         val name = update.name ?: update.kind ?: update.toolCallId
                                         val title = update.title.ifBlank { name }
+                                        if (update.toolCallId !in startedTools && startedTools.size >= MAX_TOOL_EVENTS) throw issue(R.string.acp_task_output_long)
                                         if (startedTools.add(update.toolCallId)) send(AgentEvent.ToolRun(update.toolCallId, name, title))
-                                        if (update.status in setOf(AcpToolCallStatus.COMPLETED, AcpToolCallStatus.FAILED, AcpToolCallStatus.CANCELLED))
+                                        if (update.status in setOf(AcpToolCallStatus.COMPLETED, AcpToolCallStatus.FAILED, AcpToolCallStatus.CANCELLED) &&
+                                            finishedTools.add(update.toolCallId))
                                             send(AgentEvent.ToolFinished(update.toolCallId, name, title, update.status == AcpToolCallStatus.COMPLETED, ""))
                                     }
                                     is AcpSessionUpdate.ToolCallUpdated -> {
+                                        if (++toolNotifications > MAX_TOOL_NOTIFICATIONS) throw issue(R.string.acp_task_output_long)
                                         val name = update.name ?: update.kind ?: update.toolCallId
                                         val title = update.title?.takeIf(String::isNotBlank) ?: name
+                                        if (update.toolCallId !in startedTools && startedTools.size >= MAX_TOOL_EVENTS) throw issue(R.string.acp_task_output_long)
                                         if (startedTools.add(update.toolCallId)) send(AgentEvent.ToolRun(update.toolCallId, name, title))
-                                        if (update.status in setOf(AcpToolCallStatus.COMPLETED, AcpToolCallStatus.FAILED, AcpToolCallStatus.CANCELLED))
+                                        if (update.status in setOf(AcpToolCallStatus.COMPLETED, AcpToolCallStatus.FAILED, AcpToolCallStatus.CANCELLED) &&
+                                            finishedTools.add(update.toolCallId))
                                             send(AgentEvent.ToolFinished(update.toolCallId, name, title, update.status == AcpToolCallStatus.COMPLETED, ""))
                                     }
                                     else -> Unit
@@ -510,6 +524,7 @@ class AcpReaderRunner @Inject constructor(
                 var firstRequest = true
                 val finalText: String
                 while (true) {
+                if (remote.dynamicBookTools && !firstRequest) throw issue(R.string.acp_task_bad_reply)
                 guard.validate(); validateSource(); validateRoute()
                 if (repository.state.value.overrides(identity.bookId, route.key) != remote.overrides || inheritedEffort(identity.bookId) != remote.inheritedEffort)
                     throw issue(R.string.acp_book_route_changed)
@@ -528,6 +543,7 @@ class AcpReaderRunner @Inject constructor(
                     } else if (firstRequest && blocks != null) client.promptBlocks(remoteId, blocks) else client.prompt(remoteId, nextPrompt)
                 }
                 client.awaitNotifications()
+                if (notificationFailure.isCompleted) throw notificationFailure.await()
                 guard.validate()
                 validateRoute()
                 if (result.string("stopReason") == "cancelled")
@@ -583,6 +599,9 @@ class AcpReaderRunner @Inject constructor(
 }
 
 /** Only text in this conversation and within the captured user-turn boundary. No tool or reasoning rows. */
+internal const val MAX_TOOL_EVENTS = 64
+internal const val MAX_TOOL_NOTIFICATIONS = MAX_TOOL_EVENTS * 4
+
 internal fun safeReaderHistory(messages: List<MessageEntity>, scope: ReadingScope): List<MessageEntity> =
     ReadingTurnHistory.filter(messages, scope).filter { it.role == "user" || (it.role == "assistant" && it.content.isNotBlank()) }
 

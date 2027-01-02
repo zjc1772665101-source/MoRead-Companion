@@ -8,6 +8,8 @@
     <string name="acp_book_lookup_unsupported">可由墨知代查已授权的内容。</string>
     <string name="acp_companion_remote_config">远端模型与参数</string>
     <string name="acp_companion_boolean_summary">%1$s（%2$s）</string>
+    <string name="acp_switch_on">已开启</string>
+    <string name="acp_switch_off">已关闭</string>
     <string name="acp_library_context_mode">只用所选书籍已读范围内的内容。书架整理先给预览，确认后才生效。</string>
     <string name="acp_library_route_changed">ACP 连接或书库伴读引擎已变更，本轮已中止。</string>
     <string name="acp_library_scope_changed">书籍来源或已读范围已变更，本轮已中止。</string>

@@ -61,33 +61,54 @@ class MemoryConsolidationWorker(
         val marker = inputData.getString(KEY_ACP)
         val receiver = marker?.let { runCatching { kotlinx.serialization.json.Json.decodeFromString(com.mozhi.reader.core.acp.AcpBookRouteKey.serializer(),it) }.getOrNull() }
         if (marker != null && receiver == null) return Result.success()
-        val book = conversation.bookId?.let { entryPoint.libraryRepository().getBook(it) }
-        var requireApi = inputData.getBoolean(KEY_REQUIRE_API, false)
-        if (book != null) {
-            val current = entryPoint.acpRepository().load()
-            requireApi = current.memoryRequiresApi(book.id, requireApi)
-            if ((requireApi && receiver != null) || (receiver == null && current.bookProfile(book.id) != null) ||
-                (receiver != null && current.bookRouteKey(book.id) != receiver)) return Result.success()
-        }
-        if (book != null && (receiver != null || entryPoint.readerSettingsRepository().companionSpoilerProtectionEnabled.first())) {
-            val scope = ReadingScopeResolver.forLiveReader(true, book)
-            val users = entryPoint.chatDao().getMessages(conversationId).filter { it.role == "user" }
-            val outside = users.any { user ->
-                if (user.sourceScopeChapterIndex >= 0 && user.sourceScopeCharOffset >= 0)
-                    !scope.allowsPosition(user.sourceScopeChapterIndex, user.sourceScopeCharOffset)
-                else !scope.contains(ReadingScope.uptoProgress(book))
+        val book = conversation.bookId?.let { entryPoint.libraryRepository().getBook(it) ?: return Result.success() }
+        val capturedRequireApi = inputData.getBoolean(KEY_REQUIRE_API, false)
+        val initialMessages = entryPoint.chatDao().getMessages(conversationId)
+        val maxMessageId = initialMessages.maxOfOrNull { it.id }
+
+        suspend fun validateScope(requireEmbedding: Boolean = false): Boolean {
+            val currentBook = conversation.bookId?.let { entryPoint.libraryRepository().getBook(it) ?: return false }
+            var effectiveRequireApi = capturedRequireApi
+            if (currentBook != null) {
+                val current = entryPoint.acpRepository().load()
+                effectiveRequireApi = current.memoryRequiresApi(currentBook.id, effectiveRequireApi)
+                if ((effectiveRequireApi && receiver != null) || (receiver == null && current.bookProfile(currentBook.id) != null) ||
+                    (receiver != null && current.bookRouteKey(currentBook.id) != receiver)) return false
+                if (requireEmbedding && receiver != null && !entryPoint.bookEmbeddingSettings().isEnabled(currentBook.id)) return false
             }
-            if (outside) return Result.success()
+            if (currentBook != null && (receiver != null || entryPoint.readerSettingsRepository().companionSpoilerProtectionEnabled.first())) {
+                val scope = ReadingScopeResolver.forLiveReader(true, currentBook)
+                val users = entryPoint.chatDao().getMessages(conversationId)
+                    .filter { it.role == "user" && (maxMessageId == null || it.id <= maxMessageId) }
+                val outside = users.any { user ->
+                    if (user.sourceScopeChapterIndex >= 0 && user.sourceScopeCharOffset >= 0)
+                        !scope.allowsPosition(user.sourceScopeChapterIndex, user.sourceScopeCharOffset)
+                    else !scope.contains(ReadingScope.uptoProgress(currentBook))
+                }
+                if (outside) return false
+            }
+            return true
         }
+
+        if (!validateScope()) return Result.success()
+        val requireApi = if (book != null) entryPoint.acpRepository().load().memoryRequiresApi(book.id, capturedRequireApi) else capturedRequireApi
         // 固化在前、提要在后：固化推进的水位会让提要把已成为长期记忆的那段丢掉，
         // 否则同一段内容会既在记忆里又在提要里重复占用上下文。
         val embeddingAllowed = receiver == null || (book != null && entryPoint.bookEmbeddingSettings().isEnabled(book.id))
         val outcome = if (!embeddingAllowed) MemoryConsolidationOutcome.NotReady else entryPoint.memoryConsolidator().consolidateAvailable(
             conversationId = conversationId,
-            forceOnClose = inputData.getBoolean(KEY_FORCE_ON_CLOSE, false), expectedAcp = receiver, requireApi = requireApi
+            forceOnClose = inputData.getBoolean(KEY_FORCE_ON_CLOSE, false),
+            expectedAcp = receiver,
+            requireApi = requireApi,
+            maxMessageId = maxMessageId,
+            validateScope = { validateScope(requireEmbedding = true) }
         )
         // 提要是纯增益：它失败不该让固化的成功结果变成 retry。
-        runCatching { entryPoint.rollingSummarizer().refresh(conversationId,receiver,requireApi) }
+        runCatching {
+            if (validateScope(requireEmbedding = false)) entryPoint.rollingSummarizer().refresh(
+                conversationId, receiver, requireApi, maxMessageId, { validateScope(requireEmbedding = false) }
+            )
+        }
         return when (outcome) {
             is MemoryConsolidationOutcome.Completed,
             MemoryConsolidationOutcome.NotReady,

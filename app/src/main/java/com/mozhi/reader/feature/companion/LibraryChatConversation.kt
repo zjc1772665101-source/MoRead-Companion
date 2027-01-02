@@ -38,7 +38,8 @@ internal fun LibraryChatConversation(
     onOrganize: (String) -> Unit, onInput: (String) -> Unit, onSend: () -> Unit, onStop: () -> Unit,
     isLoading: Boolean, onLocate: (LibraryCitation) -> Unit,
     onEdit: (MessageEntity) -> Unit, onDelete: (MessageEntity) -> Unit,
-    onReroll: (MessageEntity) -> Unit, onBranch: (MessageEntity) -> Unit, onRetry: () -> Unit
+    onReroll: (MessageEntity) -> Unit, onBranch: (MessageEntity) -> Unit, onRetry: () -> Unit,
+    onManageServices: (() -> Unit)? = null
 ) {
     val personaId = if (session.conversation != null) session.conversation.personaId else session.selectedPersonaId ?: catalog.activePersonaId
     val persona = catalog.personas.firstOrNull { it.id == personaId }
@@ -68,7 +69,8 @@ internal fun LibraryChatConversation(
                                 enabled = !session.busy && !messages.reply.running && engine.ready && !engine.changing,
                                 palette = palette, onSelect = onSelectEngine, configSummary = remoteConfigSummary,
                                 onOpenConfig = onOpenConfig.takeIf { engine.route != null },
-                                scopeHint = stringResource(R.string.acp_library_context_mode)
+                                scopeHint = stringResource(R.string.acp_library_context_mode),
+                                onManageServices = onManageServices
                             )
                         }
                     }

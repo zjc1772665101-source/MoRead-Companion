@@ -23,7 +23,8 @@ fun LibraryCompanionScreen(
     onBack: () -> Unit,
     onOpenStats: () -> Unit,
     onLocate: (LocatedLibraryCitation) -> Unit,
-    viewModel: LibraryCompanionViewModel = hiltViewModel()
+    viewModel: LibraryCompanionViewModel = hiltViewModel(),
+    onManageServices: (() -> Unit)? = null
 ) {
     val session by viewModel.session.collectAsStateWithLifecycle()
     val catalog by viewModel.catalog.collectAsStateWithLifecycle()
@@ -99,7 +100,8 @@ fun LibraryCompanionScreen(
             isLoading = session.conversation != null && messages.conversationId != session.conversation?.id,
             onLocate = viewModel::locate,
             onEdit = { editing = it; editText = it.content }, onDelete = { deleting = it },
-            onReroll = { rerolling = it }, onBranch = { viewModel.branchFrom(it.id) }, onRetry = viewModel::retry
+            onReroll = { rerolling = it }, onBranch = { viewModel.branchFrom(it.id) }, onRetry = viewModel::retry,
+            onManageServices = onManageServices
         )
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp))

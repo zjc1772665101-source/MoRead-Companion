@@ -52,4 +52,14 @@ class CompanionOwnershipTest {
         assertEquals("new draft", edited.visibleTo(2))
         assertEquals("draft for one", original.visibleTo(1))
     }
+
+    @Test fun explicitIllustrationSurvivesRetryOnlyWhileRoundAndPromptMatch() {
+        fun msg(content: String, roundId: String?) = com.mozhi.reader.core.database.entity.MessageEntity(
+            id = 1, conversationId = 1, role = "user", content = content, createdAt = 1, clientRoundId = roundId
+        )
+        assertTrue(isExplicitIllustrationTurn(setOf("generate_image"), msg("arbitrary", null)))
+        assertTrue(isExplicitIllustrationTurn(emptySet(), msg("  $ILLUSTRATION_PROMPT  ", "${ILLUSTRATION_ROUND_PREFIX}abc")))
+        assertFalse(isExplicitIllustrationTurn(emptySet(), msg("换成普通闲聊", "${ILLUSTRATION_ROUND_PREFIX}abc")))
+        assertFalse(isExplicitIllustrationTurn(emptySet(), msg(ILLUSTRATION_PROMPT, "normal-round")))
+    }
 }

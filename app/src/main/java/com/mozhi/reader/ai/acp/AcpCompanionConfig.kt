@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.JsonObject
 
 internal suspend fun AcpClient.newSession(route: AcpRepository.RouteSnapshot): JsonObject =
-    if (route.connection.mode == AcpEndpointMode.BRIDGE) newSession()
+    if (route.connection.mode == AcpEndpointMode.BRIDGE) newSession(cwd = null, mcpServers = emptyList())
     else newSession(route.profile.workingDirectory.trim().ifBlank { "/" }, emptyList())
 
 internal suspend fun AcpClient.rejectSetupPermissions() = serverRequests.collect { frame ->
@@ -68,11 +68,55 @@ internal fun List<AcpConfigOption>.updatedBy(update: AcpSessionUpdate): List<Acp
         else -> this
     }
 
-private fun List<AcpConfigOption>.replaceModernConfig(options: List<AcpConfigOption>): List<AcpConfigOption> =
+internal fun List<AcpConfigOption>.replaceModernConfig(options: List<AcpConfigOption>): List<AcpConfigOption> =
     options + filter { legacy ->
         legacy.source != AcpConfigOptionSource.CONFIG_OPTION &&
             options.none { it.id == legacy.id || it.category == legacy.category }
     }
+
+/** Merge a config setter result without dropping unrelated options or fabricating legacy model confirmation. */
+internal fun List<AcpConfigOption>.mergeConfigSetResult(
+    option: AcpConfigOption,
+    requestedValue: String,
+    result: JsonObject
+): Pair<List<AcpConfigOption>, Boolean> {
+    if ("configOptions" in result) {
+        val merged = replaceModernConfig(parseConfigOptionsArray(result["configOptions"]))
+        return merged to true
+    }
+    if ("models" in result && option.source == AcpConfigOptionSource.LEGACY_MODEL) {
+        val modelId = result.obj("models")?.string("currentModelId") ?: result.string("currentModelId")
+        val updated = if (modelId != null) {
+            map { actual ->
+                if (actual.id == option.id && actual.source == option.source && actual.accepts(option.overrideWith(modelId)))
+                    actual.copy(currentValue = modelId)
+                else actual
+            }
+        } else this
+        return updated to (modelId != null)
+    }
+    if ("modes" in result && option.source == AcpConfigOptionSource.LEGACY_MODE) {
+        val modeId = result.obj("modes")?.string("currentModeId") ?: result.string("currentModeId")
+        val effective = modeId ?: requestedValue
+        val updated = map { actual ->
+            if (actual.id == option.id && actual.source == option.source && actual.accepts(option.overrideWith(effective)))
+                actual.copy(currentValue = effective)
+            else actual
+        }
+        return updated to true
+    }
+    val critical = option.overrideWith(requestedValue).isCritical()
+    val confirmed = if (option.source == AcpConfigOptionSource.LEGACY_MODEL)
+        result.obj("models")?.string("currentModelId") ?: result.string("currentModelId")
+    else null
+    val effective = confirmed ?: requestedValue.takeUnless { critical }
+    val updated = map { actual ->
+        if (option == actual && effective != null && actual.accepts(option.overrideWith(effective)))
+            actual.copy(currentValue = effective)
+        else actual
+    }
+    return updated to (!critical || confirmed != null)
+}
 
 internal class AcpRemoteConfig(
     private val client: AcpClient,
@@ -140,21 +184,7 @@ internal class AcpRemoteConfig(
         }
         client.awaitNotifications()
         update { current ->
-            if ("configOptions" in result) {
-                current.replaceModernConfig(parseConfigOptionsArray(result["configOptions"]))
-            } else {
-                // Legacy model setters may return an empty acknowledgement. It does not
-                // identify the effective model; do not manufacture confirmation from it.
-                val confirmed = if (option.source == AcpConfigOptionSource.LEGACY_MODEL)
-                    result.obj("models")?.string("currentModelId") ?: result.string("currentModelId")
-                else null
-                current.map { actual ->
-                    val effective = confirmed ?: value.takeUnless { option.overrideWith(it).isCritical() }
-                    if (option == actual && effective != null && actual.accepts(option.overrideWith(effective)))
-                        actual.copy(currentValue = effective)
-                    else actual
-                }
-            }
+            current.mergeConfigSetResult(option, value, result).first
         }
     }
 }
@@ -178,7 +208,7 @@ internal suspend fun AcpRemoteConfig.applyTaskEffort(value: String?, local: Map<
 }
 
 private val effortIds = setOf("effort", "thought_level", "reasoning", "reasoning_effort", "reasoning_level", "thinking", "thinking_level")
-private fun AcpBookConfigOverride.isCritical(): Boolean =
+internal fun AcpBookConfigOverride.isCritical(): Boolean =
     source == AcpConfigOptionSource.LEGACY_MODEL || category?.lowercase() == "model" || optionId.lowercase() == "model" ||
         category?.lowercase() in effortIds || optionId.lowercase() in effortIds
 

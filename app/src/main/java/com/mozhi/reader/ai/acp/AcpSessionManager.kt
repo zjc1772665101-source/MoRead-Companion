@@ -227,13 +227,13 @@ data class AcpConnectionTestResult(
         } else {
             mutableState.update { AcpSessionReducer.beginHistory(it, remoteSessionId, preserveHistory) }
             try { val result = c.resumeSession(remoteSessionId, sessionCwd, sessionServers); c.awaitNotifications(); if (gen != generation.get() || sessionGen != sessionGeneration.get()) return
-                mutableState.update { AcpSessionReducer.finishHistory(it).copy(configOptions = historyOptions(result, it.configOptions), replayNotice = "Session resumed without replaying history") }
+                mutableState.update { AcpSessionReducer.finishHistory(it, preserveExistingIfEmpty = preserveHistory).copy(configOptions = historyOptions(result, it.configOptions), replayNotice = "Session resumed without replaying history") }
             } catch (e: Exception) { if (gen == generation.get() && sessionGen == sessionGeneration.get()) mutableState.update { it.copy(sessionId = null, isLoadingHistory = false, historyBuffer = emptyList(), errorMessage = "Unable to resume session") }; throw e }
         }
         if (gen == generation.get() && sessionGen == sessionGeneration.get()) record(remoteSessionId)
     }
     fun sendPrompt(text: String): Job {
-        val s = state.value; val c = checkNotNull(client); val id = checkNotNull(s.sessionId); check(!s.isLoadingHistory && !s.isChangingSession && s.connectionStatus == AcpConnectionStatus.CONNECTED && s.turnState != AcpTurnState.STREAMING && s.turnState != AcpTurnState.CANCELLING); require(text.isNotBlank())
+        val s = state.value; val c = checkNotNull(client); val id = checkNotNull(s.sessionId); check(!s.isLoadingHistory && !s.isChangingSession && s.updatingConfigIds.isEmpty() && s.connectionStatus == AcpConnectionStatus.CONNECTED && s.turnState != AcpTurnState.STREAMING && s.turnState != AcpTurnState.CANCELLING); require(text.isNotBlank())
         val gen = generation.get(); val sg = sessionGeneration.get()
         check(mutableState.compareAndSet(s, s.copy(messages = s.messages + AcpMessageItem(role = "user", text = text),
             liveTurn = AcpMessageItem(role = "assistant"), turnState = AcpTurnState.STREAMING)))
@@ -296,7 +296,8 @@ data class AcpConnectionTestResult(
             accepted = actual?.takeIf {
                 generation.get() == gen && sessionGeneration.get() == sessionGen && current.sessionId == id &&
                     current.connectionStatus == AcpConnectionStatus.CONNECTED && !current.isLoadingHistory &&
-                    !current.isChangingSession && current.updatingConfigIds.isEmpty() && it.currentValue != value &&
+                    !current.isChangingSession && current.turnState != AcpTurnState.STREAMING &&
+                    current.turnState != AcpTurnState.CANCELLING && current.updatingConfigIds.isEmpty() && it.currentValue != value &&
                     (if (it.valueType == AcpConfigValueType.BOOLEAN) value in setOf("true", "false") else it.choices.any { choice -> choice.value == value })
             }
             if (accepted != null) current.copy(updatingConfigIds = setOf(option.id)) else current
@@ -309,12 +310,25 @@ data class AcpConnectionTestResult(
                 AcpConfigOptionSource.LEGACY_MODEL -> c.setModel(id, value)
                 AcpConfigOptionSource.LEGACY_MODE -> c.setMode(id, value)
             }
+            c.awaitNotifications()
+            var unconfirmed = false
             mutableState.update { s ->
                 if (!currentRoute(s)) s
-                else if (result.keys.any { it in setOf("configOptions", "models", "modes") })
-                    s.copy(configOptions = parseConfigOptionsFromSessionResult(result))
-                else s.copy(configOptions = s.configOptions.map { if (it.id == actual.id && it.source == actual.source) it.copy(currentValue = value) else it })
+                else {
+                    val (merged, confirmed) = s.configOptions.mergeConfigSetResult(actual, value, result)
+                    val isCritical = actual.overrideWith(value).isCritical()
+                    val valueConfirmed = merged.any { it.id == actual.id && it.source == actual.source && it.currentValue == value }
+                    if (if (isCritical) !valueConfirmed else !confirmed) {
+                        unconfirmed = true
+                        s.copy(configOptions = merged, errorMessage = "Could not change configuration", errorKind = null)
+                    } else s.copy(
+                        configOptions = merged,
+                        errorMessage = s.errorMessage.takeUnless { it == "Could not change configuration" },
+                        errorKind = if (s.errorMessage == "Could not change configuration") null else s.errorKind
+                    )
+                }
             }
+            if (unconfirmed) return
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             mutableState.update { if (currentRoute(it)) it.copy(errorKind = e.acpKind(), errorMessage = "Could not change configuration") else it }

@@ -56,4 +56,17 @@ class BookTextSearchTest {
     fun blankQueryReturnsNothing() {
         assertTrue(searchChapterText(0, "", "正文", "  ").isEmpty())
     }
+
+    @Test
+    fun boundedSearchDistinguishesExactCapFromOverflow() {
+        val exact = "甲".repeat(50)
+        val exactResult = searchChapterTextBounded(0, "测试", exact, "甲")
+        assertEquals(50, exactResult.hits.size)
+        assertTrue(!exactResult.truncated)
+
+        val overflow = "甲".repeat(51)
+        val overflowResult = searchChapterTextBounded(0, "测试", overflow, "甲")
+        assertEquals(50, overflowResult.hits.size)
+        assertTrue(overflowResult.truncated)
+    }
 }

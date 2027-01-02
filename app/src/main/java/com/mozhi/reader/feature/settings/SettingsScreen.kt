@@ -170,7 +170,7 @@ fun SettingsScreen(
                 MoReadRow(
                     icon = Icons.Outlined.Hub,
                     title = stringResource(R.string.settings_ai_services),
-                    subtitle = aiServiceSummary(state.providers.size, state.models.size),
+                    subtitle = aiServiceSummary(state.providers.size, state.models.size, state.taskSources.profiles.size),
                     onClick = onOpenAiServices
                 )
                 MoReadRowDivider()
@@ -233,7 +233,7 @@ fun AiAndCompanionSettingsScreen(
     MoReadSecondaryPage(title = stringResource(R.string.settings_ai_companion_title), onBack = onBack) {
         item {
             MoReadSection(title = stringResource(R.string.settings_ai_services), icon = Icons.Outlined.AutoAwesome, tone = SemanticSlot.AI) {
-                MoReadRow(icon = Icons.Outlined.Hub, title = stringResource(R.string.settings_ai_services), subtitle = aiServiceSummary(state.providers.size, state.models.size), onClick = onOpenAiServices)
+                MoReadRow(icon = Icons.Outlined.Hub, title = stringResource(R.string.settings_ai_services), subtitle = aiServiceSummary(state.providers.size, state.models.size, state.taskSources.profiles.size), onClick = onOpenAiServices)
                 MoReadRowDivider()
                 MoReadRow(icon = Icons.Outlined.Language, title = stringResource(R.string.settings_web_search), subtitle = stringResource(R.string.settings_web_search_summary), onClick = onOpenWebSearch)
                 MoReadRowDivider()
@@ -667,11 +667,14 @@ private fun ShelfLayout.labelRes(): Int = when (this) {
     ShelfLayout.LIST -> R.string.shelf_layout_list
 }
 
-/** AI 服务入口行的副标题：没配过就写引导语，配过就报数。 */
+/** AI 服务入口行的副标题：兼容 API 供应商与 ACP 智能体计数，未配置时显示引导语。 */
 @Composable
-private fun aiServiceSummary(providers: Int, models: Int): String =
-    if (providers == 0) stringResource(R.string.settings_ai_services_empty)
-    else stringResource(R.string.settings_ai_services_counts, providers, models)
+private fun aiServiceSummary(providers: Int, models: Int, acpAgents: Int): String = when {
+    providers == 0 && acpAgents == 0 -> stringResource(R.string.settings_ai_services_empty)
+    providers == 0 -> stringResource(R.string.settings_ai_services_acp_only, acpAgents)
+    acpAgents == 0 -> stringResource(R.string.settings_ai_services_counts, providers, models)
+    else -> stringResource(R.string.settings_ai_services_all, providers, models, acpAgents)
+}
 
 /** 一个外观维度：小标题 + 一行说明 + 分段选择。 */
 @Composable

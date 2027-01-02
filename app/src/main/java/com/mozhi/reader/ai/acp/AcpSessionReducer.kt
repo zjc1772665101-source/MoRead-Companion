@@ -24,15 +24,24 @@ object AcpSessionReducer {
             historyBuffer = emptyList(), historyTitle = null, liveTurn = null, turnState = AcpTurnState.IDLE,
             pendingPermissions = emptyList(), replayNotice = null, errorMessage = null, configOptions = emptyList(),
             updatingConfigIds = emptySet())
-    fun finishHistory(state: AcpSessionUiState) = state.copy(messages = state.historyBuffer, sessionTitle = state.historyTitle,
-        historyBuffer = emptyList(), historyTitle = null, isLoadingHistory = false, liveTurn = null)
+    fun finishHistory(state: AcpSessionUiState, preserveExistingIfEmpty: Boolean = false): AcpSessionUiState {
+        val keepExisting = preserveExistingIfEmpty && state.historyBuffer.isEmpty()
+        return state.copy(
+            messages = if (keepExisting) state.messages else state.historyBuffer,
+            sessionTitle = if (keepExisting) (state.historyTitle ?: state.sessionTitle) else state.historyTitle,
+            historyBuffer = emptyList(),
+            historyTitle = null,
+            isLoadingHistory = false,
+            liveTurn = null
+        )
+    }
     fun interrupt(state: AcpSessionUiState, cancelled: Boolean = false): AcpSessionUiState {
         val turn = state.liveTurn?.copy(isInterrupted = !cancelled, stopReason = if (cancelled) "cancelled" else "interrupted")
         return state.copy(messages = state.messages + listOfNotNull(turn), liveTurn = null, turnState = if (cancelled || (turn == null && state.turnState == AcpTurnState.IDLE)) AcpTurnState.IDLE else AcpTurnState.INTERRUPTED, pendingPermissions = emptyList())
     }
     fun update(state: AcpSessionUiState, sessionId: String, update: AcpSessionUpdate): AcpSessionUiState {
         if (state.sessionId != sessionId) return state
-        if (update is AcpSessionUpdate.ConfigOptionsUpdate) return state.copy(configOptions = update.configOptions)
+        if (update is AcpSessionUpdate.ConfigOptionsUpdate) return state.copy(configOptions = state.configOptions.replaceModernConfig(update.configOptions))
         if (update is AcpSessionUpdate.AvailableCommandsUpdate) return state.copy(availableCommands = update.commands)
         if (update is AcpSessionUpdate.SessionInfoUpdate) return if (state.isLoadingHistory) {
             state.copy(historyTitle = update.title ?: state.historyTitle)

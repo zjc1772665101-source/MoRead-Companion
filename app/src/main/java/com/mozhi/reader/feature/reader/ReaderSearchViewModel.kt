@@ -43,7 +43,13 @@ private class ReaderSearchIdentity(
 /** 书内关键词搜索：逐章扫描、边扫边出结果；新查询取消旧任务。 */
 @HiltViewModel
 class ReaderSearchViewModel internal constructor(
-    private val scanBook: ReaderSearchScan
+    private val scanBookFull: suspend (
+        bookId: Long,
+        mode: ChineseConversionMode,
+        query: String,
+        publish: (List<BookSearchHit>) -> Boolean,
+        onTruncated: () -> Unit
+    ) -> Int
 ) : ViewModel() {
 
     @Inject
@@ -53,7 +59,7 @@ class ReaderSearchViewModel internal constructor(
         chapterPresenter: ChineseChapterPresenter,
         chineseTextConverter: ChineseTextConverter
     ) : this(
-        scanBook = { bookId, mode, query, publish ->
+        scanBookFull = { bookId, mode, query, publish, onTruncated ->
             val chapters = libraryRepository.getChapters(bookId)
             var unreadable = 0
             for (chapter in chapters) {
@@ -69,24 +75,29 @@ class ReaderSearchViewModel internal constructor(
                 val layout = readSearchLayout(mode) {
                     layoutStore.readChapter(bookId, chapter.chapterIndex)
                 }
-                val hits = withContext(Dispatchers.Default) {
+                val result = withContext(Dispatchers.Default) {
                     val body = chapterPresenter.present(
                         body = raw,
                         layout = layout,
                         images = emptyList(),
                         mode = mode
                     ).body
-                    searchChapterText(
+                    searchChapterTextBounded(
                         chapterIndex = chapter.chapterIndex,
                         chapterTitle = chineseTextConverter.convert(chapter.title, mode),
                         body = body,
                         query = query
                     )
                 }
-                if (hits.isNotEmpty() && !publish(hits)) break
+                if (result.truncated) onTruncated()
+                if (result.hits.isNotEmpty() && !publish(result.hits)) break
             }
             unreadable
         }
+    )
+
+    internal constructor(scanBook: ReaderSearchScan) : this(
+        scanBookFull = { bookId, mode, query, publish, _ -> scanBook(bookId, mode, query, publish) }
     )
 
     private val _uiState = MutableStateFlow(ReaderSearchUiState())
@@ -117,17 +128,30 @@ class ReaderSearchViewModel internal constructor(
         _uiState.value = _uiState.value.copy(isSearching = true)
         searchJob = viewModelScope.launch {
             val incomplete = try {
-                scanBook(identity.bookId, identity.mode, identity.query) { hits ->
-                    if (activeScan !== identity) {
-                        false
-                    } else {
-                        val current = _uiState.value
-                        val batch = hits.take(MAX_TOTAL_HITS - current.hits.size)
-                        val limited = current.hits.size + batch.size >= MAX_TOTAL_HITS
-                        _uiState.value = current.copy(hits = current.hits + batch, limited = limited)
-                        !limited
+                scanBookFull(
+                    identity.bookId,
+                    identity.mode,
+                    identity.query,
+                    { hits ->
+                        if (activeScan !== identity) {
+                            false
+                        } else {
+                            val current = _uiState.value
+                            val batch = hits.take(MAX_TOTAL_HITS - current.hits.size)
+                            val reachedGlobalCap = current.hits.size + batch.size >= MAX_TOTAL_HITS
+                            _uiState.value = current.copy(
+                                hits = current.hits + batch,
+                                limited = current.limited || reachedGlobalCap
+                            )
+                            !reachedGlobalCap
+                        }
+                    },
+                    {
+                        if (activeScan === identity) {
+                            _uiState.value = _uiState.value.copy(limited = true)
+                        }
                     }
-                } > 0
+                ) > 0
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

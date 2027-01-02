@@ -95,9 +95,13 @@ internal fun AiServiceContent(
     MoReadSecondaryPage(title = stringResource(R.string.settings_ai_services), subtitle = stringResource(R.string.ai_services_connection_hint), onBack = onBack,
         actions = { IconButton(onClick = { addService = true }) { Icon(Icons.Outlined.Add, stringResource(R.string.ai_add_service)) } }) {
         item {
+            val connectionCount = state.taskSources.connectionNames.size
+            val profileCount = state.taskSources.profiles.size
             com.mozhi.reader.ui.components.MoReadRow(
                 title = stringResource(R.string.acp_settings_title),
-                subtitle = stringResource(R.string.acp_settings_summary),
+                subtitle = if (connectionCount == 0 && profileCount == 0)
+                    stringResource(R.string.acp_settings_summary)
+                else stringResource(R.string.acp_settings_counts, connectionCount, profileCount),
                 icon = Icons.Outlined.AutoAwesome, onClick = onOpenAcpConnections
             )
         }
@@ -116,7 +120,7 @@ internal fun AiServiceContent(
         items(state.providers, key = { "provider-${it.id}" }) { provider ->
             ProviderRow(provider, modelsByProvider[provider.id].orEmpty()) { onOpenProvider(provider.id) }
         }
-        item { DashedAddRow(label = stringResource(R.string.ai_add_service), onClick = { addService = true }) }
+        item { DashedAddRow(label = stringResource(R.string.ai_add_provider), onClick = { onOpenProvider(0) }) }
         item { ModelAssignmentCard(state, onAssign) }
         item {
             Text(stringResource(R.string.ai_hint),

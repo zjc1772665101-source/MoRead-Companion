@@ -11,6 +11,11 @@ data class BookSearchHit(
     val matchLength: Int
 )
 
+data class ChapterSearchResult(
+    val hits: List<BookSearchHit>,
+    val truncated: Boolean
+)
+
 /**
  * 单章逐词扫描（忽略大小写）；每章命中上限防止「的」之类的词把结果撑爆。
  * 摘要窗口取命中前后各 [SNIPPET_RADIUS] 个字符，换行折叠成空格。
@@ -21,14 +26,28 @@ fun searchChapterText(
     body: String,
     query: String,
     maxHitsPerChapter: Int = MAX_HITS_PER_CHAPTER
-): List<BookSearchHit> {
+): List<BookSearchHit> = searchChapterTextBounded(chapterIndex, chapterTitle, body, query, maxHitsPerChapter).hits
+
+/** Like [searchChapterText], also probing one extra match so exact-limit chapters are not misflagged. */
+fun searchChapterTextBounded(
+    chapterIndex: Int,
+    chapterTitle: String,
+    body: String,
+    query: String,
+    maxHitsPerChapter: Int = MAX_HITS_PER_CHAPTER
+): ChapterSearchResult {
     val clean = query.trim()
-    if (clean.isEmpty() || body.isEmpty()) return emptyList()
+    if (clean.isEmpty() || body.isEmpty() || maxHitsPerChapter <= 0) return ChapterSearchResult(emptyList(), false)
     val hits = mutableListOf<BookSearchHit>()
     var from = 0
-    while (hits.size < maxHitsPerChapter) {
+    var truncated = false
+    while (true) {
         val found = body.indexOf(clean, from, ignoreCase = true)
         if (found < 0) break
+        if (hits.size >= maxHitsPerChapter) {
+            truncated = true
+            break
+        }
         val snippetStart = (found - SNIPPET_RADIUS).coerceAtLeast(0)
         val snippetEnd = (found + clean.length + SNIPPET_RADIUS).coerceAtMost(body.length)
         val snippet = body.substring(snippetStart, snippetEnd)
@@ -44,7 +63,7 @@ fun searchChapterText(
         )
         from = found + clean.length.coerceAtLeast(1)
     }
-    return hits
+    return ChapterSearchResult(hits, truncated)
 }
 
 const val SNIPPET_RADIUS = 30

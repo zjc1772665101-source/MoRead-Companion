@@ -129,7 +129,7 @@ class AcpLibraryRunnerTest {
             socket.response(init, """{"protocolVersion":1}""")
             val new = socket.sent.receive()
             assertEquals(JsonPrimitive("session/new"), new["method"])
-            assertEquals(JsonObject(emptyMap()), new["params"])
+            assertEquals(buildJsonObject { put("mcpServers", JsonArray(emptyList())) }, new["params"])
             socket.response(new, """{"sessionId":"$id"$options}""")
             return socket
         }

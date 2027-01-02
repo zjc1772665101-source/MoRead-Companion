@@ -144,8 +144,14 @@ class MemoryConsolidator @Inject constructor(
     suspend fun consolidateAvailable(
         conversationId: Long,
         forceOnClose: Boolean = false,
-        expectedAcp: com.mozhi.reader.core.acp.AcpBookRouteKey? = null, requireApi: Boolean = false
+        expectedAcp: com.mozhi.reader.core.acp.AcpBookRouteKey? = null,
+        requireApi: Boolean = false,
+        maxMessageId: Long? = null,
+        validateScope: (suspend () -> Boolean)? = null
     ): MemoryConsolidationOutcome {
+        if (validateScope != null && !validateScope()) {
+            return MemoryConsolidationOutcome.Skipped("单书路由或阅读范围已变更")
+        }
         val memorySettings = settingsRepository.companionMemorySettings.first()
         if (!memorySettings.longTermEnabled) {
             return MemoryConsolidationOutcome.Skipped("长期记忆已关闭")
@@ -159,8 +165,10 @@ class MemoryConsolidator @Inject constructor(
             return MemoryConsolidationOutcome.Skipped("该角色已关闭长期记忆")
         }
         var watermark = conversation.memoryConsolidatedThroughMessageId
+        suspend fun boundedMessages() = chatDao.getMessages(conversationId)
+            .let { list -> if (maxMessageId != null) list.filter { it.id <= maxMessageId } else list }
         var batch = MemoryBatchPlanner.plan(
-            chatDao.getMessages(conversationId),
+            boundedMessages(),
             watermark,
             forceOnClose
         ) ?: return MemoryConsolidationOutcome.NotReady
@@ -187,8 +195,11 @@ class MemoryConsolidator @Inject constructor(
         var memories = 0
         return try {
             while (true) {
+                if (validateScope != null && !validateScope()) {
+                    return MemoryConsolidationOutcome.Skipped("单书路由或阅读范围已变更")
+                }
                 if (!VectorQueries.hasMemoryBatch(vectorStore, conversationId, batch.throughMessageId)) {
-                    memories += consolidateBatch(
+                    val count = consolidateBatch(
                         batch = batch,
                         conversationId = conversationId,
                         personaId = personaId,
@@ -197,14 +208,19 @@ class MemoryConsolidator @Inject constructor(
                         memorySettings = memorySettings,
                         cheapClient = cheap.client,
                         cheapOptions = cheap.options,
-                        embedClient = embedding.client
-                    )
+                        embedClient = embedding.client,
+                        validateScope = validateScope
+                    ) ?: return MemoryConsolidationOutcome.Skipped("单书路由或阅读范围已变更")
+                    memories += count
+                }
+                if (validateScope != null && !validateScope()) {
+                    return MemoryConsolidationOutcome.Skipped("单书路由或阅读范围已变更")
                 }
                 chatDao.advanceMemoryConsolidationWatermark(conversationId, batch.throughMessageId)
                 watermark = batch.throughMessageId
                 batches++
                 batch = MemoryBatchPlanner.plan(
-                    chatDao.getMessages(conversationId),
+                    boundedMessages(),
                     watermark,
                     forceOnClose
                 ) ?: break
@@ -217,7 +233,7 @@ class MemoryConsolidator @Inject constructor(
         }
     }
 
-    /** @return 本批新增/更新的记忆条数 */
+    /** @return 本批新增/更新的记忆条数；作用域失效返回 null */
     private suspend fun consolidateBatch(
         batch: MemoryBatch,
         conversationId: Long,
@@ -227,14 +243,18 @@ class MemoryConsolidator @Inject constructor(
         memorySettings: CompanionMemorySettings,
         cheapClient: ChatApiClient,
         cheapOptions: ChatOptions,
-        embedClient: ChatApiClient
-    ): Int {
+        embedClient: ChatApiClient,
+        validateScope: (suspend () -> Boolean)?
+    ): Int? {
+        if (validateScope != null && !validateScope()) return null
         val summaries = summarize(batch, cheapClient, cheapOptions)
         if (summaries.isEmpty()) return 0
+        if (validateScope != null && !validateScope()) return null
 
         val vectors = embedClient.embed(summaries)
         check(vectors.size == summaries.size) { "记忆 embedding 数量与条目数不一致" }
         val conformed = vectors.map(Embeddings::conformToIndex)
+        if (validateScope != null && !validateScope()) return null
 
         // 写入前检索：拿每条候选去找同角色最相似的旧记忆，交给模型判断该新增还是改写。
         val neighbours = conformed.flatMap { vector ->
@@ -257,6 +277,7 @@ class MemoryConsolidator @Inject constructor(
             runCatching { userMaskStore.settings.first().masks.firstOrNull { it.id == id }?.name }
                 .getOrNull()
         }
+        if (validateScope != null && !validateScope()) return null
         val draft = resolveOperations(
             summaries = summaries,
             neighbours = neighbours,
@@ -267,6 +288,7 @@ class MemoryConsolidator @Inject constructor(
             client = cheapClient,
             options = cheapOptions
         )
+        if (validateScope != null && !validateScope()) return null
 
         val operations = draft.operations.ifEmpty {
             // 模型没给出可用操作时退回原行为：全部新增。宁可冗余，不可丢失。
@@ -282,13 +304,15 @@ class MemoryConsolidator @Inject constructor(
             sourceMessageId = batch.throughMessageId,
             maskId = batch.maskId,
             sourceChapterIndex = batch.sourceScope.first,
-            sourceCharOffset = batch.sourceScope.second
-        )
+            sourceCharOffset = batch.sourceScope.second,
+            validateScope = validateScope
+        ) ?: return null
 
         // 画像是角色级全局数据，无法标注 bookId。只有全局会话或用户明确允许跨书时
         // 才更新；否则模型即使误把书中事实写进画像，也会污染其他书的伴读。
         if (batch.maskId == 0L && (bookId == null || memorySettings.crossBookEnabled)) {
             draft.userProfile?.takeIf { it != currentProfile }?.let { profile ->
+                if (validateScope != null && !validateScope()) return null
                 personaDao.updateUserProfile(personaId, profile)
             }
         }
@@ -305,8 +329,9 @@ class MemoryConsolidator @Inject constructor(
         sourceMessageId: Long,
         maskId: Long,
         sourceChapterIndex: Int,
-        sourceCharOffset: Int
-    ): Int {
+        sourceCharOffset: Int,
+        validateScope: (suspend () -> Boolean)?
+    ): Int? {
         val box = vectorStore.boxFor(MemoryEntry::class.java)
         val now = System.currentTimeMillis()
         var written = 0
@@ -387,6 +412,7 @@ class MemoryConsolidator @Inject constructor(
         }
 
         if (needsEmbedding.isNotEmpty()) {
+            if (validateScope != null && !validateScope()) return null
             val texts = needsEmbedding.map { it.second }
             val vectors = runCatching { embedClient.embed(texts) }.getOrNull()
             if (vectors != null && vectors.size == texts.size) {
@@ -401,6 +427,7 @@ class MemoryConsolidator @Inject constructor(
         }
 
         if (additions.isEmpty() && updates.isEmpty() && deletions.isEmpty()) return 0
+        if (validateScope != null && !validateScope()) return null
         vectorStore.runInTx {
             if (deletions.isNotEmpty()) box.removeByIds(deletions)
             if (additions.isNotEmpty()) box.put(additions)

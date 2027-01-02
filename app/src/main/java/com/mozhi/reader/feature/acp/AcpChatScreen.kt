@@ -50,8 +50,10 @@ fun AcpChatScreen(profileId: String?, onBack: () -> Unit, onManage: () -> Unit, 
     LaunchedEffect(profileId, saved.profiles, state.activeProfileId) { vm.initialize(profileId) }
     val agent = saved.profiles.find { it.id == state.activeProfileId }
     val sessionBusy = state.isChangingSession || state.isLoadingHistory || state.connectionStatus == AcpConnectionStatus.CONNECTING
-    val canCreate = state.connectionStatus == AcpConnectionStatus.CONNECTED && !sessionBusy
-    val canConfigure = canCreate && state.sessionId != null && state.configOptions.isNotEmpty()
+    val turnBusy = state.turnState == AcpTurnState.STREAMING || state.turnState == AcpTurnState.CANCELLING
+    val configBusy = state.updatingConfigIds.isNotEmpty()
+    val canCreate = state.connectionStatus == AcpConnectionStatus.CONNECTED && !sessionBusy && !configBusy
+    val canConfigure = canCreate && state.sessionId != null && state.configOptions.isNotEmpty() && !turnBusy
     val canDraft = state.draftScope != null && state.sessionId != null && !sessionBusy
     LaunchedEffect(canConfigure) { if (!canConfigure) showConfig = false }
     val status = stringResource(when {
@@ -107,7 +109,9 @@ fun AcpChatScreen(profileId: String?, onBack: () -> Unit, onManage: () -> Unit, 
                         Button(onClick = onManage) { Text(stringResource(R.string.acp_manage)) }
                     }
                 } else {
-                    if (failed || state.errorMessage != null) {
+                    val showErrorCard = failed || state.errorMessage != null
+                    val errorShowsNewSession = showErrorCard && canCreate && state.sessionId == null
+                    if (showErrorCard) {
                         Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer) {
                             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                             Text(stringResource(when {
@@ -120,7 +124,7 @@ fun AcpChatScreen(profileId: String?, onBack: () -> Unit, onManage: () -> Unit, 
                             }), style = MaterialTheme.typography.bodyMedium)
                             FlowRow {
                                 if (state.activeProfileId != null && state.connectionStatus != AcpConnectionStatus.CONNECTED) TextButton(onClick = vm::reconnect, enabled = !sessionBusy) { Text(stringResource(R.string.acp_reconnect)) }
-                                if (canCreate && state.sessionId == null) TextButton(onClick = vm::newSession) { Text(stringResource(R.string.acp_new_session)) }
+                                if (errorShowsNewSession) TextButton(onClick = vm::newSession) { Text(stringResource(R.string.acp_new_session)) }
                                 TextButton(onClick = vm::clearError) { Text(stringResource(R.string.acp_close)) }
                             }
                         }
@@ -161,7 +165,7 @@ fun AcpChatScreen(profileId: String?, onBack: () -> Unit, onManage: () -> Unit, 
                     LazyColumn(Modifier.weight(1f).fillMaxWidth().nestedScroll(trackReader).testTag("acp-transcript"), state = listState, contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (messages.isEmpty()) item {
-                            if (canCreate && state.sessionId == null)
+                            if (canCreate && state.sessionId == null && !errorShowsNewSession)
                                 TextButton(onClick = vm::newSession) { Text(stringResource(R.string.acp_new_session)) }
                             else Text(stringResource(when {
                                 state.isLoadingHistory -> R.string.acp_loading_history
@@ -201,13 +205,8 @@ fun AcpChatScreen(profileId: String?, onBack: () -> Unit, onManage: () -> Unit, 
                     }
                     if (state.pendingPermissions.isNotEmpty()) Text(stringResource(R.string.acp_waiting_permission), Modifier.padding(horizontal = 16.dp))
                     if (state.turnState == AcpTurnState.CANCELLING) Text(stringResource(R.string.acp_cancelling), Modifier.padding(horizontal = 16.dp))
-                    CompanionComposer(input, { vm.setDraft(state.draftScope, state.sessionId, it) }, emptyList(), {}, listOf(
-                        ComposerAction(Icons.Outlined.Add, stringResource(R.string.acp_new_session), vm::newSession, enabled = canCreate),
-                        ComposerAction(Icons.Outlined.Tune, stringResource(R.string.acp_config), { showConfig = true }, enabled = canConfigure),
-                        ComposerAction(Icons.Outlined.Menu, stringResource(R.string.acp_sessions), { showSessions = true }),
-                        ComposerAction(Icons.Outlined.Refresh, stringResource(R.string.acp_reconnect), vm::reconnect, enabled = state.activeProfileId != null && !sessionBusy && state.connectionStatus != AcpConnectionStatus.CONNECTED),
-                        ComposerAction(Icons.Outlined.Settings, stringResource(R.string.acp_manage), manage)
-                    ), state.turnState == AcpTurnState.STREAMING || state.turnState == AcpTurnState.CANCELLING, palette,
+                    CompanionComposer(input, { vm.setDraft(state.draftScope, state.sessionId, it) }, emptyList(), {}, emptyList(),
+                        turnBusy, palette,
                         onSend = { vm.send(state.draftScope, state.sessionId, input) }, onStop = vm::stop,
                         placeholder = stringResource(if (canDraft) R.string.acp_input else R.string.acp_wait_for_session),
                         enabled = canCreate && canDraft, inputEnabled = canDraft)

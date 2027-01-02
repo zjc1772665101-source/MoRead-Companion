@@ -50,4 +50,50 @@ class AcpCompanionToolsTest {
     runCatching{session.advance(batch("""{"style":"ink","prompt":"one"}"""))}
     assertEquals("Key order is not a different operation",1,tool.actions.size)
  }
+ @Test fun bookReadDisclosureToolsEnforceSharedUtf8BudgetAndCallCap()=runBlocking{
+    val executed = mutableListOf<String>()
+    val searchTool = object : AgentTool {
+        override val displayName = "search_book"
+        override val spec = ToolSpec("search_book", "synthetic search",
+            Json.parseToJsonElement("""{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}""").jsonObject)
+        override suspend fun execute(arguments: JsonObject): ToolResult {
+            val q = arguments["query"]!!.jsonPrimitive.content
+            executed += q
+            return ToolResult.Success(if (q.startsWith("big")) "x".repeat(9_000) else "ok")
+        }
+    }
+    val bigSession = AcpCompanionTools(listOf(searchTool), null, {}, { _, _ -> true }, { _, _, _ -> }, "media", "unavailable", { IllegalArgumentException("bad") })
+    repeat(4) { i ->
+        bigSession.advance("""{"calls":[{"name":"search_book","arguments":{"query":"big$i"}}]}""")
+    }
+    assertEquals("Three 8KB-capped reads exhaust the 24KB shared budget", listOf("big0", "big1", "big2"), executed)
+
+    executed.clear()
+    val countSession = AcpCompanionTools(listOf(searchTool), null, {}, { _, _ -> true }, { _, _, _ -> }, "media", "unavailable", { IllegalArgumentException("bad") })
+    val firstBatch = (0..4).joinToString(prefix = """{"calls":[""", postfix = "]}") { """{"name":"search_book","arguments":{"query":"q$it"}}""" }
+    val secondBatch = (5..9).joinToString(prefix = """{"calls":[""", postfix = "]}") { """{"name":"search_book","arguments":{"query":"q$it"}}""" }
+    countSession.advance(firstBatch)
+    val overflow = countSession.advance(secondBatch)
+    assertTrue(overflow.followup!!.contains("read disclosure budget reached"))
+    assertEquals("Hard cap at 8 executed book read calls", 8, executed.size)
+ }
+ @Test fun failedBookReadCallsStillCountTowardEightCallCap()=runBlocking{
+    val executed = mutableListOf<String>()
+    val failingSearch = object : AgentTool {
+        override val displayName = "search_book"
+        override val spec = ToolSpec("search_book", "synthetic search",
+            Json.parseToJsonElement("""{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}""").jsonObject)
+        override suspend fun execute(arguments: JsonObject): ToolResult {
+            executed += arguments["query"]!!.jsonPrimitive.content
+            return ToolResult.Failure("TEMP", "boom")
+        }
+    }
+    val session = AcpCompanionTools(listOf(failingSearch), null, {}, { _, _ -> true }, { _, _, _ -> }, "media", "unavailable", { IllegalArgumentException("bad") })
+    val firstBatch = (0..4).joinToString(prefix = """{"calls":[""", postfix = "]}") { """{"name":"search_book","arguments":{"query":"f$it"}}""" }
+    val secondBatch = (5..9).joinToString(prefix = """{"calls":[""", postfix = "]}") { """{"name":"search_book","arguments":{"query":"f$it"}}""" }
+    session.advance(firstBatch)
+    val overflow = session.advance(secondBatch)
+    assertTrue(overflow.followup!!.contains("read disclosure budget reached"))
+    assertEquals("Failed book read calls must not bypass the 8-call cap", 8, executed.size)
+ }
 }

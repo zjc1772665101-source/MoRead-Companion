@@ -38,6 +38,14 @@ internal fun SettingsUiState.assignedChat(role: ModelRole): String? {
 }
 
 @Composable
+private fun SettingsUiState.assignedChatLabel(role: ModelRole): String? {
+    taskSources.effective(role, null, assignments)?.let { route ->
+        return taskSources.profiles[route] ?: stringResource(R.string.ai_routing_invalid)
+    }
+    return assignedChat(role)
+}
+
+@Composable
 internal fun BookCompanionStatus(
     vm: BookCompanionViewModel,
     settings: SettingsUiState,
@@ -53,12 +61,12 @@ internal fun BookCompanionStatus(
     val current = book
     val mapId = rememberStoryMapModelId()
     val mapModel = settings.resolvedStoryMapModelName(mapId)
-    val annotationModel = settings.assignedChat(ModelRole.PROACTIVE_ANNOTATION)
+    val annotationModel = settings.assignedChatLabel(ModelRole.PROACTIVE_ANNOTATION)
     val pinned = settings.taskSources.bookOverrides[current?.id]
     val pinnedApi = settings.taskSources.bookApiOverrides[current?.id]
     val chatModel = if (pinnedApi != null) settings.models.firstOrNull { it.id == pinnedApi && it.type == AiModelType.CHAT }?.let { model ->
         settings.providers.firstOrNull { it.id == model.providerId && com.mozhi.reader.ai.provider.ProviderProtocolPolicy.isSupported(it, model) }?.let { model.modelName }
-    } ?: stringResource(R.string.ai_routing_invalid) else if (pinned == null) settings.assignedChat(ModelRole.CHAT) else
+    } ?: stringResource(R.string.ai_routing_invalid) else if (pinned == null) settings.assignedChatLabel(ModelRole.CHAT) else
         settings.taskSources.profiles.entries.firstOrNull { it.key.profileId == pinned }?.value ?: stringResource(R.string.ai_routing_invalid)
     val unassigned = stringResource(R.string.book_companion_model_unassigned)
     val mapSettingsSummary = rememberStoryMapSettingsSummary()

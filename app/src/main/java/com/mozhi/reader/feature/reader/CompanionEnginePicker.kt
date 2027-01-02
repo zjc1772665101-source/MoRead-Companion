@@ -34,8 +34,19 @@ internal fun CompanionEnginePicker(
     var open by remember { mutableStateOf(false) }
     val active = profiles.firstOrNull { it.id == profileId }
     val duplicateNames = remember(profiles) { profiles.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys }
-    fun display(profile: AcpAgentProfile): String = if (profile.name !in duplicateNames) profile.name
-        else listOfNotNull(profile.name, connectionNames[profile.connectionId]?.takeIf { it.isNotBlank() }).joinToString(" · ")
+    val duplicateWithConnection = remember(profiles, connectionNames) {
+        profiles.groupingBy { it.name to connectionNames[it.connectionId].orEmpty() }.eachCount().filterValues { it > 1 }.keys
+    }
+    fun display(profile: AcpAgentProfile): String = when {
+        profile.name !in duplicateNames -> profile.name
+        (profile.name to connectionNames[profile.connectionId].orEmpty()) !in duplicateWithConnection ->
+            listOfNotNull(profile.name, connectionNames[profile.connectionId]?.takeIf { it.isNotBlank() }).joinToString(" · ")
+        else -> listOfNotNull(
+            profile.name,
+            connectionNames[profile.connectionId]?.takeIf { it.isNotBlank() },
+            profile.agentId.takeIf { it.isNotBlank() }
+        ).joinToString(" · ")
+    }
     val standard = stringResource(R.string.acp_book_standard)
     val resolvedGlobal = globalSourceName ?: active?.takeIf { followsGlobal }?.let(::display)
     val followLabel = resolvedGlobal?.let { stringResource(R.string.ai_routing_follow, it) } ?: standard

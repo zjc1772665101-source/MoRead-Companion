@@ -8,6 +8,8 @@
     <string name="acp_book_lookup_unsupported">MoRead can look up the content you allow.</string>
     <string name="acp_companion_remote_config">Remote model and settings</string>
     <string name="acp_companion_boolean_summary">%1$s (%2$s)</string>
+    <string name="acp_switch_on">On</string>
+    <string name="acp_switch_off">Off</string>
     <string name="acp_library_context_mode">Uses only the read portions of the selected books. Shelf changes require a separate confirmation after preview.</string>
     <string name="acp_library_route_changed">The ACP connection or library reading engine changed. This turn was stopped.</string>
     <string name="acp_library_scope_changed">A book source or read range changed. This turn was stopped.</string>

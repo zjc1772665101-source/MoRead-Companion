@@ -8,6 +8,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import com.mozhi.reader.ai.acp.AcpConnectionStatus
+import com.mozhi.reader.ai.acp.AcpTurnState
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -24,7 +25,8 @@ import com.mozhi.reader.ui.components.MoReadBottomSheet
 @Composable
 internal fun AcpConfigSheet(state: AcpSessionUiState, onDismiss: () -> Unit, onSelect: (AcpConfigOption, String) -> Unit) {
     val canChange = state.connectionStatus == AcpConnectionStatus.CONNECTED && state.sessionId != null &&
-        !state.isChangingSession && !state.isLoadingHistory && state.updatingConfigIds.isEmpty()
+        !state.isChangingSession && !state.isLoadingHistory && state.updatingConfigIds.isEmpty() &&
+        state.turnState != AcpTurnState.STREAMING && state.turnState != AcpTurnState.CANCELLING
     AcpConfigOptionsSheet(
         title = stringResource(R.string.acp_config),
         options = state.configOptions,
@@ -107,7 +109,7 @@ internal fun List<AcpConfigOption>.selectedSummary(): String =
         .mapNotNull { option ->
             val selected = option.currentValue ?: return@mapNotNull null
             if (option.valueType == AcpConfigValueType.BOOLEAN) {
-                val label = stringResource(if (selected == "true") R.string.acp_yes else R.string.acp_no)
+                val label = stringResource(if (selected == "true") R.string.acp_switch_on else R.string.acp_switch_off)
                 stringResource(R.string.acp_companion_boolean_summary, option.name, label)
             } else option.choices.find { it.value == selected }?.name ?: selected
         }.take(3).joinToString(" · ")

@@ -132,7 +132,7 @@ class AcpBridgeEndToEndJvmTest {
               } else if (m.method === 'session/list') reply(m.id,{sessions:[{sessionId:'old'}]});
               else if (m.method === 'session/set_config_option') {
                 if ((p.configId === 'flag' && typeof p.value !== 'boolean') || (p.configId === 'model' && typeof p.value !== 'string')) { error(m.id,'Wrong value type'); continue; }
-                reply(m.id,{});
+                reply(m.id, p.configId === 'model' ? {configOptions: options().map(o => o.id === 'model' ? {...o, currentValue: p.value} : o)} : {});
               } else if (m.method === 'session/prompt') {
                 pending = m.id;
                 if (p.prompt?.[0]?.text === 'cancel') { update('agent_thought_chunk',{content:{type:'text',text:'waiting'}}); continue; }

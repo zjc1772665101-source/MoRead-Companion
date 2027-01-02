@@ -133,14 +133,7 @@ class AcpRepository @Inject constructor(
         require(route == AcpBookRouteKey(marker.profileId, marker.connectionId, marker.profileRevision, marker.connectionRevision))
         s.copy(readerSessions = (s.readerSessions + marker).distinct()) to Unit
     }
-    // Directory entries are keyed by a digest, so each task adds O(1) metadata instead of
-    // rewriting every historic session or publishing a state change for every chapter.
-    private val taskMarkerRoot = File(context.noBackupFilesDir, "acp/private-tasks")
-    private fun taskMarker(id: String): File {
-        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(id.toByteArray())
-            .joinToString("") { "%02x".format(it) }
-        return File(File(taskMarkerRoot, hash.take(2)), hash.drop(2))
-    }
+    private fun taskMarker(id: String): File = taskMarkerFile(context, id)
     internal suspend fun markTaskSession(route: AcpBookRouteKey, sessionId: String) = withContext(Dispatchers.IO) {
         require(load().routeKey(route.profileId) == route && sessionId.isNotBlank())
         val f = taskMarker(sessionId)
@@ -191,6 +184,54 @@ class AcpRepository @Inject constructor(
         s.withLookupDecision(book, expected, allow) to Unit
     }
     suspend fun setLastActiveProfileId(profileId: String?) { mutate { s -> s.copy(lastActiveProfileId = profileId) to Unit } }
+
+    companion object {
+        /** Retain device-level connections, agents and library settings while clearing book-ID-scoped grants. */
+        internal fun sanitizeBookStateForRestore(state: AcpPersistedState): AcpPersistedState = state.copy(
+            bookCompanionProfiles = emptyMap(),
+            bookApiModels = emptyMap(),
+            bookLookupGrants = emptyMap(),
+            bookConfigOverrides = emptyMap(),
+            readerSessions = state.readerSessions.filter { it.bookId == ACP_LIBRARY_SESSION_BOOK_ID }
+        )
+
+        // Directory entries are keyed by a digest, so each task adds O(1) metadata instead of
+        // rewriting every historic session or publishing a state change for every chapter.
+        private fun taskMarkerFile(context: Context, id: String): File {
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(id.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+            return File(File(File(context.noBackupFilesDir, "acp/private-tasks"), hash.take(2)), hash.drop(2))
+        }
+
+        internal fun clearBookScopedStateOnDisk(context: Context) {
+            val file = File(context.noBackupFilesDir, "acp/acp_state.json")
+            if (file.isFile) {
+                val json = Json { ignoreUnknownKeys = true }
+                val current = json.decodeFromString<AcpPersistedState>(file.readText())
+                current.readerSessions
+                    .filter { it.bookId != ACP_LIBRARY_SESSION_BOOK_ID && it.remoteSessionId.isNotBlank() }
+                    .forEach { marker ->
+                        val f = taskMarkerFile(context, marker.remoteSessionId)
+                        check(f.parentFile?.mkdirs() == true || f.parentFile?.isDirectory == true)
+                        check(f.createNewFile() || f.isFile)
+                    }
+                val cleaned = sanitizeBookStateForRestore(current)
+                val tmp = File(file.parentFile, "acp_state.json.restore.tmp")
+                tmp.outputStream().bufferedWriter().use { it.write(json.encodeToString(AcpPersistedState.serializer(), cleaned)) }
+                try {
+                    java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                    java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                }
+            }
+            val receipts = File(context.noBackupFilesDir, "acp-action-receipts")
+            if (receipts.exists()) {
+                check(receipts.deleteRecursively() && !receipts.exists()) {
+                    "Failed to clear book-scoped ACP action receipts"
+                }
+            }
+        }
+    }
 }
 
 private fun AcpPersistedState.pruneConfigOverrides() = copy(

@@ -366,4 +366,145 @@ class AcpSessionManagerTest {
         secondFake.update("s", """{"sessionUpdate":"config_option_update","configOptions":[{"id":"flag","type":"boolean","currentValue":false}]}"""); runCurrent()
         assertEquals("false", second.state.value.configOptions.single().currentValue); second.disconnect()
     }
+
+    @Test fun configChangesAndSendPromptAreMutuallyExclusiveAndPartialModelsKeepOtherOptions() = runTest {
+        val fake = Fake()
+        val (manager, start) = manager(fake, AcpEndpointMode.BRIDGE, "{}")
+        fake.reply(fake.sent.receive(), """{"sessionId":"one","models":{"currentModelId":"a","availableModels":[{"modelId":"a"},{"modelId":"b"}]},"modes":{"currentModeId":"ask","availableModes":[{"id":"ask","name":"Ask"},{"id":"plan","name":"Plan"}]}}""")
+        start.await()
+
+        val modelOpt = manager.state.value.configOptions.first { it.id == "model" }
+        val modeOpt = manager.state.value.configOptions.first { it.id == "mode" }
+        val update = async { manager.updateConfigOption(modelOpt, "b") }
+        val setModelFrame = fake.sent.receive()
+        assertEquals(JsonPrimitive("session/set_model"), setModelFrame["method"])
+        assertTrue(runCatching { manager.sendPrompt("blocked while changing config") }.isFailure)
+        // Empty ACK on LEGACY_MODEL must not fake confirmation
+        fake.reply(setModelFrame, "{}")
+        update.await()
+        assertEquals("a", manager.state.value.configOptions.first { it.id == "model" }.currentValue)
+        assertEquals("Could not change configuration", manager.state.value.errorMessage)
+        assertTrue(manager.state.value.configOptions.any { it.id == "mode" })
+
+        val confirmed = async { manager.updateConfigOption(modelOpt, "b") }
+        val confirmedFrame = fake.sent.receive()
+        fake.reply(confirmedFrame, """{"models":{"currentModelId":"b","availableModels":[{"modelId":"a"},{"modelId":"b"}]}}""")
+        confirmed.await()
+        assertEquals("b", manager.state.value.configOptions.first { it.id == "model" }.currentValue)
+        assertEquals("ask", manager.state.value.configOptions.first { it.id == "mode" }.currentValue)
+        assertNull(manager.state.value.errorMessage)
+
+        // While streaming, config changes must be blocked
+        manager.sendPrompt("hello")
+        val prompt = fake.sent.receive()
+        manager.updateConfigOption(modeOpt, "plan")
+        assertTrue(fake.sent.tryReceive().isFailure)
+        fake.reply(prompt, """{"stopReason":"end_turn"}""")
+        runCurrent()
+
+        // Modern model config option merges with existing legacy mode and returning {} must not fake confirmation
+        fake.update("one", """{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1"},{"value":"m2"}]},{"id":"effort","type":"select","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}]}""")
+        runCurrent()
+        assertEquals("ask", manager.state.value.configOptions.first { it.id == "mode" }.currentValue)
+        val modernModel = manager.state.value.configOptions.first { it.id == "model" }
+        val modernChange = async { manager.updateConfigOption(modernModel, "m2") }
+        val modernFrame = fake.sent.receive()
+        fake.reply(modernFrame, "{}")
+        modernChange.await()
+        assertEquals("m1", manager.state.value.configOptions.first { it.id == "model" }.currentValue)
+        assertEquals("ask", manager.state.value.configOptions.first { it.id == "mode" }.currentValue)
+        assertEquals("Could not change configuration", manager.state.value.errorMessage)
+
+        // Critical effort option empty ACK must also fail instead of succeeding silently, then clear on confirm
+        manager.clearError()
+        assertNull(manager.state.value.errorMessage)
+        val effortOpt = manager.state.value.configOptions.first { it.id == "effort" }
+        val effortFail = async { manager.updateConfigOption(effortOpt, "high") }
+        fake.reply(fake.sent.receive(), "{}")
+        effortFail.await()
+        assertEquals("low", manager.state.value.configOptions.first { it.id == "effort" }.currentValue)
+        assertEquals("Could not change configuration", manager.state.value.errorMessage)
+        val effortOk = async { manager.updateConfigOption(effortOpt, "high") }
+        fake.reply(fake.sent.receive(), """{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1"},{"value":"m2"}]},{"id":"effort","type":"select","currentValue":"high","options":[{"value":"low"},{"value":"high"}]}]}""")
+        effortOk.await()
+        assertEquals("high", manager.state.value.configOptions.first { it.id == "effort" }.currentValue)
+        assertNull(manager.state.value.errorMessage)
+        manager.disconnect()
+    }
+
+    @Test fun resumeOnlyAgentKeepsExistingMessagesAndTitleWhenReconnectReplaysNothing() = runTest {
+        val fake = Fake()
+        val (manager, start) = manager(fake, AcpEndpointMode.BRIDGE, """{"sessionCapabilities":{"resume":{}}}""", recent = true)
+        val resumeFirst = fake.sent.receive()
+        assertEquals(JsonPrimitive("session/resume"), resumeFirst["method"])
+        fake.reply(resumeFirst)
+        start.await()
+
+        manager.sendPrompt("Keep this prompt")
+        val prompt = fake.sent.receive()
+        fake.update("old", """{"sessionUpdate":"session_info_update","title":"Keep this title"}""")
+        fake.update("old", """{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Keep this answer"}}""")
+        fake.reply(prompt, """{"stopReason":"end_turn"}""")
+        runCurrent()
+        val beforeMessages = manager.state.value.messages
+        assertEquals("Keep this title", manager.state.value.sessionTitle)
+        assertEquals(2, beforeMessages.size)
+
+        val next = Fake()
+        manager.transportFactory = { _, _ -> next }
+        val reconnect = async { manager.selectProfile("p") }
+        next.reply(next.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}""")
+        val resumeAgain = next.sent.receive()
+        assertEquals(JsonPrimitive("session/resume"), resumeAgain["method"])
+        next.reply(resumeAgain, "{}")
+        reconnect.await()
+
+        assertEquals("Keep this title", manager.state.value.sessionTitle)
+        assertEquals(beforeMessages, manager.state.value.messages)
+
+        val titleOnly = Fake()
+        manager.transportFactory = { _, _ -> titleOnly }
+        val reconnectTitle = async { manager.selectProfile("p") }
+        titleOnly.reply(titleOnly.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}""")
+        val resumeTitle = titleOnly.sent.receive()
+        titleOnly.update("old", """{"sessionUpdate":"session_info_update","title":"Updated remote title"}""")
+        titleOnly.reply(resumeTitle, "{}")
+        reconnectTitle.await()
+        assertEquals("Updated remote title", manager.state.value.sessionTitle)
+        assertEquals(beforeMessages, manager.state.value.messages)
+        manager.disconnect()
+    }
+
+    @Test fun restoredPrivateBookSessionsCannotBeListedOrOpenedInFreeChat() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.BRIDGE)
+        val profile = AcpAgentProfile("p", "c", "P", "a")
+        val saved = AcpPersistedState(connections = listOf(connection), profiles = listOf(profile))
+        val repo = mockk<AcpRepository>()
+        coEvery { repo.load() } returns saved
+        coEvery { repo.privateTaskIds(any()) } answers {
+            firstArg<List<String>>().filter { it == "restored-book-session" }.toSet()
+        }
+        coEvery { repo.snapshotRoute("p") } returns AcpRepository.RouteSnapshot(profile, connection, null)
+        every { repo.state } returns MutableStateFlow(saved)
+        coEvery { repo.setLastActiveProfileId(any()) } just Runs
+        coEvery { repo.recordRecentSession(any()) } just Runs
+        val fake = Fake()
+        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk())
+        manager.transportFactory = { _, _ -> fake }
+        val start = async { manager.selectProfile("p") }
+        fake.reply(fake.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}}""")
+        fake.reply(fake.sent.receive(), """{"sessionId":"free"}""")
+        start.await()
+
+        val refresh = async { manager.refreshRemoteSessions() }
+        fake.reply(fake.sent.receive(), """{"sessions":[{"sessionId":"restored-book-session"},{"sessionId":"free"}]}""")
+        refresh.await()
+        assertEquals(listOf("free"), manager.state.value.remoteSessions.map { it.sessionId })
+
+        manager.openSession("restored-book-session")
+        assertEquals("free", manager.state.value.sessionId)
+        assertEquals(AcpErrorKind.RESTORE, manager.state.value.errorKind)
+        assertTrue(fake.sent.tryReceive().isFailure)
+        manager.disconnect()
+    }
 }

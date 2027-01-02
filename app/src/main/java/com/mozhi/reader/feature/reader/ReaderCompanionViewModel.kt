@@ -285,7 +285,7 @@ class ReaderCompanionViewModel @Inject constructor(
     internal val bookEngine = combine(bookId, acpRepository.state, acpLoaded, acpSelecting, apiChoices) { id, saved, loaded, selecting, api ->
         val route = id?.let(saved::lookupRoute)
         BookEngine(id?.let { saved.bookProfile(it) }, saved.profiles, loaded, selecting,
-            id, route, route != null && id != null && saved.bookLookupGrants[id] == route, id?.let(saved::bookRouteKey),
+            id, route, route != null && saved.bookLookupGrants[id] == route, id?.let(saved::bookRouteKey),
             id != null && saved.bookFollowsGlobal(id),
             saved.connections.associate { it.id to it.name }, id?.let { saved.bookApiModels[it] }, api.first,
             saved.globalBook?.let { global ->
@@ -670,9 +670,10 @@ class ReaderCompanionViewModel @Inject constructor(
      */
     fun requestIllustration(sceneQuote: String) {
         sendWithRequiredTools(
-            text = "请为我当前读到的场景画一张插图：先确认我的阅读进度与场景，再调用 generate_image 生成并保存。",
+            text = ILLUSTRATION_PROMPT,
             sceneQuote = sceneQuote,
-            requiredTools = setOf("get_reading_progress", "generate_image")
+            requiredTools = ILLUSTRATION_TOOLS,
+            clientRoundId = ILLUSTRATION_ROUND_PREFIX + java.util.UUID.randomUUID()
         )
     }
 
@@ -864,7 +865,8 @@ class ReaderCompanionViewModel @Inject constructor(
         sceneQuote: String,
         requiredTools: Set<String>,
         attachments: List<PendingAttachment> = emptyList(),
-        composer: CompanionComposerDraft? = null
+        composer: CompanionComposerDraft? = null,
+        clientRoundId: String? = null
     ) {
         val trimmed = text.trim()
         val current = session.value
@@ -917,6 +919,7 @@ class ReaderCompanionViewModel @Inject constructor(
                         maskId = maskId,
                         sourceScopeChapterIndex = readingScope.maxChapterIndex,
                         sourceScopeCharOffset = readingScope.maxCharOffset,
+                        clientRoundId = clientRoundId,
                         uiContextJson = interaction
                     )
                     committed = true
@@ -1265,7 +1268,8 @@ class ReaderCompanionViewModel @Inject constructor(
 
     private data class PreparedTurn(
         val tools: List<AgentTool>, val prompt: String, val guard: ReadingTurnGuard,
-        val plotSummary: Boolean, val acpUserId: Long? = null, val acpSourceRevision: String? = null
+        val plotSummary: Boolean, val acpUserId: Long? = null, val acpSourceRevision: String? = null,
+        val explicitIllustration: Boolean = false
     )
 
     private fun stream(
@@ -1309,11 +1313,16 @@ class ReaderCompanionViewModel @Inject constructor(
                 val acpProfile = chosen.profileId
                 val turnReceiver = if (acpProfile == null) null else acpRepository.state.value.bookRouteKey(book)
                     ?: throw IllegalStateException(acpReaderRunner.message(R.string.acp_book_route_changed))
-                val (tools, systemPrompt, guard, plotSummary, acpUserId, acpSourceRevision) = prepareCompanionContext {
+                val (tools, systemPrompt, guard, plotSummary, acpUserId, acpSourceRevision, explicitIllustration) = prepareCompanionContext {
                     val webSearchEnabled = webSearchSettingsStore.current().enabled
                     val latestUser = chatRepository.getMessages(conversationId).lastOrNull { it.role == "user" }
                     val summary = "save_plot_summary" in requiredTools || PlotSummaryRequest.matches(latestUser?.content.orEmpty())
-                    val requestedTools = if (summary) requiredTools + PlotSummaryRequest.tools else requiredTools
+                    val illustration = isExplicitIllustrationTurn(requiredTools, latestUser)
+                    val requestedTools = buildSet {
+                        addAll(requiredTools)
+                        if (summary) addAll(PlotSummaryRequest.tools)
+                        if (illustration) addAll(ILLUSTRATION_TOOLS)
+                    }
                     suspend fun currentScope(): ReadingScope {
                         val entity = libraryRepository.getBook(book) ?: error("未找到当前书籍")
                         return ReadingScopeResolver.forLiveReader(
@@ -1368,7 +1377,7 @@ class ReaderCompanionViewModel @Inject constructor(
                             chosen.lookup != null) ?: throw IllegalStateException(acpReaderRunner.message(R.string.acp_recap_incomplete)) else null
                         val guidance = if (proof == null) "" else "\n\nEvery chapter up to the reader's position is represented below. Distinguish verified plot from interpretation; include only supported events. For the final, partly read chapter mention only the portion supplied. Save exactly one rolling note about this range.\n" + proof
                         return@prepareCompanionContext PreparedTurn(host, readerContextWithEvidence(prompt, evidence) + guidance,
-                            guard, summary, latestUser.id, sourceRevision)
+                            guard, summary, latestUser.id, sourceRevision, illustration)
                     }
                     val memorySettings = settingsRepository.companionMemorySettings.first()
                     val autonomy = settingsRepository.companionAutonomySettings.first()
@@ -1428,7 +1437,7 @@ class ReaderCompanionViewModel @Inject constructor(
                         )
                     )
                     guard.validate()
-                    PreparedTurn(tools, if (summary) "$systemPrompt\n\n${PlotSummaryRequest.INSTRUCTIONS}" else systemPrompt, guard, summary)
+                    PreparedTurn(tools, if (summary) "$systemPrompt\n\n${PlotSummaryRequest.INSTRUCTIONS}" else systemPrompt, guard, summary, explicitIllustration = illustration)
                 }
                 if (session.value.conversationId != conversationId) return@launch
                 verifyEngine()
@@ -1451,7 +1460,7 @@ class ReaderCompanionViewModel @Inject constructor(
                         systemPrompt, guard, requireNotNull(acpUserId), bookAccess = access,
                         loadAttachments = { raw -> attachmentStore.acpParts(conversationId, raw) },
                         hostTools = tools.filterNot { it.spec.name == "save_plot_summary" && !plotSummary },
-                        action = (if (plotSummary) "save_plot_summary" else "generate_image".takeIf { it in requiredTools })
+                        action = (if (plotSummary) "save_plot_summary" else "generate_image".takeIf { explicitIllustration })
                             ?.let { name -> tools.firstOrNull { it.spec.name == name }
                                 ?: throw IllegalStateException(acpReaderRunner.message(R.string.acp_task_action_unavailable)) }
                             ?.let { tool -> com.mozhi.reader.ai.acp.AcpHostAction(tool) { args ->
@@ -1640,7 +1649,16 @@ class ReaderCompanionViewModel @Inject constructor(
         const val MAX_SPEAK_CHARS = 2_000
         /** 首次揭示前等待引用定位的上限：超时就先显消息，胶囊随后补上。 */
         const val INITIAL_CITATION_LOCATE_MS = 600L
+        val ILLUSTRATION_TOOLS = setOf("get_reading_progress", "generate_image")
     }
 }
+
+internal const val ILLUSTRATION_ROUND_PREFIX = "acp-illustrate:"
+internal const val ILLUSTRATION_PROMPT = "请为我当前读到的场景画一张插图：先确认我的阅读进度与场景，再调用 generate_image 生成并保存。"
+
+internal fun isExplicitIllustrationTurn(requiredTools: Set<String>, latestUser: MessageEntity?): Boolean =
+    "generate_image" in requiredTools ||
+        (latestUser?.clientRoundId?.startsWith(ILLUSTRATION_ROUND_PREFIX) == true &&
+            latestUser.content.trim() == ILLUSTRATION_PROMPT)
 
 private fun runningToolStatus(displayName: String): String = "正在$displayName…"

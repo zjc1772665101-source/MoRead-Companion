@@ -699,7 +699,12 @@ fun MoReadApp(
                 settingsComposable("acp-connections", navController) {
                     com.mozhi.reader.feature.acp.AcpConnectionsScreen(
                         onBack = navController::popBackStack,
-                        onChat = { navController.navigate("acp-chat?profileId=${android.net.Uri.encode(it)}") }
+                        onChat = {
+                            navController.navigate("acp-chat?profileId=${android.net.Uri.encode(it)}") {
+                                popUpTo("acp-chat?profileId={profileId}") { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        }
                     )
                 }
                 pushComposable("acp-chat?profileId={profileId}", arguments = listOf(navArgument("profileId") {
@@ -717,6 +722,7 @@ fun MoReadApp(
                     com.mozhi.reader.feature.companion.LibraryCompanionScreen(
                         onBack = navController::popBackStack,
                         onOpenStats = { navController.navigate("companion-stats") },
+                        onManageServices = { navController.navigate("ai-services") },
                         onLocate = { location ->
                             navController.navigate("reader/${location.bookId}")
                             navController.currentBackStackEntry?.savedStateHandle?.let { handle ->

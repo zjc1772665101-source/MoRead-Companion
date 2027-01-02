@@ -128,4 +128,30 @@ class ReaderSearchViewModelTest {
             Dispatchers.resetMain()
         }
     }
+
+    @Test
+    fun singleChapterTruncationMarksSearchLimitedBelowGlobalCap() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val vm = ReaderSearchViewModel(
+                scanBookFull = { _, _, _, publish, onTruncated ->
+                    onTruncated()
+                    val firstChapter = publish(List(50) { BookSearchHit(0, "cap", it, "A", 0, 1) })
+                    assertTrue(firstChapter)
+                    val secondChapter = publish(listOf(BookSearchHit(1, "next", 0, "A", 0, 1)))
+                    assertTrue(secondChapter)
+                    0
+                }
+            )
+            vm.bind(1, ChineseConversionMode.OFF)
+            vm.search("A")
+            runCurrent()
+            assertEquals(51, vm.uiState.value.hits.size)
+            assertEquals(1, vm.uiState.value.hits.last().chapterIndex)
+            assertTrue(vm.uiState.value.limited)
+            assertTrue(vm.uiState.value.completed)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
 }

@@ -99,4 +99,60 @@ class AcpCompanionConfigRepositoryTest {
         assertTrue(repo.load().bookConfigOverrides.isEmpty())
         assertEquals(two.id, repo.load().bookCompanionProfiles[2])
     }
+
+    @Test fun restoreCleanupRetainsDeviceRoutesAndLibraryOverridesWhileClearingBookStateAndReceipts() = runTest {
+        val repo = repository()
+        val bridge = repo.saveConnection(AcpConnectionConfig("c", "Bridge", "https://bridge.test"))
+        val profile = repo.saveProfile(AcpAgentProfile("p", bridge.id, "Agent", "agent"))
+        repo.setBookCompanionProfile(7, profile.id)
+        repo.setBookCompanionProfile(8, null, apiModelId = 42L)
+        repo.setBookLookup(7, AcpBookLookupGrant(profile.id, bridge.id, 0, 0), allow = true)
+        repo.setBookConfigOverride(7, repo.load().bookRouteKey(7)!!, model)
+        repo.setLibraryCompanionProfile(profile.id)
+        repo.setLibraryConfigOverride(repo.load().libraryRouteKey()!!, toggle)
+        repo.markReaderSession(AcpReaderSessionMarker(profile.id, bridge.id, 0, 0, "book-session", 7))
+        repo.markReaderSession(AcpReaderSessionMarker(profile.id, bridge.id, 0, 0, "library-session", ACP_LIBRARY_SESSION_BOOK_ID))
+        val receiptsDir = java.io.File(folder.root, "acp-action-receipts").apply { mkdirs() }
+        java.io.File(receiptsDir, "receipt.json").writeText("""{"ok":true}""")
+
+        val context = mockk<Context>()
+        every { context.noBackupFilesDir } returns folder.root
+        every { context.getSharedPreferences(any(), any()) } returns mockk(relaxed = true)
+        AcpRepository.clearBookScopedStateOnDisk(context)
+
+        val restoredRepo = repository()
+        val restored = restoredRepo.load()
+        assertEquals(listOf(bridge.id), restored.connections.map { it.id })
+        assertEquals(listOf(profile.id), restored.profiles.map { it.id })
+        assertEquals(profile.id, restored.libraryCompanionProfileId)
+        assertEquals(mapOf(toggle.optionId to toggle), restored.libraryConfigOverrides?.overrides)
+        assertEquals(listOf("library-session"), restored.readerSessions.map { it.remoteSessionId })
+        assertEquals(setOf("book-session"), restoredRepo.privateTaskIds(listOf("book-session", "library-session")))
+        assertTrue(restored.bookCompanionProfiles.isEmpty())
+        assertTrue(restored.bookApiModels.isEmpty())
+        assertTrue(restored.bookLookupGrants.isEmpty())
+        assertTrue(restored.bookConfigOverrides.isEmpty())
+        assertFalse(receiptsDir.exists())
+    }
+
+    @Test fun restoreCleanupThrowsWhenReceiptDeletionFailsAndSucceedsAfterUnlock() = runTest {
+        val receiptsDir = java.io.File(folder.root, "acp-action-receipts").apply { mkdirs() }
+        val receiptFile = java.io.File(receiptsDir, "locked.json").apply { writeText("""{"ok":true}""") }
+        val context = mockk<Context>()
+        every { context.noBackupFilesDir } returns folder.root
+        every { context.getSharedPreferences(any(), any()) } returns mockk(relaxed = true)
+
+        java.io.RandomAccessFile(receiptFile, "rw").use { lock ->
+            val locked = runCatching { AcpRepository.clearBookScopedStateOnDisk(context) }
+            // On Windows, an open handle blocks deletion; on platforms allowing unlink, ensure clean removal.
+            if (receiptFile.exists()) {
+                assertTrue(locked.exceptionOrNull() is IllegalStateException)
+            } else {
+                assertTrue(locked.isSuccess)
+            }
+            lock.channel.force(false)
+        }
+        AcpRepository.clearBookScopedStateOnDisk(context)
+        assertFalse(receiptsDir.exists())
+    }
 }
