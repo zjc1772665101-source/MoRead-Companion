@@ -51,6 +51,7 @@ data class AcpPersistedState(
     val bookCompanionProfiles: Map<Long, String> = emptyMap(),
     val readerSessions: List<AcpReaderSessionMarker> = emptyList(),
     val bookLookupGrants: Map<Long, AcpBookLookupGrant> = emptyMap(),
+    val libraryLookupGrant: AcpBookLookupGrant? = null,
     val bookConfigOverrides: Map<Long, AcpBookRouteConfig> = emptyMap(),
     val libraryCompanionProfileId: String? = null,
     val libraryConfigOverrides: AcpBookRouteConfig? = null,

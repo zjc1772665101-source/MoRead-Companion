@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/AI-BYOK-555" alt="自带模型服务" />
 </p>
 
-**[下载 Android 预览版 APK](https://github.com/zjc1772665101-source/MoRead-Companion/releases/download/v1.6.0-companion.12/MoRead-Companion-1.6.0-companion.12-vc101.apk)** · [版本说明及校验文件](https://github.com/zjc1772665101-source/MoRead-Companion/releases/tag/v1.6.0-companion.12)
+**[下载 Android 预览版 APK](https://github.com/zjc1772665101-source/MoRead-Companion/releases/download/v1.6.0-companion.13/MoRead-Companion-1.6.0-companion.13-vc102.apk)** · [版本说明及校验文件](https://github.com/zjc1772665101-source/MoRead-Companion/releases/tag/v1.6.0-companion.13)
 
 [使用指南](COMPANION.md) · [功能与设计细节](README.zh-CN.md) · [原版项目](https://github.com/ovo066/MoRead)
 
@@ -54,7 +54,7 @@
 
 ## 立即开始
 
-1. 从 [Release](https://github.com/zjc1772665101-source/MoRead-Companion/releases/tag/v1.6.0-companion.12) 下载并安装 APK，手机上的名称为「墨汁 · 共读」。它拥有独立包名，可与原版并存。
+1. 从 [Release](https://github.com/zjc1772665101-source/MoRead-Companion/releases/tag/v1.6.0-companion.13) 下载并安装 APK，手机上的名称为「墨汁 · 共读」。它拥有独立包名，可与原版并存。
 2. 导入一本 TXT 或 EPUB 电子书，配置自己的 AI 服务。
 3. 在阅读页打开 **目录 → 大纲 → 故事地图**，按需整理已读或预处理整本。
 4. 在 AI 主动行为设置中开启随读段评与「读到再聊」，根据喜好调整频率。
@@ -81,7 +81,7 @@
 
 ## 项目状态
 
-当前预览版为 `1.6.0-companion.12`。新增通用 ACP 连接管理与自由聊天、单书 ACP 伴读（智能体全局默认参数同步、仅对本书生效覆盖开关、纯本地防剧透单书记忆召回、受控动态书籍回查与防剧透复核）、跨书/书库 ACP 伴读（按轮独立会话、仅取重点书已读证据、与自由聊天严格隔离），并随仓附带自托管轻量 `acp-bridge` 源码与部署模板。详见[任务与用量指南](docs/ai-task-usage.md)和[功能与设计细节](README.zh-CN.md)。长篇记忆质量、模型表现和耗电会因设备与服务商而异。
+当前预览版为 `1.6.0-companion.13`。在通用 ACP、单书/跨书防剧透记忆与部署模板基础上，升级原生跨书 MCP v2（11 工具白名单）、全入口统一联网工具（单书/书库伴读 API 与 ACP、段评讨论、随读夹批、划词解析/追问、阅读回顾共创）、弱网断线续流与脱敏离线历史缓存、完整 6 档思考强度（`minimal` / `low` / `medium` / `high` / `xhigh` / `max`）、切页后台继续生成、三端后台前台保活与完成通知、整条完整回答复制、问答目录快速跳转、三端 Markdown 一键导出，以及伴读防剧透/防污染/章名防缝合/作者有话说降权/偏移表述优化。详见[任务与用量指南](docs/ai-task-usage.md)和[功能与设计细节](README.zh-CN.md)。长篇记忆质量、模型表现和耗电会因设备与服务商而异。
 
 ## 致谢与许可
 

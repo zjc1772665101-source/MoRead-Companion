@@ -109,3 +109,66 @@ internal fun conversationExportFileName(title: String, fallback: String, stamp: 
     val safe = title.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "").trim().take(40)
     return "${safe.ifBlank { fallback }}-$stamp.md"
 }
+
+/** Extracts a clean copyable full-message text without internal markers or raw citation markup. */
+internal fun wholeCompanionMessageCopyText(
+    rawContent: String,
+    dialect: com.mozhi.reader.ai.companion.CompanionFootnotes.Dialect =
+        com.mozhi.reader.ai.companion.CompanionFootnotes.Dialect.READER
+): String {
+    val footnotes = com.mozhi.reader.ai.companion.CompanionFootnotes.footnotes(rawContent, dialect)
+    val parts = parseCompanionParts(rawContent, multiBubble = false)
+    val cleaned = parts.mapNotNull { part ->
+        val raw = part.text.trim()
+        if (raw.isEmpty()) return@mapNotNull null
+        when (part) {
+            is CompanionBubblePart.Text ->
+                com.mozhi.reader.ai.companion.CompanionFootnotes.render(raw, footnotes, dialect).trim()
+            is CompanionBubblePart.Voice -> raw
+            is CompanionBubblePart.Widget -> raw
+        }.takeIf(String::isNotEmpty)
+    }
+    return cleaned.joinToString("\n\n").ifBlank { rawContent.trim() }
+}
+
+/** Formats a free-chat ACP session into clean Markdown without leaking injected prompts or tokens. */
+internal fun buildAcpConversationMarkdown(
+    title: String,
+    messages: List<com.mozhi.reader.ai.acp.AcpMessageItem>,
+    labels: TranscriptLabels,
+    includeProcess: Boolean,
+    formatTime: (Long) -> String
+): String = buildString {
+    val cleanTitle = com.mozhi.reader.ai.acp.sanitizeAcpSensitiveText(title).trim()
+    append("# ").append(cleanTitle.ifBlank { labels.assistantName }).append("\n\n")
+    labels.subtitle?.let { append("> ").append(it).append('\n') }
+    append("> ").append(labels.exportedLine).append('\n')
+    var lastSpeaker: String? = null
+    messages.forEach { message ->
+        val blocks = buildList {
+            if (message.role == "user") {
+                val cleaned = com.mozhi.reader.ai.acp.sanitizeAcpSensitiveText(message.text).trim()
+                if (cleaned.isNotEmpty()) add(cleaned)
+            } else {
+                if (includeProcess) {
+                    com.mozhi.reader.ai.acp.sanitizeAcpSensitiveText(message.thought).trim().takeIf(String::isNotEmpty)?.let { thought ->
+                        add(quoteBlock("**${labels.reasoning}**\n\n$thought"))
+                    }
+                    val toolNames = message.toolCalls
+                        .map { com.mozhi.reader.ai.acp.sanitizeAcpSensitiveText(it.title.ifBlank { it.name.orEmpty() }).trim() }
+                        .filter(String::isNotEmpty)
+                        .distinct()
+                    if (toolNames.isNotEmpty()) add(quoteBlock(labels.tools(toolNames)))
+                }
+                com.mozhi.reader.ai.acp.sanitizeAcpSensitiveText(message.text).trim().takeIf(String::isNotEmpty)?.let(::add)
+            }
+        }
+        if (blocks.isEmpty()) return@forEach
+        if (message.role != lastSpeaker) {
+            val name = if (message.role == "user") labels.userName else labels.assistantName
+            append("\n---\n\n**").append(name).append("** · ").append(formatTime(message.createdAt)).append('\n')
+            lastSpeaker = message.role
+        }
+        blocks.forEach { append('\n').append(it).append('\n') }
+    }
+}

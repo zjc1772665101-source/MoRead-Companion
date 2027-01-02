@@ -320,14 +320,31 @@ internal fun CompanionChatBubble(
     val context = LocalContext.current
     val style = chatBubbleStyleFor(appearance, fromUser, palette)
     val showTokenUsage = LocalShowCompanionTokenUsage.current
+    val dialect = if (libraryFootnotes != null) CompanionFootnotes.Dialect.LIBRARY else CompanionFootnotes.Dialect.READER
+    val wholeMessageText = remember(message?.content, entry.part.text, dialect) {
+        message?.let { wholeCompanionMessageCopyText(it.content, dialect) } ?: entry.part.text
+    }
+    val copiedWholeLabel = androidx.compose.ui.res.stringResource(com.mozhi.reader.R.string.chat_copied_whole_reply)
+    val copyWholeLabel = androidx.compose.ui.res.stringResource(com.mozhi.reader.R.string.chat_copy_whole_reply)
+    val copyWholeShort = androidx.compose.ui.res.stringResource(com.mozhi.reader.R.string.chat_copy_whole_short)
+    val copyWholeAction: () -> Unit = {
+        clipboard.setText(AnnotatedString(wholeMessageText))
+        Toast.makeText(context, copiedWholeLabel, Toast.LENGTH_SHORT).show()
+    }
     val meta: @Composable () -> Unit = {
         AnimatedVisibility(visible = showActions, enter = fadeIn(), exit = fadeOut()) {
             if (readOnlyActions) {
                 Row {
                     TextButton(onClick = {
-                        clipboard.setText(AnnotatedString(entry.part.text))
+                        clipboard.setText(AnnotatedString(if (entry.hasMultipleParts) entry.part.text else wholeMessageText))
                         showActions = false
                     }) { Text("复制", color = palette.accent) }
+                    if (entry.hasMultipleParts && !fromUser && message != null) {
+                        TextButton(onClick = {
+                            copyWholeAction()
+                            showActions = false
+                        }) { Text(copyWholeLabel, color = palette.accent) }
+                    }
                     TextButton(onClick = { showActions = false }) { Text("收起", color = palette.muted) }
                 }
             } else BubbleActionBar(
@@ -336,9 +353,11 @@ internal fun CompanionChatBubble(
                 canReroll = entry.canReroll,
                 onDismiss = { showActions = false },
                 onCopy = {
-                    clipboard.setText(AnnotatedString(entry.part.text))
+                    clipboard.setText(AnnotatedString(if (entry.hasMultipleParts) entry.part.text else wholeMessageText))
                     Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                 },
+                onCopyWhole = if (entry.hasMultipleParts && !fromUser && message != null) copyWholeAction else null,
+                copyWholeLabel = copyWholeShort,
                 onSpeak = onSpeak?.let { speak -> { speak(entry.part.text) } },
                 onEdit = onEdit,
                 onReroll = onReroll,
@@ -354,14 +373,35 @@ internal fun CompanionChatBubble(
                 modifier = Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp)
             )
         }
-        entry.timestamp?.takeIf { !showActions }?.let { timestamp ->
-            val formatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
-            Text(
-                text = formatter.format(Date(timestamp)),
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.muted.copy(alpha = 0.55f),
-                modifier = Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp)
-            )
+        val showWholeCopyIcon = !showActions && !fromUser && message != null && entry.isLastMessagePart && !entry.streaming
+        if (!showActions && (entry.timestamp != null || showWholeCopyIcon)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
+            ) {
+                entry.timestamp?.let { timestamp ->
+                    val formatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+                    Text(
+                        text = formatter.format(Date(timestamp)),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.muted.copy(alpha = 0.55f),
+                        modifier = Modifier.padding(end = if (showWholeCopyIcon) 2.dp else 0.dp)
+                    )
+                }
+                if (showWholeCopyIcon) {
+                    IconButton(
+                        onClick = copyWholeAction,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.ContentCopy,
+                            contentDescription = copyWholeLabel,
+                            tint = palette.muted.copy(alpha = 0.55f),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
         }
     }
     val body: @Composable () -> Unit = {
@@ -672,6 +712,8 @@ private fun BubbleActionBar(
     canReroll: Boolean,
     onDismiss: () -> Unit,
     onCopy: () -> Unit,
+    onCopyWhole: (() -> Unit)? = null,
+    copyWholeLabel: String = "",
     onSpeak: (() -> Unit)?,
     onEdit: () -> Unit,
     onReroll: () -> Unit,
@@ -692,6 +734,20 @@ private fun BubbleActionBar(
             BubbleActionIcon(Icons.Outlined.ContentCopy, "复制", palette) {
                 onDismiss()
                 onCopy()
+            }
+            if (onCopyWhole != null && copyWholeLabel.isNotBlank()) {
+                Text(
+                    text = copyWholeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.accent,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            onDismiss()
+                            onCopyWhole()
+                        }
+                        .padding(horizontal = 7.dp, vertical = 5.dp)
+                )
             }
             // 「朗读」是 AI 自主发语音之外的手动兜底：想听哪句，点哪句。
             if (!fromUser && onSpeak != null) {

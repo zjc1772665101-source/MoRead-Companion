@@ -24,13 +24,21 @@ fun LibraryCompanionScreen(
     onOpenStats: () -> Unit,
     onLocate: (LocatedLibraryCitation) -> Unit,
     viewModel: LibraryCompanionViewModel = hiltViewModel(),
-    onManageServices: (() -> Unit)? = null
+    onManageServices: (() -> Unit)? = null,
+    modeSwitch: ChatModeSwitchConfig? = null
 ) {
     val session by viewModel.session.collectAsStateWithLifecycle()
     val catalog by viewModel.catalog.collectAsStateWithLifecycle()
     val observed by viewModel.messages.collectAsStateWithLifecycle()
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val engine by viewModel.libraryEngine.collectAsStateWithLifecycle()
+    val lookupState by viewModel.libraryLookupStatus.collectAsStateWithLifecycle()
+    val lookupText = when {
+        engine.lookupRoute == null || !engine.lookupAllowed -> null
+        lookupState?.route == engine.lookupRoute && lookupState?.available == true -> stringResource(R.string.acp_library_lookup_active)
+        lookupState?.route == engine.lookupRoute && lookupState?.available == false -> stringResource(R.string.acp_library_lookup_fallback)
+        else -> stringResource(R.string.acp_library_lookup_enabled)
+    }
     val remoteConfig by viewModel.libraryAcpConfig.collectAsStateWithLifecycle()
     val config = remoteConfig?.takeIf { it.route == engine.route }
     val pendingPermission by viewModel.libraryAcpPermission.collectAsStateWithLifecycle()
@@ -60,7 +68,9 @@ fun LibraryCompanionScreen(
     var history by remember { mutableStateOf(false) }
     var books by remember { mutableStateOf(false) }
     var information by remember { mutableStateOf(false) }
+    var showModesGuide by remember { mutableStateOf(false) }
     var plans by remember { mutableStateOf(false) }
+    var showCurrentExport by remember { mutableStateOf(false) }
     var editing by remember(session.conversation?.id) { mutableStateOf<MessageEntity?>(null) }
     var editText by remember { mutableStateOf("") }
     var deleting by remember(session.conversation?.id) { mutableStateOf<MessageEntity?>(null) }
@@ -103,7 +113,11 @@ fun LibraryCompanionScreen(
             onLocate = viewModel::locate,
             onEdit = { editing = it; editText = it.content }, onDelete = { deleting = it },
             onReroll = { rerolling = it }, onBranch = { viewModel.branchFrom(it.id) }, onRetry = viewModel::retry,
-            onManageServices = onManageServices
+            onManageServices = onManageServices,
+            lookupStatus = lookupText,
+            onToggleLookup = { allow -> viewModel.setLibraryLookup(engine, allow) },
+            onExportConversation = { showCurrentExport = true },
+            modeSwitch = modeSwitch
         )
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp))
@@ -127,6 +141,9 @@ fun LibraryCompanionScreen(
     if (books) LibraryBookPicker(catalog.books, session.selectedBooks, viewModel::toggleBook) { books = false }
     if (plans) LibraryOrganizationSheet(messages.organizationPlans, session.busy || messages.reply.running,
         { plans = false }, viewModel::confirmOrganization)
+    if (showCurrentExport) session.conversation?.let { active ->
+        com.mozhi.reader.feature.reader.ConversationExportDialog(active, onDismiss = { showCurrentExport = false })
+    }
     if (history) LibraryChatHistory(
         conversations, session.conversation?.id, { history = false }, { history = false; fresh() },
         onOpen = { id ->
@@ -137,6 +154,17 @@ fun LibraryCompanionScreen(
     if (information) AlertDialog(
         onDismissRequest = { information = false }, title = { Text("书库伴读") },
         text = { Text(stringResource(R.string.library_memory_help)) },
+        dismissButton = {
+            TextButton(onClick = { information = false; showModesGuide = true }) {
+                Text(stringResource(R.string.chat_modes_guide_title))
+            }
+        },
         confirmButton = { TextButton(onClick = { information = false }) { Text("知道了") } }
     )
+    if (showModesGuide) {
+        ChatModeSwitcherSheet(
+            config = modeSwitch ?: ChatModeSwitchConfig(current = ChatModeKind.LIBRARY),
+            onDismiss = { showModesGuide = false }
+        )
+    }
 }

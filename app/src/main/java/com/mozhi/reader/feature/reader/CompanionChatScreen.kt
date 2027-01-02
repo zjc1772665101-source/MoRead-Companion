@@ -82,7 +82,8 @@ fun CompanionChatScreen(
     ) -> Unit = { _, _, _, _ -> },
     companionViewModel: ReaderCompanionViewModel = hiltViewModel(),
     mediaViewModel: ReaderSelectionMediaViewModel = hiltViewModel(),
-    onManageServices: (() -> Unit)? = null
+    onManageServices: (() -> Unit)? = null,
+    modeSwitch: com.mozhi.reader.feature.companion.ChatModeSwitchConfig? = null
 ) {
     CompanionChatPane(
         bookId = bookId,
@@ -90,7 +91,9 @@ fun CompanionChatScreen(
         companionViewModel = companionViewModel,
         mediaViewModel = mediaViewModel,
         onLocateInBook = onLocateInBook,
-        embedded = false, onManageServices = onManageServices
+        embedded = false,
+        onManageServices = onManageServices,
+        modeSwitch = modeSwitch
     )
 }
 
@@ -103,7 +106,9 @@ fun CompanionChatPane(
     companionViewModel: ReaderCompanionViewModel,
     mediaViewModel: ReaderSelectionMediaViewModel,
     onLocateInBook: (Int, Int, Int, String) -> Unit = { _, _, _, _ -> },
-    embedded: Boolean = true, onManageServices: (() -> Unit)? = null
+    embedded: Boolean = true,
+    onManageServices: (() -> Unit)? = null,
+    modeSwitch: com.mozhi.reader.feature.companion.ChatModeSwitchConfig? = null
 ) {
     val onBack = onClose
     val state by companionViewModel.uiState.collectAsStateWithLifecycle()
@@ -154,6 +159,8 @@ fun CompanionChatPane(
     }
     var personaMenuExpanded by remember { mutableStateOf(false) }
     var showConversations by remember { mutableStateOf(false) }
+    var showTurnNavigator by remember { mutableStateOf(false) }
+    var showCurrentExport by remember { mutableStateOf(false) }
     var renamingConversationId by remember { mutableStateOf<Long?>(null) }
     var conversationTitle by remember { mutableStateOf("") }
     var deletingConversationId by remember { mutableStateOf<Long?>(null) }
@@ -304,12 +311,16 @@ fun CompanionChatPane(
             liveEntryId = state.liveEntryId
         )
     }
+    val turnAnchors = remember(entries) { extractCompanionTurnAnchors(entries) }
     val scrollState = rememberCompanionChatScrollState(
         sessionKey = "$bookId:${persona?.id}:${state.conversationId}",
         entries = entries,
         isLoadingMessages = state.isLoadingMessages
     )
     val messageListState = scrollState.listState
+    val followScope = rememberCoroutineScope()
+    val activeConversation = state.conversations.firstOrNull { it.id == state.conversationId }
+    val canExportCurrent = activeConversation != null && state.messages.any { it.role == "user" || it.role == "assistant" }
     val isAtBottom by remember(messageListState) {
         derivedStateOf { messageListState.isAtLatest() }
     }
@@ -585,11 +596,15 @@ fun CompanionChatPane(
                                 }
                             )
                         }
-                    }
+                    },
+                    turnCount = turnAnchors.size,
+                    canExportConversation = canExportCurrent,
+                    onOpenTurnNavigator = { showTurnNavigator = true },
+                    onExportConversation = { showCurrentExport = true },
+                    modeSwitch = modeSwitch
                 )
                 }
 
-                val followScope = rememberCoroutineScope()
                 androidx.compose.animation.AnimatedVisibility(
                     visible = scrollState.initiallyPositioned && showReturnToBottom && entries.isNotEmpty() && !state.isLoadingMessages,
                     enter = fadeIn(),
@@ -691,6 +706,22 @@ fun CompanionChatPane(
         }
         }
     }
+    }
+
+    if (showTurnNavigator) {
+        val currentTurn = activeTurnNumber(turnAnchors, messageListState.firstVisibleItemIndex)
+        ChatTurnNavigatorSheet(
+            anchors = turnAnchors,
+            activeTurn = currentTurn,
+            onDismiss = { showTurnNavigator = false },
+            onSelect = { index -> followScope.launch { scrollState.jumpToIndex(index) } },
+            onJumpTop = { followScope.launch { scrollState.jumpToIndex(0) } },
+            onJumpBottom = { followScope.launch { scrollState.returnToLatest() } }
+        )
+    }
+
+    if (showCurrentExport && activeConversation != null) {
+        ConversationExportDialog(activeConversation, onDismiss = { showCurrentExport = false })
     }
 
     if (showConversations) {

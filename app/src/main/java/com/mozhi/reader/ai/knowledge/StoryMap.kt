@@ -90,8 +90,14 @@ internal object StoryMap {
         if (leaves.isEmpty() || budget < 60) return StoryOverview("",StoryOverviewMode.NONE)
         val rows = leaves.filter { it.chapter in firstChapter..expectedThrough }.distinctBy { it.chapter }.sortedBy { it.chapter }
         if (rows.isEmpty()) return StoryOverview("",StoryOverviewMode.NONE)
-        val missing = ((expectedThrough.toLong() + 1 - firstChapter) - rows.size).coerceAtLeast(0)
-        val heading = if (missing > 0) "已读脉络（有 ${missing} 章尚无梗概；缺录不是没有发生）" else "已读脉络（按时间先后）"
+        val presentChapters = rows.mapTo(hashSetOf()) { it.chapter }
+        val missingChapters = (firstChapter..expectedThrough).filter { it !in presentChapters }
+        val missing = missingChapters.size.toLong()
+        val heading = if (missing > 0) {
+            val preview = missingChapters.take(12).joinToString("、") { (it + 1).toString() }
+            if (missing <= 12) "已读脉络（第 ${preview} 章尚无梗概；缺录不是没有发生）"
+            else "已读脉络（第 ${preview} 等共 ${missing} 章尚无梗概；缺录不是没有发生）"
+        } else "已读脉络（按时间先后）"
         fun line(r: StoryLeaf) = "〔${r.chapter+1}〕" + r.outline
         val fullSize = heading.length.toLong() + rows.sumOf { line(it).length.toLong() + 1 }
         if (fullSize <= budget) return StoryOverview(heading + "\n" + rows.joinToString("\n", transform = ::line),StoryOverviewMode.BRIEFS)

@@ -742,12 +742,14 @@ class AcpSessionManagerTest {
                 override suspend fun close(code: Int, reason: String) { isOpen = false }
             }
             manager.transportFactory = { _, _ -> throwingFake }
-            val start2 = async { manager.selectProfile("p") }
-            val init2 = throwingFake.sent.receive()
-            throwingFake.input.send("""{"jsonrpc":"2.0","id":${init2["id"]},"result":{"protocolVersion":1,"agentCapabilities":{}}}""")
-            val new2 = throwingFake.sent.receive()
-            throwingFake.input.send("""{"jsonrpc":"2.0","id":${new2["id"]},"result":{"sessionId":"s-throw"}}""")
-            start2.await()
+            val start2 = async { manager.selectProfile("p", startNewSession = true) }
+            withTimeout(5_000) {
+                val init2 = throwingFake.sent.receive()
+                throwingFake.input.send("""{"jsonrpc":"2.0","id":${init2["id"]},"result":{"protocolVersion":1,"agentCapabilities":{}}}""")
+                val new2 = throwingFake.sent.receive()
+                throwingFake.input.send("""{"jsonrpc":"2.0","id":${new2["id"]},"result":{"sessionId":"s-throw"}}""")
+                start2.await()
+            }
             val throwJob = manager.sendPrompt("Trigger send throw")
             withTimeout(5_000) { throwJob.join() }
             assertEquals(AcpTurnState.INTERRUPTED, manager.state.value.turnState)
@@ -995,5 +997,557 @@ class AcpSessionManagerTest {
         assertEquals("m2", manager.state.value.configOptions.single().currentValue)
         assertEquals("Could not change configuration", manager.state.value.errorMessage)
         manager.disconnect()
+    }
+
+    @Test fun onlineRestoreFailureClearsSessionIdWhileKeepingOfflineMessagesAndDebouncesForeground() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.BRIDGE)
+        val profile = AcpAgentProfile("p", "c", "P", "a", workingDirectory = "/work")
+        val saved = MutableStateFlow(AcpPersistedState(
+            connections = listOf(connection),
+            profiles = listOf(profile),
+            recentSessions = listOf(AcpRecentSessionRecord("p", "c", "old"))
+        ))
+        val repo = mockk<AcpRepository>()
+        coEvery { repo.load() } answers { saved.value }
+        coEvery { repo.privateTaskIds(any()) } returns emptySet()
+        coEvery { repo.snapshotRoute("p") } returns AcpRepository.RouteSnapshot(profile, connection, null)
+        every { repo.state } returns saved
+        coEvery { repo.setLastActiveProfileId(any()) } just Runs
+        coEvery { repo.recordRecentSession(any()) } just Runs
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+
+        val dir = java.nio.file.Files.createTempDirectory("acp-cache-seq").toFile()
+        try {
+            val store = AcpTranscriptStore.forDir(dir)
+            store.saveTranscript("c", "p", "old", "Cached title", listOf(AcpCachedMessage("m1", "assistant", "Cached answer")))
+            var now = 10_000L
+            val createdSockets = Channel<Fake>(Channel.UNLIMITED)
+            val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks, store)
+            manager.clockMs = { now }
+            manager.transportFactory = { _, _ -> Fake().also { createdSockets.trySend(it) } }
+
+            val start = async { manager.selectProfile("p") }
+            val first = createdSockets.receive()
+            first.reply(first.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}""")
+            first.reject(first.sent.receive(), -32001, "Expired")
+            start.await()
+
+            assertEquals(AcpConnectionStatus.CONNECTED, manager.state.value.connectionStatus)
+            assertNull("Connected restore failure must clear stale sessionId", manager.state.value.sessionId)
+            assertEquals("old", manager.state.value.offlineSessionId)
+            assertEquals("Cached answer", manager.state.value.messages.single().text)
+            assertEquals(AcpHistorySource.OFFLINE_CACHE, manager.state.value.historySource)
+            assertEquals(AcpErrorKind.RESTORE, manager.state.value.errorKind)
+            manager.disconnect()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun monotonicPersistSkipsStaleOlderSnapshotAndForegroundDebounces() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.BRIDGE)
+        val profile = AcpAgentProfile("p", "c", "P", "a", workingDirectory = "/work")
+        val saved = MutableStateFlow(AcpPersistedState(connections = listOf(connection), profiles = listOf(profile)))
+        val repo = mockk<AcpRepository>()
+        coEvery { repo.load() } answers { saved.value }
+        coEvery { repo.privateTaskIds(any()) } returns emptySet()
+        coEvery { repo.snapshotRoute("p") } returns AcpRepository.RouteSnapshot(profile, connection, null)
+        every { repo.state } returns saved
+        coEvery { repo.setLastActiveProfileId(any()) } just Runs
+        coEvery { repo.recordRecentSession(any()) } just Runs
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+
+        val savedSnapshots = mutableListOf<List<String>>()
+        val store = mockk<AcpTranscriptStore>()
+        coEvery { store.cachedSessionIds(any(), any()) } returns emptySet()
+        coEvery { store.loadTranscript(any(), any(), any()) } returns null
+        coEvery { store.saveTranscript(any(), any(), any(), any(), any(), any()) } answers {
+            savedSnapshots += arg<List<AcpCachedMessage>>(4).map { it.text }
+        }
+
+        val eventBus = MutableSharedFlow<AcpTransportEvent>(extraBufferCapacity = 4)
+        var connects = 0
+        val created = Channel<Pair<Channel<String>, Channel<JsonObject>>>(Channel.UNLIMITED)
+        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks, store)
+        var now = 10_000L
+        manager.clockMs = { now }
+        manager.transportFactory = { _, _ ->
+            connects++
+            val inc = Channel<String>(Channel.UNLIMITED)
+            val snt = Channel<JsonObject>(Channel.UNLIMITED)
+            created.trySend(inc to snt)
+            object : AcpTransport {
+                override val incomingFrames = inc.receiveAsFlow()
+                override val events = eventBus
+                override var isOpen = true
+                override suspend fun connect() {}
+                override suspend fun send(text: String) { snt.send(Json.parseToJsonElement(text).jsonObject) }
+                override suspend fun close(code: Int, reason: String) { isOpen = false }
+            }
+        }
+        val start = async { manager.selectProfile("p") }
+        val (inbound0, sent0) = created.receive()
+        val init0 = sent0.receive()
+        inbound0.send("""{"jsonrpc":"2.0","id":${init0["id"]},"result":{"protocolVersion":1,"agentCapabilities":{}}}""")
+        val new0 = sent0.receive()
+        inbound0.send("""{"jsonrpc":"2.0","id":${new0["id"]},"result":{"sessionId":"s1"}}""")
+        start.await()
+        assertEquals(1, connects)
+
+        eventBus.tryEmit(AcpTransportEvent.Failed("drop"))
+        runCurrent()
+        assertEquals(AcpConnectionStatus.DISCONNECTED, manager.state.value.connectionStatus)
+
+        manager.onForeground()
+        val (inbound1, sent1) = created.receive()
+        assertEquals(2, connects)
+        val init1 = sent1.receive()
+        inbound1.send("""{"jsonrpc":"2.0","id":${init1["id"]},"result":{"protocolVersion":1,"agentCapabilities":{}}}""")
+        val new1 = sent1.receive()
+        inbound1.send("""{"jsonrpc":"2.0","id":${new1["id"]},"result":{"sessionId":"s2"}}""")
+        runCurrent()
+
+        eventBus.tryEmit(AcpTransportEvent.Failed("drop2"))
+        runCurrent()
+        // Within 5s cooldown -> ignored
+        now += 2_000L
+        manager.onForeground()
+        runCurrent()
+        assertEquals(2, connects)
+
+        // Past 5s cooldown -> reconnects
+        now += 3_100L
+        manager.onForeground()
+        val (inbound2, sent2) = created.receive()
+        assertEquals(3, connects)
+        val init2 = sent2.receive()
+        inbound2.send("""{"jsonrpc":"2.0","id":${init2["id"]},"result":{"protocolVersion":1,"agentCapabilities":{}}}""")
+        val new2 = sent2.receive()
+        inbound2.send("""{"jsonrpc":"2.0","id":${new2["id"]},"result":{"sessionId":"s3"}}""")
+        runCurrent()
+
+        val promptJob = manager.sendPrompt("first")
+        val p1 = sent2.receive()
+        inbound2.send("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s3","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}}}""")
+        inbound2.send("""{"jsonrpc":"2.0","id":${p1["id"]},"result":{"stopReason":"end_turn"}}""")
+        promptJob.join()
+        advanceUntilIdle()
+        assertEquals(listOf("first", "answer"), savedSnapshots.last())
+        manager.disconnect()
+    }
+
+    @Test fun offlineSwitchToAThenReconnectRestoresAWithoutWritingIntoB() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.BRIDGE)
+        val profile = AcpAgentProfile("p", "c", "P", "a", workingDirectory = "/work")
+        val saved = MutableStateFlow(AcpPersistedState(
+            connections = listOf(connection),
+            profiles = listOf(profile),
+            recentSessions = listOf(AcpRecentSessionRecord("p", "c", "B", "Session B"))
+        ))
+        val repo = mockk<AcpRepository>()
+        coEvery { repo.load() } answers { saved.value }
+        coEvery { repo.privateTaskIds(any()) } returns emptySet()
+        coEvery { repo.snapshotRoute("p") } returns AcpRepository.RouteSnapshot(profile, connection, null)
+        every { repo.state } returns saved
+        coEvery { repo.setLastActiveProfileId(any()) } just Runs
+        coEvery { repo.recordRecentSession(any()) } just Runs
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+
+        val dir = java.nio.file.Files.createTempDirectory("acp-offline-ab").toFile()
+        try {
+            val store = AcpTranscriptStore.forDir(dir)
+            store.saveTranscript("c", "p", "A", "Title A", listOf(AcpCachedMessage("mA", "assistant", "Message from A")))
+            store.saveTranscript("c", "p", "B", "Title B", listOf(AcpCachedMessage("mB", "assistant", "Message from B")))
+
+            val created = Channel<Fake>(Channel.UNLIMITED)
+            val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks, store)
+            manager.transportFactory = { _, _ -> Fake().also { created.trySend(it) } }
+
+            // Start connected to B, then lose connection.
+            val firstStart = async { manager.selectProfile("p") }
+            val first = created.receive()
+            first.reply(first.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}""")
+            first.reply(first.sent.receive(), "{}")
+            firstStart.await()
+            manager.disconnect()
+
+            // Offline open A: only offlineSessionId is set, active sessionId stays null.
+            manager.openOfflineSession("A")
+            assertNull(manager.state.value.sessionId)
+            assertEquals("A", manager.state.value.offlineSessionId)
+            assertEquals("Message from A", manager.state.value.messages.single().text)
+
+            // Reconnect must resume A (not recent B) and keep B's cache uncorrupted.
+            val reconnect = async { manager.selectProfile("p") }
+            val second = created.receive()
+            second.reply(second.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}""")
+            val resumeFrame = second.sent.receive()
+            assertEquals(JsonPrimitive("session/resume"), resumeFrame["method"])
+            assertEquals(JsonPrimitive("A"), resumeFrame["params"]!!.jsonObject["sessionId"])
+            second.reply(resumeFrame, "{}")
+            reconnect.await()
+            advanceUntilIdle()
+
+            assertEquals("A", manager.state.value.sessionId)
+            assertNull(manager.state.value.offlineSessionId)
+            assertEquals("Message from A", manager.state.value.messages.single().text)
+            assertEquals("Message from B", store.loadTranscript("c", "p", "B")!!.messages.single().text)
+            manager.disconnect()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun unsupportedRestoreAgentKeepsPreloadedCacheReadOnlyWithNullSessionId() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.BRIDGE)
+        val profile = AcpAgentProfile("p", "c", "P", "a", workingDirectory = "/work")
+        val saved = MutableStateFlow(AcpPersistedState(
+            connections = listOf(connection),
+            profiles = listOf(profile),
+            recentSessions = listOf(AcpRecentSessionRecord("p", "c", "cached-1", "Cached"))
+        ))
+        val repo = mockk<AcpRepository>()
+        coEvery { repo.load() } answers { saved.value }
+        coEvery { repo.privateTaskIds(any()) } returns emptySet()
+        coEvery { repo.snapshotRoute("p") } returns AcpRepository.RouteSnapshot(profile, connection, null)
+        every { repo.state } returns saved
+        coEvery { repo.setLastActiveProfileId(any()) } just Runs
+        coEvery { repo.recordRecentSession(any()) } just Runs
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+
+        val dir = java.nio.file.Files.createTempDirectory("acp-no-restore-ro").toFile()
+        try {
+            val store = AcpTranscriptStore.forDir(dir)
+            store.saveTranscript("c", "p", "cached-1", "Cached", listOf(AcpCachedMessage("m1", "assistant", "Offline body")))
+            store.saveTranscript("c", "p", "cached-2", "Cached 2", listOf(AcpCachedMessage("m2", "assistant", "Offline body 2")))
+            val fake = Fake()
+            val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks, store)
+            manager.transportFactory = { _, _ -> fake }
+
+            val start = async { manager.selectProfile("p") }
+            fake.reply(fake.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+            start.await()
+
+            assertEquals(AcpConnectionStatus.CONNECTED, manager.state.value.connectionStatus)
+            assertNull("Unsupported restore must leave sessionId null", manager.state.value.sessionId)
+            assertEquals("cached-1", manager.state.value.offlineSessionId)
+            assertEquals("Offline body", manager.state.value.messages.single().text)
+            assertTrue(runCatching { manager.sendPrompt("blocked") }.isFailure)
+
+            // Opening another cached session while connected without restore stays read-only.
+            manager.openOfflineSession("cached-2")
+            assertNull(manager.state.value.sessionId)
+            assertEquals("cached-2", manager.state.value.offlineSessionId)
+            assertEquals("Offline body 2", manager.state.value.messages.single().text)
+            manager.disconnect()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun closeRouteAndDisconnectPersistInterruptedLiveTurnAndStripToolPayloads() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.BRIDGE)
+        val profile = AcpAgentProfile("p", "c", "P", "a", workingDirectory = "/work")
+        val saved = MutableStateFlow(AcpPersistedState(connections = listOf(connection), profiles = listOf(profile)))
+        val repo = mockk<AcpRepository>()
+        coEvery { repo.load() } answers { saved.value }
+        coEvery { repo.privateTaskIds(any()) } returns emptySet()
+        coEvery { repo.snapshotRoute("p") } returns AcpRepository.RouteSnapshot(profile, connection, null)
+        every { repo.state } returns saved
+        coEvery { repo.setLastActiveProfileId(any()) } just Runs
+        coEvery { repo.recordRecentSession(any()) } just Runs
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+
+        val dir = java.nio.file.Files.createTempDirectory("acp-close-persist").toFile()
+        try {
+            val store = AcpTranscriptStore.forDir(dir)
+            val created = Channel<Fake>(Channel.UNLIMITED)
+            val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks, store)
+            manager.transportFactory = { _, _ -> Fake().also { created.trySend(it) } }
+
+            // Case 1: disconnect() persists liveTurn with secret tool payload stripped.
+            val s1 = async { manager.selectProfile("p") }
+            val f1 = created.receive()
+            f1.reply(f1.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+            f1.reply(f1.sent.receive(), """{"sessionId":"s-disc"}""")
+            s1.await()
+            manager.sendPrompt("hello")
+            f1.sent.receive()
+            f1.update("s-disc", """{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Run Bearer secret_tool_tok","status":"in_progress","rawInput":{"api_key":"secret_in_raw"},"content":[{"type":"text","text":"RAW_OUTPUT"}]}""")
+            f1.update("s-disc", """{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial tail"}}""")
+            runCurrent()
+            manager.disconnect()
+            runCurrent()
+            val disc = awaitPersistedInterrupted(store, "c", "p", "s-disc")
+            assertTrue(disc.messages.last().isInterrupted)
+            assertEquals("partial tail", disc.messages.last().text)
+            assertNull(disc.messages.last().toolCalls.single().rawInputSummary)
+            assertNull(disc.messages.last().toolCalls.single().contentSummary)
+            assertFalse(disc.messages.last().toolCalls.single().title.contains("secret_tool_tok"))
+
+            // Case 2: changeRoute() (closeRouteLocked) persists interrupted liveTurn before clearing sessionId.
+            val s2 = async { manager.selectProfile("p", startNewSession = true) }
+            val f2 = created.receive()
+            f2.reply(f2.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+            f2.reply(f2.sent.receive(), """{"sessionId":"s-route"}""")
+            s2.await()
+            manager.sendPrompt("route q")
+            f2.sent.receive()
+            f2.update("s-route", """{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"saved before close"}}""")
+            runCurrent()
+            manager.changeRoute(connectionId = "c") {}
+            runCurrent()
+            val routeSaved = awaitPersistedInterrupted(store, "c", "p", "s-route")
+            assertTrue(routeSaved.messages.last().isInterrupted)
+            assertEquals("saved before close", routeSaved.messages.last().text)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private suspend fun awaitPersistedInterrupted(
+        store: AcpTranscriptStore,
+        connectionId: String,
+        profileId: String,
+        sessionId: String
+    ): AcpCachedTranscript = withContext(Dispatchers.Default) {
+        withTimeout(5_000L) {
+            while (true) {
+                val loaded = store.loadTranscript(connectionId, profileId, sessionId)
+                if (loaded?.messages?.lastOrNull()?.isInterrupted == true) return@withTimeout loaded
+                delay(10L)
+            }
+            error("unreachable")
+        }
+    }
+
+    @Test fun crossProfileSwitchPersistsPartialRouteRevisionBlocksResurrectionAndTracksCompletedTurns() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.BRIDGE, routeRevision = 0L)
+        val profileA = AcpAgentProfile("pA", "c", "A", "a", workingDirectory = "/work", routeRevision = 0L)
+        val profileB = AcpAgentProfile("pB", "c", "B", "b", workingDirectory = "/work", routeRevision = 0L)
+        val saved = MutableStateFlow(AcpPersistedState(connections = listOf(connection), profiles = listOf(profileA, profileB)))
+        val repo = mockk<AcpRepository>()
+        coEvery { repo.load() } answers { saved.value }
+        coEvery { repo.privateTaskIds(any()) } returns emptySet()
+        coEvery { repo.snapshotRoute(any()) } answers {
+            val id = firstArg<String>()
+            AcpRepository.RouteSnapshot(saved.value.profiles.first { it.id == id }, saved.value.connections.single(), null)
+        }
+        every { repo.state } returns saved
+        coEvery { repo.setLastActiveProfileId(any()) } just Runs
+        coEvery { repo.recordRecentSession(any()) } just Runs
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+
+        val dir = java.nio.file.Files.createTempDirectory("acp-cross-profile").toFile()
+        try {
+            val store = AcpTranscriptStore.forDir(dir)
+            val createdA = Channel<Fake>(Channel.UNLIMITED)
+            val createdB = Channel<Fake>(Channel.UNLIMITED)
+            val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks, store)
+            manager.transportFactory = { p, _ ->
+                Fake().also { if (p.id == "pA") createdA.trySend(it) else createdB.trySend(it) }
+            }
+
+            // 1. Start A, stream partial text, switch directly to B -> A's interrupted turn must be saved.
+            val startA = async { manager.selectProfile("pA") }
+            val fA = createdA.receive()
+            fA.reply(fA.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+            fA.reply(fA.sent.receive(), """{"sessionId":"s-a"}""")
+            startA.await()
+            manager.sendPrompt("ask A")
+            fA.sent.receive()
+            fA.update("s-a", """{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial A before switch"}}""")
+            runCurrent()
+            assertEquals(0L, manager.completedTurns.value)
+
+            val switchB = async { manager.selectProfile("pB") }
+            val fB = createdB.receive()
+            fB.reply(fB.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+            fB.reply(fB.sent.receive(), """{"sessionId":"s-b"}""")
+            switchB.await()
+            runCurrent()
+            val savedA = awaitPersistedInterrupted(store, "c", "pA", "s-a")
+            assertEquals("partial A before switch", savedA.messages.last().text)
+            assertEquals(0L, manager.completedTurns.value)
+
+            // 2. Normal completion on B increments completedTurns once; cancelled stopReason does not.
+            val turn1 = manager.sendPrompt("ask B1")
+            val p1 = fB.sent.receive()
+            fB.update("s-b", """{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done B1"}}""")
+            fB.reply(p1, """{"stopReason":"end_turn"}""")
+            turn1.join()
+            assertEquals(1L, manager.completedTurns.value)
+
+            val turn2 = manager.sendPrompt("ask B2")
+            val p2 = fB.sent.receive()
+            fB.reply(p2, """{"stopReason":"cancelled"}""")
+            turn2.join()
+            assertEquals(1L, manager.completedTurns.value)
+
+            // 3. Route change waits for pending persists and bumps revision so stale snapshots cannot resurrect cache.
+            manager.changeRoute(connectionId = "c") {
+                saved.value = saved.value.copy(connections = listOf(connection.copy(routeRevision = 1L)))
+                store.deleteByConnection("c")
+            }
+            runCurrent()
+            assertNull(store.loadTranscript("c", "pB", "s-b"))
+            assertNull(store.loadTranscript("c", "pA", "s-a"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun inactiveProfileDeleteWaitsForPendingPersistAndStrictCompletedTurnsCountsOnlyEndTurn() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.BRIDGE, routeRevision = 0L)
+        val profileA = AcpAgentProfile("pA", "c", "A", "a", workingDirectory = "/work", routeRevision = 0L)
+        val profileB = AcpAgentProfile("pB", "c", "B", "b", workingDirectory = "/work", routeRevision = 0L)
+        val saved = MutableStateFlow(AcpPersistedState(connections = listOf(connection), profiles = listOf(profileA, profileB)))
+        val enteredCheck = mutableMapOf<String, CompletableDeferred<Unit>>()
+        val releaseCheck = mutableMapOf<String, CompletableDeferred<Unit>>()
+        val repo = mockk<AcpRepository>()
+        coEvery { repo.load() } answers { saved.value }
+        coEvery { repo.privateTaskIds(any()) } coAnswers {
+            val ids = firstArg<List<String>>()
+            ids.forEach { id ->
+                enteredCheck[id]?.complete(Unit)
+                releaseCheck[id]?.await()
+            }
+            emptySet()
+        }
+        coEvery { repo.snapshotRoute(any()) } answers {
+            val id = firstArg<String>()
+            AcpRepository.RouteSnapshot(saved.value.profiles.first { it.id == id }, saved.value.connections.single(), null)
+        }
+        every { repo.state } returns saved
+        coEvery { repo.setLastActiveProfileId(any()) } just Runs
+        coEvery { repo.recordRecentSession(any()) } just Runs
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+
+        val dir = java.nio.file.Files.createTempDirectory("acp-inactive-barrier").toFile()
+        try {
+            val store = AcpTranscriptStore.forDir(dir)
+            val createdA = Channel<Fake>(Channel.UNLIMITED)
+            val createdB = Channel<Fake>(Channel.UNLIMITED)
+            val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks, store)
+            manager.transportFactory = { p, _ ->
+                Fake().also { if (p.id == "pA") createdA.trySend(it) else createdB.trySend(it) }
+            }
+
+            // Case 1: active profile switches A -> B; A's persist pauses at privateTaskIds.
+            // Deleting inactive profile A via changeRoute MUST block on the persist barrier and leave cache empty.
+            val enteredA = CompletableDeferred<Unit>()
+            val releaseA = CompletableDeferred<Unit>()
+            enteredCheck["s-a-barrier"] = enteredA
+            releaseCheck["s-a-barrier"] = releaseA
+
+            val startA = async { manager.selectProfile("pA", startNewSession = true) }
+            val fA = createdA.receive()
+            fA.reply(fA.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+            fA.reply(fA.sent.receive(), """{"sessionId":"s-a-barrier"}""")
+            startA.await()
+            manager.sendPrompt("ask A")
+            fA.sent.receive()
+            fA.update("s-a-barrier", """{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial A"}}""")
+            runCurrent()
+
+            val switchB = async { manager.selectProfile("pB", startNewSession = true) }
+            val fB = createdB.receive()
+            fB.reply(fB.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+            fB.reply(fB.sent.receive(), """{"sessionId":"s-b-live"}""")
+            switchB.await()
+            withTimeout(5_000) { enteredA.await() }
+
+            val deleteA = launch {
+                manager.changeRoute(profileId = "pA") {
+                    saved.value = saved.value.copy(profiles = listOf(profileB))
+                    store.deleteByProfile("pA")
+                }
+            }
+            runCurrent()
+            assertFalse("Inactive route change must wait for pending persist barrier", deleteA.isCompleted)
+            releaseA.complete(Unit)
+            withContext(Dispatchers.Default) { withTimeout(5_000) { deleteA.join() } }
+            assertNull(store.loadTranscript("c", "pA", "s-a-barrier"))
+
+            // Case 2: direct deletion while persist is suspended is caught by the second route check before save.
+            val enteredB = CompletableDeferred<Unit>()
+            val releaseB = CompletableDeferred<Unit>()
+            enteredCheck["s-b-live"] = enteredB
+            releaseCheck["s-b-live"] = releaseB
+            val bTurn = manager.sendPrompt("ask B truncate")
+            val bFrame = fB.sent.receive()
+            fB.update("s-b-live", """{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"truncated"}}""")
+            runCurrent()
+            fB.reply(bFrame, """{"stopReason":"max_tokens"}""")
+            bTurn.join()
+            withTimeout(5_000) { enteredB.await() }
+            saved.value = saved.value.copy(profiles = emptyList())
+            releaseB.complete(Unit)
+            advanceUntilIdle()
+            withContext(Dispatchers.Default) { withTimeout(5_000) { manager.awaitPendingPersistsForTest() } }
+            assertNull(store.loadTranscript("c", "pB", "s-b-live"))
+
+            // Case 3: strict completedTurns counting on a fresh profile C.
+            val profileC = AcpAgentProfile("pC", "c", "C", "c", workingDirectory = "/work", routeRevision = 0L)
+            saved.value = AcpPersistedState(connections = listOf(connection), profiles = listOf(profileC))
+            val createdC = Channel<Fake>(Channel.UNLIMITED)
+            manager.transportFactory = { _, _ -> Fake().also { createdC.trySend(it) } }
+            val startC = async { manager.selectProfile("pC", startNewSession = true) }
+            val fC = createdC.receive()
+            fC.reply(fC.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+            fC.reply(fC.sent.receive(), """{"sessionId":"s-c-count"}""")
+            startC.await()
+            assertEquals(0L, manager.completedTurns.value)
+
+            // max_tokens, refusal, missing stopReason must NOT increment.
+            listOf("""{"stopReason":"max_tokens"}""", """{"stopReason":"refusal"}""", "{}").forEachIndexed { idx, ack ->
+                val j = manager.sendPrompt("q-$idx")
+                fC.reply(fC.sent.receive(), ack)
+                j.join()
+                assertEquals("Unexpected increment for $ack", 0L, manager.completedTurns.value)
+            }
+
+            // Local cancel entering CANCELLING followed by late end_turn must NOT increment.
+            val cancellingTurn = manager.sendPrompt("q-cancel")
+            val cancelFrame = fC.sent.receive()
+            manager.cancelActiveTurn()
+            fC.sent.receive() // session/cancel
+            assertEquals(AcpTurnState.CANCELLING, manager.state.value.turnState)
+            fC.reply(cancelFrame, """{"stopReason":"end_turn"}""")
+            cancellingTurn.join()
+            assertEquals(0L, manager.completedTurns.value)
+
+            // Only pure STREAMING + end_turn increments once.
+            val okTurn = manager.sendPrompt("q-ok")
+            val okFrame = fC.sent.receive()
+            fC.update("s-c-count", """{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}""")
+            fC.reply(okFrame, """{"stopReason":"end_turn"}""")
+            okTurn.join()
+            assertEquals(1L, manager.completedTurns.value)
+            manager.disconnect()
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

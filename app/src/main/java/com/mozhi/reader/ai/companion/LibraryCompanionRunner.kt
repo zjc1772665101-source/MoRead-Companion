@@ -7,6 +7,7 @@ import com.mozhi.reader.ai.chat.AiChatRepository
 import com.mozhi.reader.ai.chat.CompanionGenerationTracker
 import com.mozhi.reader.ai.persona.PersonaRepository
 import com.mozhi.reader.ai.prompt.LibraryCompanionPrompt
+import com.mozhi.reader.ai.search.WebSearchService
 import com.mozhi.reader.core.database.entity.ConversationEntity
 import com.mozhi.reader.core.database.entity.MessageEntity
 import com.mozhi.reader.core.datastore.UserMaskStore
@@ -45,7 +46,7 @@ data class LibraryReplyState(
 
 /** Owns generation outside the screen. All mutable streaming buffers stay on Main. */
 @Singleton
-class LibraryCompanionRunner @Inject constructor(
+class LibraryCompanionRunner private constructor(
     private val chats: AiChatRepository,
     private val personas: PersonaRepository,
     private val masks: UserMaskStore,
@@ -53,10 +54,35 @@ class LibraryCompanionRunner @Inject constructor(
     private val tools: LibraryCompanionToolset,
     private val loop: AgentLoop,
     private val tracker: CompanionGenerationTracker,
-    @ApplicationScope private val applicationScope: CoroutineScope
+    private val applicationScope: CoroutineScope,
+    private val webSearchService: WebSearchService?,
+    @Suppress("UNUSED_PARAMETER") compatMarker: Boolean
 ) {
+    @Inject constructor(
+        chats: AiChatRepository,
+        personas: PersonaRepository,
+        masks: UserMaskStore,
+        guard: LibraryScopeGuard,
+        tools: LibraryCompanionToolset,
+        loop: AgentLoop,
+        tracker: CompanionGenerationTracker,
+        @ApplicationScope applicationScope: CoroutineScope,
+        webSearchService: WebSearchService
+    ) : this(chats, personas, masks, guard, tools, loop, tracker, applicationScope, webSearchService, false)
+
+    internal constructor(
+        chats: AiChatRepository,
+        personas: PersonaRepository,
+        masks: UserMaskStore,
+        guard: LibraryScopeGuard,
+        tools: LibraryCompanionToolset,
+        loop: AgentLoop,
+        tracker: CompanionGenerationTracker,
+        applicationScope: CoroutineScope
+    ) : this(chats, personas, masks, guard, tools, loop, tracker, applicationScope, null, true)
     private val mutable = MutableStateFlow<Map<Long, LibraryReplyState>>(emptyMap())
     val states = mutable.asStateFlow()
+    @Volatile var lastActiveConversationId: Long? = null
     private val mutex = Mutex()
     private val jobs = mutableMapOf<Long, Job>()
 
@@ -140,8 +166,14 @@ class LibraryCompanionRunner @Inject constructor(
     private fun focusFor(user: MessageEntity): List<Long> = user.sourceBookIdsJson
         ?.let(LibraryBookScopes::decodeTurnBooks)?.take(LibraryBookScopes.MAX_FOCUS_BOOKS).orEmpty()
 
-    private data class PreparedTurn(val conversation: ConversationEntity, val scopes: List<LibraryBookScope>,
-        val focused: List<Long>, val prompt: String, val maskId: Long)
+    private data class PreparedTurn(
+        val conversation: ConversationEntity,
+        val scopes: List<LibraryBookScope>,
+        val focused: List<Long>,
+        val prompt: String,
+        val maskId: Long,
+        val webSearchEnabled: Boolean = false
+    )
 
     private suspend fun prepare(id: Long, focusBookIds: List<Long>, user: MessageEntity? = null): PreparedTurn {
         val current = requireIdle(id)
@@ -161,7 +193,15 @@ class LibraryCompanionRunner @Inject constructor(
                 else -> masks.settings.first().masks.firstOrNull { it.id == user.maskId }
                     ?: error("这条消息使用的面具已删除，请新建话题")
             }
-            PreparedTurn(current, scopes, focus, LibraryCompanionPrompt.build(persona, mask, scopes, focus), mask?.id ?: 0L)
+            val webReady = webSearchService?.isConfigured() == true
+            PreparedTurn(
+                current,
+                scopes,
+                focus,
+                LibraryCompanionPrompt.build(persona, mask, scopes, focus, webSearchEnabled = webReady),
+                mask?.id ?: 0L,
+                webSearchEnabled = webReady
+            )
         }
     }
 
@@ -178,6 +218,7 @@ class LibraryCompanionRunner @Inject constructor(
             val job = applicationScope.launch(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
                 val buffer = StringBuilder()
                 var roundId: String? = null
+                var completedSuccessfully = false
                 val ticker = launch {
                     while (isActive) {
                         delay(50)
@@ -186,9 +227,11 @@ class LibraryCompanionRunner @Inject constructor(
                     }
                 }
                 try {
-                    val capabilities = withContext(Dispatchers.IO) { tools.forConversation(sources, current.personaId) }
+                    val capabilities = withContext(Dispatchers.IO) {
+                        tools.forConversation(sources, current.personaId, allowWebSearch = ready.webSearchEnabled)
+                    }
                     loop.run(id, capabilities, ready.prompt, task = com.mozhi.reader.ai.client.AiTask.LIBRARY,
-                        maxRounds = 4, validateContext = sources::validate)
+                        maxRounds = if (ready.webSearchEnabled) 6 else 4, validateContext = sources::validate)
                         .buffer(32).flowOn(Dispatchers.IO).collect { event ->
                             when (event) {
                                 is AgentEvent.RoundStarted -> {
@@ -206,6 +249,7 @@ class LibraryCompanionRunner @Inject constructor(
                                 is AgentEvent.ToolFinished -> update(id) { it.copy(status = if (event.succeeded) "继续回复…" else event.detail) }
                             }
                         }
+                    completedSuccessfully = true
                 } catch (cancelled: CancellationException) {
                     withContext(NonCancellable) { savePartialIfCurrent(id, sources.all, buffer.toString(), roundId) }
                     update(id) { it.copy(status = "已停止") }
@@ -216,8 +260,14 @@ class LibraryCompanionRunner @Inject constructor(
                     update(id) { it.copy(error = error.message ?: "生成失败，请检查模型设置或网络", text = "") }
                 } finally {
                     ticker.cancel()
-                    tracker.end(id)
-                    jobs.remove(id)
+                    val selfJob = coroutineContext[Job]
+                    if (selfJob != null) {
+                        tracker.end(id, selfJob, succeeded = completedSuccessfully)
+                        if (jobs[id] === selfJob) jobs.remove(id)
+                    } else {
+                        tracker.end(id, succeeded = completedSuccessfully)
+                        jobs.remove(id)
+                    }
                     update(id) { it.copy(running = false, text = "", status = it.status?.takeIf { status -> status.startsWith("已停止") }) }
                     prune()
                 }

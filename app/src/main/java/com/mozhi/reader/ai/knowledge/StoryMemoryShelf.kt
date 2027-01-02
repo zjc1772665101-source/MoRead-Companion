@@ -6,6 +6,7 @@ import com.mozhi.reader.core.library.BookContentMutation
 import com.mozhi.reader.core.library.LibraryRepository
 import com.mozhi.reader.core.retrieval.AnnotationVisibility
 import com.mozhi.reader.core.retrieval.Bm25LexicalRecall
+import com.mozhi.reader.core.retrieval.CompanionRetrievalGate
 import com.mozhi.reader.core.retrieval.LiveReadingCursor
 import com.mozhi.reader.core.retrieval.ReadingScope
 import com.mozhi.reader.core.retrieval.RetrievalCandidate
@@ -213,7 +214,13 @@ class StoryMemoryShelf @Inject constructor(private val library: LibraryRepositor
             rank
         }
 
-    internal suspend fun forChat(bookId: Long, requested: ReadingScope, query: String, budget: Int): String =
+    internal suspend fun forChat(
+        bookId: Long,
+        requested: ReadingScope,
+        query: String,
+        budget: Int,
+        allowExcerpts: Boolean = true
+    ): String =
         withContext(Dispatchers.IO) {
             val book = library.getBook(bookId)?.takeIf { it.removedAt == 0L } ?: return@withContext ""
             val scope = requested.intersect(LiveReadingCursor.scope(book))
@@ -224,10 +231,38 @@ class StoryMemoryShelf @Inject constructor(private val library: LibraryRepositor
             if (rows.isEmpty()) return@withContext if (projection.retryableMisses.isEmpty()) "" else
                 "部分前情暂不能核对；需要时扩大正文检索，不据此认定线索不存在。"
             // The chronology is independent of what happened to match this particular query.
-            val spine = StoryMap.spine(rows, scope.clampLastChapter(book.totalChapters), (budget * .57).toInt())
+            val expectedThrough = if (!scope.isWholeBook && scope.maxCharOffset == 0) through - 1 else through
+            val spine = if (expectedThrough < 0) "" else StoryMap.spine(rows, expectedThrough, (budget * .57).toInt())
+            val warning = if (projection.retryableMisses.isNotEmpty())
+                "部分前情或原文暂不能核对；需要时扩大正文检索，不据此认定线索不存在。" else ""
+            if (!allowExcerpts) {
+                val now = library.getBook(bookId) ?: return@withContext ""
+                if (!LiveReadingCursor.scope(now).contains(scope) || !isSourceCurrent(bookId, projection.revision, stamp, through)) {
+                    return@withContext ""
+                }
+                return@withContext StoryMap.clip(listOf(warning, spine).filter { it.isNotBlank() }.joinToString("\n\n"), budget)
+            }
             val picked = projection.route(scope, query, limit = 5)
             val sources = sourcePassages(bookId,scope,picked,query)
-            val chunks = sources.rows
+            val targetsAuthorNote = CompanionRetrievalGate.queryTargetsAuthorNote(query)
+            val authorOffsets = HashMap<Int, Int?>()
+            val filteredChunks = if (targetsAuthorNote) sources.rows else sources.rows.mapNotNull { candidate ->
+                val noteStart = authorOffsets.getOrPut(candidate.chapterIndex) {
+                    val chapter = library.getChapter(bookId, candidate.chapterIndex) ?: return@getOrPut null
+                    val body = runCatching { library.readChapterTextStrict(bookId, chapter) }.getOrNull() ?: return@getOrPut null
+                    CompanionRetrievalGate.authorNoteStartOffset(body)
+                }
+                when {
+                    noteStart == null -> candidate
+                    candidate.startCharOffset >= noteStart -> null
+                    candidate.startCharOffset + candidate.text.length > noteStart -> {
+                        val trimmed = candidate.text.substring(0, noteStart - candidate.startCharOffset).trimEnd()
+                        if (trimmed.isBlank()) null
+                        else candidate.copy(text = trimmed, endCharOffset = candidate.startCharOffset + trimmed.length)
+                    }
+                    else -> candidate
+                }
+            }
             val notes = mutableListOf<String>()
             val covered = projection.coveredEnds(scope)
             for (leaf in picked) {
@@ -239,16 +274,36 @@ class StoryMemoryShelf @Inject constructor(private val library: LibraryRepositor
                 }.takeLast(2).forEach { n -> notes += (if(n.personaId == null) "读者想法" else "伴读曾想过")+
                     "（第${leaf.chapter+1}章，不是剧情事实）："+StoryMap.clip(n.note,100) }
             }
-            val evidence = Bm25LexicalRecall.rank(chunks,query.take(800),5)
+            val evidence = rankStoryExcerptsByRecency(filteredChunks, query.take(800), expectedThrough.coerceAtLeast(0), 5)
             val excerpts = evidence.map { s ->
                 "第 ${s.chapterIndex+1} 章 原文〔UTF-16偏移 ${s.startCharOffset}〕："+StoryMap.clip(s.text,370)
             }
-            val warning = if (projection.retryableMisses.isNotEmpty() || sources.unavailable.isNotEmpty())
+            val excerptSection = if (excerpts.isEmpty()) emptyList() else listOf(
+                "【按本轮关键词命中的局部参考片段（可能跨情节线，仅供语境参考，引用请核实原文）】\n" +
+                    excerpts.joinToString("\n\n")
+            )
+            val finalWarning = if (warning.isNotBlank() || sources.unavailable.isNotEmpty())
                 "部分前情或原文暂不能核对；需要时扩大正文检索，不据此认定线索不存在。" else ""
             val hint = if (picked.isEmpty()) "前情索引未命中不代表没有相关情节；需要时用 search_book 扩大检索。"
                 else "可按需展开 read_story_memory(detail) 的详细大纲或核对原文。候选章：" + picked.joinToString("、") { (it.chapter+1).toString() }
             val now = library.getBook(bookId) ?: return@withContext ""
             if (!LiveReadingCursor.scope(now).contains(scope) || !isSourceCurrent(bookId,projection.revision,stamp,through)) return@withContext ""
-            StoryMap.clip((listOf(warning,hint,spine)+excerpts+notes.take(3)).filter { it.isNotBlank() }.joinToString("\n\n"),budget)
+            StoryMap.clip((listOf(finalWarning,hint,spine)+excerptSection+notes.take(3)).filter { it.isNotBlank() }.joinToString("\n\n"),budget)
         }
+}
+
+internal fun rankStoryExcerptsByRecency(
+    chunks: List<RetrievalCandidate>,
+    query: String,
+    referenceChapter: Int,
+    limit: Int
+): List<RetrievalCandidate> {
+    if (chunks.isEmpty() || limit <= 0) return emptyList()
+    return Bm25LexicalRecall.rank(chunks, query, maxOf(limit * 3, 15))
+        .sortedByDescending { hit ->
+            val distance = (referenceChapter - hit.chapterIndex).coerceAtLeast(0)
+            val recencyBoost = 1.0 + 0.6 * kotlin.math.exp(-distance / 15.0)
+            (hit.lexicalScore ?: 0.0) * recencyBoost
+        }
+        .take(limit)
 }

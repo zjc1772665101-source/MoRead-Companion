@@ -5,6 +5,7 @@ import java.util.UUID
 
 enum class AcpConnectionStatus { DISCONNECTED, CONNECTING, CONNECTED, FAILED }
 enum class AcpTurnState { IDLE, STREAMING, CANCELLING, INTERRUPTED }
+enum class AcpHistorySource { NONE, LIVE, REMOTE_REPLAYED, OFFLINE_CACHE, RESUMED_WITH_LOCAL_CACHE }
 enum class AcpErrorKind { AUTHENTICATION_REQUIRED, ACCESS_DENIED, RESTORE, UNAVAILABLE, PROTOCOL }
 internal fun Throwable.acpKind(): AcpErrorKind? = when {
     this is AcpHttpException && status in setOf(401, 403) -> AcpErrorKind.ACCESS_DENIED
@@ -24,7 +25,7 @@ internal fun AcpErrorKind?.toStringRes(): Int = when (this) {
 internal fun Throwable.acpErrorStringRes(): Int = acpKind().toStringRes()
 data class AcpToolCallState(val toolCallId: String, val title: String = "", val name: String? = null, val kind: String? = null, val status: AcpToolCallStatus = AcpToolCallStatus.UNKNOWN, val rawStatus: String? = null, val rawInputSummary: String? = null, val contentSummary: String? = null)
 data class AcpMessageItem(val id: String = UUID.randomUUID().toString(), val role: String, val text: String = "", val thought: String = "", val toolCalls: List<AcpToolCallState> = emptyList(), val planEntries: List<AcpPlanEntry> = emptyList(), val stopReason: String? = null, val isInterrupted: Boolean = false, val createdAt: Long = System.currentTimeMillis())
-data class AcpSessionUiState(val draftScope: String? = null, val activeProfileId: String? = null, val activeConnectionId: String? = null, val connectionStatus: AcpConnectionStatus = AcpConnectionStatus.DISCONNECTED, val agentInfo: AcpAgentInfo? = null, val capabilities: AcpAgentCapabilities = AcpAgentCapabilities(), val sessionId: String? = null, val sessionTitle: String? = null, val messages: List<AcpMessageItem> = emptyList(), val liveTurn: AcpMessageItem? = null, val turnState: AcpTurnState = AcpTurnState.IDLE, val isLoadingHistory: Boolean = false, val replayNotice: String? = null, val configOptions: List<AcpConfigOption> = emptyList(), val availableCommands: List<AcpAvailableCommand> = emptyList(), val remoteSessions: List<AcpSessionInfo> = emptyList(), val remoteNextCursor: String? = null, val pendingPermissions: List<AcpPermissionRequest> = emptyList(), val errorMessage: String? = null, val updatingConfigIds: Set<String> = emptySet(), val historyBuffer: List<AcpMessageItem> = emptyList(), val errorKind: AcpErrorKind? = null, val isChangingSession: Boolean = false, val isRefreshingSessions: Boolean = false, val historyTitle: String? = null)
+data class AcpSessionUiState(val draftScope: String? = null, val activeProfileId: String? = null, val activeConnectionId: String? = null, val connectionStatus: AcpConnectionStatus = AcpConnectionStatus.DISCONNECTED, val agentInfo: AcpAgentInfo? = null, val capabilities: AcpAgentCapabilities = AcpAgentCapabilities(), val sessionId: String? = null, val offlineSessionId: String? = null, val sessionTitle: String? = null, val messages: List<AcpMessageItem> = emptyList(), val liveTurn: AcpMessageItem? = null, val turnState: AcpTurnState = AcpTurnState.IDLE, val isLoadingHistory: Boolean = false, val replayNotice: String? = null, val configOptions: List<AcpConfigOption> = emptyList(), val availableCommands: List<AcpAvailableCommand> = emptyList(), val remoteSessions: List<AcpSessionInfo> = emptyList(), val remoteNextCursor: String? = null, val pendingPermissions: List<AcpPermissionRequest> = emptyList(), val errorMessage: String? = null, val updatingConfigIds: Set<String> = emptySet(), val historyBuffer: List<AcpMessageItem> = emptyList(), val errorKind: AcpErrorKind? = null, val isChangingSession: Boolean = false, val isRefreshingSessions: Boolean = false, val historyTitle: String? = null, val historySource: AcpHistorySource = AcpHistorySource.NONE, val isReconnecting: Boolean = false, val reconnectAttempt: Int = 0, val reconnectMaxAttempts: Int = 0, val cachedSessionIds: Set<String> = emptySet(), val completedTurns: Long = 0L)
 
 internal const val FREE_CHAT_WRAP_START = "\u2063【墨知注入开始】\u2063"
 internal const val FREE_CHAT_WRAP_END = "\u2063【墨知注入结束】\u2063"
@@ -81,9 +82,12 @@ internal fun stripFreeChatInjection(wire: String): String {
     return if (legacy.isEmpty()) wire else legacy.joinToString("\n\n")
 }
 
+internal fun sanitizeAcpSensitiveText(text: String): String =
+    com.mozhi.reader.core.acp.sanitizeAcpSecretText(stripFreeChatInjection(text))
+
 object AcpSessionReducer {
     fun beginHistory(state: AcpSessionUiState, sessionId: String, preserveHistory: Boolean = false) =
-        state.copy(sessionId = sessionId, sessionTitle = state.sessionTitle.takeIf { preserveHistory },
+        state.copy(sessionId = sessionId, offlineSessionId = null, sessionTitle = state.sessionTitle.takeIf { preserveHistory },
             messages = state.messages.takeIf { preserveHistory }.orEmpty(), isLoadingHistory = true,
             historyBuffer = emptyList(), historyTitle = null, liveTurn = null, turnState = AcpTurnState.IDLE,
             pendingPermissions = emptyList(), replayNotice = null, errorMessage = null, configOptions = emptyList(),

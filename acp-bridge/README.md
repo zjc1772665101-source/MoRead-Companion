@@ -24,6 +24,8 @@ npm test
 
 `heartbeatIntervalMs` 默认 30000 毫秒。Bridge 按此间隔发送 WebSocket Ping，连续两个心跳周期未收到任何合法客户端帧时以 `1001` 关闭连接。`idleTimeoutMs` 默认 1800000 毫秒（30 分钟）。双向均无文本、二进制或续帧达到该时长后，Bridge 以 `1000` 和 `Idle timeout` 关闭连接。Ping 和 Pong 不会重置空闲计时。两项均接受 `0`（禁用对应计时器）或 `100` 至 `2147483647` 的整数毫秒值。关闭连接会回收对应的 Agent 进程。
 
+弱网续流保活：`detachGraceMs` 默认 90000 毫秒（允许 `0` 禁用或 `1000`–`600000`），`maxReplayEvents` 默认 512（`1`–`4096`），`maxReplayBytes` 默认 1048576 字节（`4096`–`16777216`）。仅当客户端握手携带 `X-MoRead-Resume-Mode: 1` 且未进入私密查书/书库租约作用域时，非正常断线（如网络闪断或心跳超时 `1001`）才在保活窗口内暂留进程并缓存有界事件；保活中进程仍计入 `maxConnections` 预算，客户端主动 `Close(1000)`、缓存溢出或窗口超时均立即回收。重连携带 `X-MoRead-Resume-Token` 和 `X-MoRead-Last-Seq` 可滚动轮换令牌并补发遗漏帧；失效或溢出返回 HTTP `410`。
+
 ## 部署资产与俄勒冈 VPS
 
 `deploy/` 包含安装脚本、systemd 加固单元、Cloudflare Tunnel / nginx / Caddy 示例、自由聊天规则、权限安全参考和零额度冒烟工具。示例域名均须自行替换。俄勒冈现有 443 由其他服务占用：复用现有 cloudflared 隧道直接连接 Bridge 的 loopback 端口，或接入现有 nginx 再连接 Bridge；不要为此启动占用 443 的 Caddy。模板仅供人工合并，安装器绝不修改现有代理或隧道配置。独立 VPS 的 Caddy 示例要求该机器有可用的 80/443。

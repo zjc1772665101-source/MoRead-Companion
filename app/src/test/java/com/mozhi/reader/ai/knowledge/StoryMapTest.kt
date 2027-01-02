@@ -39,6 +39,7 @@ class StoryMapTest {
         val text=StoryMap.spine(rows,8,120)
         assertTrue(text.length<=120)
         assertTrue(text.contains("尚无梗概"))
+        assertTrue(text.contains("第 4 章尚无梗概"))
         assertEquals("",StoryMap.spine(rows,-1,800))
         assertEquals("甲",StoryMap.clip("甲😀乙",2))
     }

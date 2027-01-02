@@ -454,6 +454,11 @@
             android:name=".ai.knowledge.KnowledgeTaskService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- 伴读与 ACP 自由聊天：长思考或后台生成时保活，离开应用完成时发送无正文提示通知。 -->
+        <service
+            android:name=".ai.chat.CompanionChatKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <!-- 笔记导出分享用：cache/export 下的 Markdown 经内容 URI 交给其他应用。 -->
         <provider
             android:name="androidx.core.content.FileProvider"

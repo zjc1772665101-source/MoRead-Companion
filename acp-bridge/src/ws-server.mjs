@@ -2,18 +2,33 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
-export function acceptWebSocket(req, socket, head, config) {
+export function acceptWebSocket(req, socket, head, config, extraHeaders = {}) {
   const key = req.headers['sec-websocket-key'];
   if (req.method !== 'GET' || req.headers.upgrade?.toLowerCase() !== 'websocket' || !req.headers.connection?.toLowerCase().split(/\s*,\s*/).includes('upgrade') || req.headers['sec-websocket-version'] !== '13' || typeof key !== 'string' || !/^[A-Za-z0-9+/]{22}==$/.test(key) || Buffer.from(key, 'base64').length !== 16) return null;
   const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
-  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nX-MoRead-Book-Lookup: 1\r\n\r\n`);
+  const headers = [
+    'HTTP/1.1 101 Switching Protocols',
+    'Upgrade: websocket',
+    'Connection: Upgrade',
+    `Sec-WebSocket-Accept: ${accept}`,
+    'X-MoRead-Book-Lookup: 1',
+    'X-MoRead-Library-Lookup: 1',
+    'X-MoRead-Resume: 1'
+  ];
+  for (const [name, value] of Object.entries(extraHeaders)) {
+    if (typeof value === 'string' && /^[A-Za-z0-9-]+$/.test(name) && !/[\r\n]/.test(value)) {
+      headers.push(`${name}: ${value}`);
+    }
+  }
+  socket.write(headers.join('\r\n') + '\r\n\r\n');
   return new WebSocketConnection(socket, head, config);
 }
 
 export class WebSocketConnection extends EventEmitter {
   constructor(socket, head, config) {
-    super(); this.socket = socket; this.max = config.maxFrameBytes; this.maxFragments = config.maxFragments; this.fragmentTimeoutMs = config.fragmentTimeoutMs; this.maxQueuedBytes = config.maxQueuedBytes; this.buffer = Buffer.alloc(0); this.fragments = []; this.fragmentOpcode = 0; this.fragmentBytes = 0; this.closing = false; this.paused = false;
+    super(); this.socket = socket; this.max = config.maxFrameBytes; this.maxFragments = config.maxFragments; this.fragmentTimeoutMs = config.fragmentTimeoutMs; this.maxQueuedBytes = config.maxQueuedBytes; this.buffer = Buffer.alloc(0); this.fragments = []; this.fragmentOpcode = 0; this.fragmentBytes = 0; this.closing = false; this.paused = false; this.clientCloseCode = undefined; this.serverCloseCode = undefined;
     socket.on('data', data => this.consume(data));
+    socket.once('end', () => { if (!this.closing) this.destroy(); });
     socket.on('error', err => { this.destroy(); if (this.listenerCount('error')) this.emit('error', err); });
     socket.once('close', () => { clearTimeout(this.closeTimer); this.stopActivity(); this.emit('close'); });
     const { heartbeatIntervalMs, idleTimeoutMs } = config;
@@ -77,6 +92,7 @@ export class WebSocketConnection extends EventEmitter {
   }
   close(code = 1000, reason = '') {
     if (this.closing) return;
+    if (this.serverCloseCode === undefined) this.serverCloseCode = code;
     let bytes = Buffer.from(reason); if (bytes.length > 123) bytes = Buffer.alloc(0);
     const p = Buffer.alloc(2 + bytes.length); p.writeUInt16BE(code); bytes.copy(p, 2); this.sendClose(p);
   }
@@ -96,7 +112,8 @@ export class WebSocketConnection extends EventEmitter {
       const mask = b.subarray(pos, pos + 4); pos += 4; const payload = Buffer.allocUnsafe(n); for (let i = 0; i < n; i++) payload[i] = b[pos + i] ^ mask[i % 4]; this.buffer = b.subarray(pos + n);
       if (opcode === 8) {
         if (n === 1) return this.close(1002, 'Protocol error');
-        if (n >= 2) { const c = payload.readUInt16BE(); if (c < 1000 || c >= 5000 || [1004,1005,1006,1015].includes(c) || (c >= 1016 && c < 3000)) return this.close(1002, 'Protocol error'); try { decoder.decode(payload.subarray(2)); } catch { return this.close(1007, 'Invalid UTF-8'); } }
+        if (n >= 2) { const c = payload.readUInt16BE(); if (c < 1000 || c >= 5000 || [1004,1005,1006,1015].includes(c) || (c >= 1016 && c < 3000)) return this.close(1002, 'Protocol error'); try { decoder.decode(payload.subarray(2)); } catch { return this.close(1007, 'Invalid UTF-8'); } this.clientCloseCode = c; }
+        else this.clientCloseCode = 1005;
         return this.sendClose(payload);
       }
       if (opcode === 9 || opcode === 10) {

@@ -64,6 +64,8 @@ internal sealed interface ChatEntry {
         val canReroll: Boolean = false,
         /** Usage belongs to the whole model message, even when displayed as several bubbles. */
         val isLastMessagePart: Boolean = true,
+        /** True when this persisted/live message was split into more than one bubble. */
+        val hasMultipleParts: Boolean = false,
         /**
          * 互动岛专用：所属消息在互动会话里的身份（clientRoundId 优先，与流式条目一致，
          * 流式 → 落库不重建引擎槽）、整条消息的原文与是否已写完。
@@ -171,6 +173,7 @@ internal fun buildCompanionChatEntries(
                                 fromUser = fromUser,
                                 message = item.message,
                                 isLastMessagePart = index == parts.lastIndex,
+                                hasMultipleParts = parts.size > 1,
                                 timestamp = item.message.createdAt,
                                 canReroll = !fromUser &&
                                     item.message.id == lastAssistantMessageId &&

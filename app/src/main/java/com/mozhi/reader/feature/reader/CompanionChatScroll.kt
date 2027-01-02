@@ -107,6 +107,19 @@ internal class CompanionChatScrollState(initialLastIndex: Int = -1) {
             returningToLatest = false
         }
     }
+
+    suspend fun jumpToIndex(index: Int) {
+        if (index < 0) return
+        pauseFollowing()
+        val info = listState.layoutInfo
+        if (index >= info.totalItemsCount) return
+        val firstVisible = info.visibleItemsInfo.firstOrNull()?.index ?: 0
+        if (kotlin.math.abs(index - firstVisible) > 12) {
+            listState.scrollToItem(index)
+        } else {
+            listState.animateScrollToItem(index)
+        }
+    }
 }
 
 @Composable

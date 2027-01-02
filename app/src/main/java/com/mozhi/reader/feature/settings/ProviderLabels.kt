@@ -1,5 +1,8 @@
 package com.mozhi.reader.feature.settings
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import com.mozhi.reader.R
 import com.mozhi.reader.ai.client.AiJson
 import com.mozhi.reader.ai.client.ApiDialect
 import com.mozhi.reader.ai.client.PromptCacheTtl
@@ -116,10 +119,14 @@ internal fun ApiDialect.defaultBaseUrl(): String = when (this) {
     ApiDialect.GEMINI -> "https://generativelanguage.googleapis.com"
 }
 
+@Composable
 internal fun ReasoningEffort.label(): String = when (this) {
+    ReasoningEffort.MINIMAL -> stringResource(R.string.ai_effort_minimal)
     ReasoningEffort.LOW -> "低"
     ReasoningEffort.MEDIUM -> "中"
     ReasoningEffort.HIGH -> "高"
+    ReasoningEffort.XHIGH -> stringResource(R.string.ai_effort_xhigh)
+    ReasoningEffort.MAX -> stringResource(R.string.ai_effort_max)
 }
 
 /** Writes the chip choice into extraJson's `reasoning` key, leaving other keys untouched. */

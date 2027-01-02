@@ -12,6 +12,23 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
     setTimeout(() => write({ jsonrpc: '2.0', id: msg.id, result: {} }), msg.params.delayMs).unref();
     continue;
   }
+  if (msg.method === 'mock/burst') {
+    const { delayMs = 0, count = 1, size = 16, prefix = 'chunk' } = msg.params ?? {};
+    setTimeout(() => {
+      for (let i = 0; i < count; i++) {
+        notify('agent_message_chunk', { content: { type: 'text', text: `${prefix}-${i}-${'x'.repeat(size)}` } });
+      }
+      write({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', count } });
+    }, delayMs).unref();
+    continue;
+  }
+  if (msg.method === 'mock/delayedPermission') {
+    setTimeout(() => {
+      write({ jsonrpc: '2.0', id: msg.params.permId ?? 901, method: 'session/request_permission', params: { sessionId: 's1', toolCall: { title: 'delayed' }, options: [] } });
+      write({ jsonrpc: '2.0', id: msg.id, result: { ok: true } });
+    }, msg.params.delayMs ?? 100).unref();
+    continue;
+  }
   if (msg.id === 900) { notify('tool_call_update'); notify('agent_message_chunk'); notify('config_option_update'); write({ jsonrpc: '2.0', id: 8, result: { stopReason: 'end_turn' } }); continue; }
   if (msg.method === 'session/cancel') { write({ jsonrpc: '2.0', method: 'mock/cancelled', params: {} }); continue; }
   if (msg.method === 'session/prompt') { notify('agent_thought_chunk'); notify('tool_call'); write({ jsonrpc: '2.0', id: 900, method: 'session/request_permission', params: {} }); continue; }

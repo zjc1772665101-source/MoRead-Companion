@@ -8,7 +8,22 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material3.Surface
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material.icons.outlined.FormatListBulleted
+import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.SwapHoriz
+import com.mozhi.reader.feature.companion.ChatModeKind
+import com.mozhi.reader.feature.companion.ChatModeSwitchConfig
+import com.mozhi.reader.feature.companion.ChatModeSwitcherSheet
+import com.mozhi.reader.feature.companion.labelRes
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
+import com.mozhi.reader.R
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -51,9 +66,90 @@ internal fun CompanionChatHeader(
     onShowConversations: () -> Unit,
     embedded: Boolean = false,
     isSavingMessage: Boolean = false,
-    engineAction: (@Composable () -> Unit)? = null
+    engineAction: (@Composable () -> Unit)? = null,
+    turnCount: Int = 0,
+    canExportConversation: Boolean = false,
+    onOpenTurnNavigator: (() -> Unit)? = null,
+    onExportConversation: (() -> Unit)? = null,
+    modeSwitch: ChatModeSwitchConfig? = null
 ) {
     val sidebar = LocalCompanionSidebarVisible.current
+    var moreExpanded by remember { mutableStateOf(false) }
+    var showModeSwitcher by remember { mutableStateOf(false) }
+    val currentMode = modeSwitch?.current ?: ChatModeKind.SINGLE_BOOK
+    val hasMoreMenu = true
+    val moreMenuButton: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { buttonSize ->
+        Box {
+            IconButton(onClick = { moreExpanded = true }, modifier = Modifier.size(buttonSize)) {
+                Icon(
+                    Icons.Outlined.MoreVert,
+                    contentDescription = stringResource(R.string.chat_more_actions),
+                    tint = palette.onBackground,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.chat_modes_guide_menu))
+                            Text(
+                                text = stringResource(currentMode.labelRes()),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.muted,
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
+                        }
+                    },
+                    leadingIcon = { Icon(Icons.Outlined.SwapHoriz, null) },
+                    onClick = {
+                        moreExpanded = false
+                        showModeSwitcher = true
+                    }
+                )
+                if (onOpenTurnNavigator != null) {
+                    DropdownMenuItem(
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(stringResource(R.string.chat_turn_navigator_title))
+                                if (turnCount > 0) {
+                                    Text(
+                                        text = stringResource(R.string.chat_turn_count, turnCount),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.muted,
+                                        modifier = Modifier.padding(start = 8.dp)
+                                    )
+                                }
+                            }
+                        },
+                        enabled = turnCount > 0,
+                        leadingIcon = { Icon(Icons.Outlined.FormatListBulleted, null) },
+                        onClick = {
+                            moreExpanded = false
+                            onOpenTurnNavigator()
+                        }
+                    )
+                }
+                if (onExportConversation != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_export_current)) },
+                        enabled = canExportConversation,
+                        leadingIcon = { Icon(Icons.Outlined.IosShare, null) },
+                        onClick = {
+                            moreExpanded = false
+                            onExportConversation()
+                        }
+                    )
+                }
+            }
+        }
+    }
+    if (showModeSwitcher) {
+        ChatModeSwitcherSheet(
+            config = modeSwitch ?: ChatModeSwitchConfig(current = ChatModeKind.SINGLE_BOOK),
+            onDismiss = { showModeSwitcher = false }
+        )
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -156,7 +252,10 @@ internal fun CompanionChatHeader(
                         modifier = Modifier.size(22.dp)
                     )
                 }
+                if (hasMoreMenu) moreMenuButton(40.dp)
             }
+        } else if (hasMoreMenu) {
+            HeaderGlass(palette, CircleShape) { moreMenuButton(42.dp) }
         }
     }
 }

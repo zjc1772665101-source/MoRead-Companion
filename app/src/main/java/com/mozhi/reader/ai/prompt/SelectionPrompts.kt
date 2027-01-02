@@ -13,11 +13,13 @@ enum class SelectionAiAction(val label: String) {
  */
 object SelectionPrompts {
 
-    fun system(bookTitle: String, chapterTitle: String): String = buildString {
+    fun system(bookTitle: String, chapterTitle: String, webSearchEnabled: Boolean = false): String = buildString {
         append("你是「墨知」阅读器的伴读助手，正在陪用户阅读")
         if (bookTitle.isNotBlank()) append("《").append(bookTitle).append("》")
         if (chapterTitle.isNotBlank()) append("的「").append(chapterTitle).append("」一节")
         append("。根据选段直接回答，使用简体中文，不复述原文，控制在三百字以内。")
+        val guidance = WebSearchPrompts.selectionGuidance(webSearchEnabled)
+        if (guidance.isNotEmpty()) append('\n').append(guidance)
     }
 
     fun firstMessage(

@@ -60,6 +60,8 @@ class ReaderToolset @Inject constructor(
 ) {
     private val sourceRegistry = BookSourceRegistry()
 
+    fun webTools(): List<AgentTool> = listOf(WebSearchTool(webSearchService), WebScrapeTool(webSearchService))
+
     fun forBook(
         bookId: Long,
         personaId: Long? = null,

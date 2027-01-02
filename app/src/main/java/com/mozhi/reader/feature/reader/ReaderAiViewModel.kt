@@ -4,10 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mozhi.reader.ai.agent.AgentEvent
 import com.mozhi.reader.ai.agent.AgentLoop
+import com.mozhi.reader.ai.agent.ReaderToolset
 import com.mozhi.reader.ai.chat.AiChatRepository
 import com.mozhi.reader.ai.client.AiClientException
 import com.mozhi.reader.ai.prompt.SelectionAiAction
 import com.mozhi.reader.ai.prompt.SelectionPrompts
+import com.mozhi.reader.ai.search.WebSearchService
 import com.mozhi.reader.core.database.entity.MessageEntity
 import com.mozhi.reader.core.database.entity.ModelRole
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -41,10 +43,24 @@ data class ReaderAiUiState(
 )
 
 @HiltViewModel
-class ReaderAiViewModel @Inject constructor(
+class ReaderAiViewModel private constructor(
     private val chatRepository: AiChatRepository,
-    private val agentLoop: AgentLoop
+    private val agentLoop: AgentLoop,
+    private val readerToolset: ReaderToolset?,
+    private val webSearchService: WebSearchService?,
+    @Suppress("UNUSED_PARAMETER") compatMarker: Boolean
 ) : ViewModel() {
+    @Inject constructor(
+        chatRepository: AiChatRepository,
+        agentLoop: AgentLoop,
+        readerToolset: ReaderToolset,
+        webSearchService: WebSearchService
+    ) : this(chatRepository, agentLoop, readerToolset, webSearchService, false)
+
+    internal constructor(
+        chatRepository: AiChatRepository,
+        agentLoop: AgentLoop
+    ) : this(chatRepository, agentLoop, null, null, true)
 
     private val mutableState = MutableStateFlow(ReaderAiUiState())
     val uiState = mutableState.asStateFlow()
@@ -65,11 +81,13 @@ class ReaderAiViewModel @Inject constructor(
         mutableState.value = ReaderAiUiState(request = request)
         viewModelScope.launch {
             try {
+                val webEnabled = request.action != SelectionAiAction.TRANSLATE &&
+                    (webSearchService?.isConfigured() == true)
                 val conversationId = chatRepository.startConversation(
                     bookId = request.bookId,
                     title = "${request.action.label}：${request.selection.take(24)}",
                     type = CONVERSATION_TYPE,
-                    systemPrompt = SelectionPrompts.system(request.bookTitle, request.chapterTitle),
+                    systemPrompt = SelectionPrompts.system(request.bookTitle, request.chapterTitle, webEnabled),
                     firstUserMessage = SelectionPrompts.firstMessage(
                         action = request.action,
                         selection = request.selection,
@@ -106,7 +124,7 @@ class ReaderAiViewModel @Inject constructor(
                 trimmed
             }
             chatRepository.appendUserMessage(conversationId, content)
-            stream(conversationId)
+            stream(conversationId, isFollowUp = true)
         }
     }
 
@@ -153,7 +171,7 @@ class ReaderAiViewModel @Inject constructor(
         }
     }
 
-    private fun stream(conversationId: Long) {
+    private fun stream(conversationId: Long, isFollowUp: Boolean = false) {
         streamJob?.cancel()
         streamJob = viewModelScope.launch {
             mutableState.value = mutableState.value.copy(
@@ -166,15 +184,31 @@ class ReaderAiViewModel @Inject constructor(
             streamBuffer.setLength(0)
             val ticker = launchStreamingTicker(::publishStreamingSnapshot)
             try {
+                val request = startedRequest
+                val allowWeb = (request?.action != SelectionAiAction.TRANSLATE || isFollowUp) &&
+                    (webSearchService?.isConfigured() == true)
+                val tools = if (allowWeb) readerToolset?.webTools().orEmpty() else emptyList()
+                val followUpSystemPrompt = if (
+                    request != null &&
+                    request.action == SelectionAiAction.TRANSLATE &&
+                    isFollowUp &&
+                    allowWeb
+                ) {
+                    SelectionPrompts.system(request.bookTitle, request.chapterTitle, webSearchEnabled = true)
+                } else {
+                    null
+                }
                 agentLoop.run(
-                    task = when (startedRequest?.action) {
+                    task = when (request?.action) {
                         SelectionAiAction.TRANSLATE -> com.mozhi.reader.ai.client.AiTask.TRANSLATE
                         SelectionAiAction.ANALYZE -> com.mozhi.reader.ai.client.AiTask.ANALYZE
                         else -> com.mozhi.reader.ai.client.AiTask.ASK
                     },
                     conversationId = conversationId,
-                    tools = emptyList(),
-                    modelRole = if (startedRequest?.action == SelectionAiAction.TRANSLATE) ModelRole.TRANSLATION else ModelRole.CHEAP
+                    tools = tools,
+                    systemPrompt = followUpSystemPrompt,
+                    maxRounds = if (tools.isNotEmpty()) 4 else 1,
+                    modelRole = if (request?.action == SelectionAiAction.TRANSLATE) ModelRole.TRANSLATION else ModelRole.CHEAP
                 ).collect { event ->
                     when (event) {
                         is AgentEvent.Text -> {

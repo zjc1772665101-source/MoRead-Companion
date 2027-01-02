@@ -23,11 +23,11 @@ after(async () => server.shutdown());
 function frame(data, opcode = 1, fin = true, masked = true) {
   const p = Buffer.isBuffer(data) ? data : Buffer.from(data); const n = p.length; const extra = n < 126 ? 0 : n <= 65535 ? 2 : 8; const h = Buffer.alloc(2 + extra + (masked ? 4 : 0)); h[0] = (fin ? 128 : 0) | opcode; h[1] = (masked ? 128 : 0) | (extra === 0 ? n : extra === 2 ? 126 : 127); if (extra === 2) h.writeUInt16BE(n, 2); if (extra === 8) h.writeBigUInt64BE(BigInt(n), 2); const body = Buffer.from(p); if (masked) { const mask = randomBytes(4); mask.copy(h, 2 + extra); for (let i = 0; i < n; i++) body[i] ^= mask[i % 4]; } return Buffer.concat([h, body]);
 }
-function connect(query = '?agent=mock', authorization = 'Bearer secret-token', address = base) {
+function connect(query = '?agent=mock', authorization = 'Bearer secret-token', address = base, extraHeaders = {}) {
   return new Promise((resolve, reject) => {
-    const headers = { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Key': randomBytes(16).toString('base64'), 'Sec-WebSocket-Version': '13' }; if (authorization !== null) headers.Authorization = authorization;
+    const headers = { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Key': randomBytes(16).toString('base64'), 'Sec-WebSocket-Version': '13', ...extraHeaders }; if (authorization !== null) headers.Authorization = authorization;
     const req = http.request(address + '/v1/acp' + query, { headers });
-    req.on('response', res => { res.resume(); resolve({ status: res.statusCode }); });
+    req.on('response', res => { res.resume(); resolve({ status: res.statusCode, headers: res.headers }); });
     req.on('error', reject);
     req.on('upgrade', (res, socket, head) => {
       let buffer = Buffer.alloc(0); const queue = [], pending = [];
@@ -38,7 +38,7 @@ function connect(query = '?agent=mock', authorization = 'Bearer secret-token', a
         for (const { reject: rejectNext } of pending.splice(0)) rejectNext(new Error('WebSocket closed'));
         resolveClose();
       }));
-      const client = { status: res.statusCode, socket, closed, send: x => socket.write(frame(JSON.stringify(x))),
+      const client = { status: res.statusCode, headers: res.headers, socket, closed, send: x => socket.write(frame(JSON.stringify(x))),
         next() {
           if (queue.length) return Promise.resolve(queue.shift());
           if (socket.destroyed) return Promise.reject(new Error('WebSocket closed'));
@@ -143,11 +143,15 @@ test('zero-credit smoke test verifies a live bridge and handles missing login', 
   const result = await runSmokeTest({ url: base, token: 'secret-token', agent: 'mock' });
   assert.equal(result.status, 'ok'); assert.equal(result.sessionList, 'ok');
   assert.equal(result.bookLookupV1, true);
+  assert.equal(result.libraryLookupV1, true);
+  assert.equal(result.resumeV1, true);
   const { instance, address } = await localServer({ agents: [{ ...config.agents[0], env: { MOCK_AUTH_REQUIRED: '1' } }] });
   try {
     const missing = await runSmokeTest({ url: address, token: 'secret-token' });
     assert.equal(missing.status, 'auth_required'); assert.equal(missing.agent, 'mock');
     assert.equal(missing.bookLookupV1, true);
+    assert.equal(missing.libraryLookupV1, true);
+    assert.equal(missing.resumeV1, true);
     assert.equal(JSON.stringify(missing).includes('secret-token'), false);
   } finally { await instance.shutdown(); }
 });
@@ -157,6 +161,8 @@ test('smoke test CLI preserves the boolean book lookup capability', async () => 
   const result = JSON.parse(stdout);
   assert.equal(result.status, 'ok');
   assert.equal(result.bookLookupV1, true);
+  assert.equal(result.libraryLookupV1, true);
+  assert.equal(result.resumeV1, true);
 });
 
 test('smoke test handles a 64-bit WebSocket frame length', async () => {
@@ -362,4 +368,112 @@ test('heartbeat and idle intervals accept disabled or bounded integer values', (
       assert.equal(validateConfig({ ...config, [name]: value })[name], value);
     }
   }
+});
+
+test('resume config validates detachGraceMs, maxReplayEvents and maxReplayBytes', () => {
+  const parsed = validateConfig(config);
+  assert.equal(parsed.detachGraceMs, 90_000);
+  assert.equal(parsed.maxReplayEvents, 512);
+  assert.equal(parsed.maxReplayBytes, 1_048_576);
+  for (const bad of [-1, 500, 600_001, 1.5, '90000']) assert.throws(() => validateConfig({ ...config, detachGraceMs: bad }), /detachGraceMs/);
+  assert.equal(validateConfig({ ...config, detachGraceMs: 0 }).detachGraceMs, 0);
+  assert.equal(validateConfig({ ...config, detachGraceMs: 1000 }).detachGraceMs, 1000);
+  for (const bad of [0, -1, 4097]) assert.throws(() => validateConfig({ ...config, maxReplayEvents: bad }), /maxReplayEvents/);
+  for (const bad of [0, 1024, 16_777_217]) assert.throws(() => validateConfig({ ...config, maxReplayBytes: bad }), /maxReplayBytes/);
+});
+
+test('resume keeps detached agent alive, replays missed chunks and permission, rotates token and rejects stale token', async () => {
+  const { instance, address } = await localServer({ maxConnections: 1, detachGraceMs: 5000, agents: [config.agents[0], { ...config.agents[0], id: 'other' }] });
+  try {
+    const ws1 = await connect('?agent=mock', 'Bearer secret-token', address, { 'X-MoRead-Resume-Mode': '1' });
+    assert.equal(ws1.status, 101);
+    const token1 = ws1.headers['x-moread-resume-token'];
+    assert.ok(token1);
+    ws1.send({ jsonrpc: '2.0', id: 1, method: 'initialize' });
+    const pid = (await ws1.json()).result.pid;
+    // Schedule missed chunks + permission while socket is torn down abruptly.
+    ws1.send({ jsonrpc: '2.0', id: 2, method: 'mock/burst', params: { delayMs: 80, count: 2, size: 8, prefix: 'gap' } });
+    ws1.send({ jsonrpc: '2.0', id: 3, method: 'mock/delayedPermission', params: { delayMs: 120, permId: 901 } });
+    ws1.socket.destroy();
+    await ws1.closed;
+
+    // Detached process must still consume admission capacity!
+    assert.equal((await connect('?agent=mock', 'Bearer secret-token', address)).status, 503);
+    // Wrong agent id must be rejected with 410.
+    const wrongAgent = await connect('?agent=other', 'Bearer secret-token', address, { 'X-MoRead-Resume-Token': token1, 'X-MoRead-Last-Seq': '1' });
+    assert.equal(wrongAgent.status, 410);
+
+    await delay(220);
+    const ws2 = await connect('?agent=mock', 'Bearer secret-token', address, { 'X-MoRead-Resume-Token': token1, 'X-MoRead-Last-Seq': '1' });
+    assert.equal(ws2.status, 101);
+    assert.equal(ws2.headers['x-moread-resume-status'], 'attached');
+    assert.equal(ws2.headers['x-moread-replay-from'], '2');
+    const token2 = ws2.headers['x-moread-resume-token'];
+    assert.ok(token2 && token2 !== token1);
+
+    // Replayed frames in exact order: 2 chunks + burst result + permission + delayedPermission result.
+    const m1 = await ws2.json(); assert.ok(m1.params.update.content.text.startsWith('gap-0-'));
+    const m2 = await ws2.json(); assert.ok(m2.params.update.content.text.startsWith('gap-1-'));
+    const m3 = await ws2.json(); assert.equal(m3.id, 2);
+    const m4 = await ws2.json(); assert.equal(m4.method, 'session/request_permission'); assert.equal(m4.id, 901);
+    const m5 = await ws2.json(); assert.equal(m5.id, 3);
+
+    // Stale token1 cannot be reused after rotation.
+    const stale = await connect('?agent=mock', 'Bearer secret-token', address, { 'X-MoRead-Resume-Token': token1, 'X-MoRead-Last-Seq': '1' });
+    assert.equal(stale.status, 410);
+
+    // Graceful close(1000) reaps immediately without keeping process alive.
+    ws2.close();
+    await ws2.closed;
+    await assertChildExited(pid);
+    const afterClose = await connect('?agent=mock', 'Bearer secret-token', address, { 'X-MoRead-Resume-Token': token2, 'X-MoRead-Last-Seq': '6' });
+    assert.equal(afterClose.status, 410);
+  } finally { await instance.shutdown(); }
+});
+
+test('resume detaches on abnormal drop, reaps on grace timeout and on replay overflow', async () => {
+  const { instance, address } = await localServer({ maxConnections: 1, detachGraceMs: 1000, maxReplayEvents: 2, maxReplayBytes: 4096 });
+  try {
+    // Grace timeout case
+    const a = await connect('?agent=mock', 'Bearer secret-token', address, { 'X-MoRead-Resume-Mode': '1' });
+    const tokenA = a.headers['x-moread-resume-token'];
+    a.send({ jsonrpc: '2.0', id: 1, method: 'initialize' });
+    const pidA = (await a.json()).result.pid;
+    a.socket.destroy();
+    await a.closed;
+    await delay(1250);
+    await assertChildExited(pidA);
+    assert.equal((await connect('?agent=mock', 'Bearer secret-token', address, { 'X-MoRead-Resume-Token': tokenA, 'X-MoRead-Last-Seq': '1' })).status, 410);
+
+    // Replay overflow case
+    const b = await connect('?agent=mock', 'Bearer secret-token', address, { 'X-MoRead-Resume-Mode': '1' });
+    const tokenB = b.headers['x-moread-resume-token'];
+    b.send({ jsonrpc: '2.0', id: 1, method: 'initialize' });
+    const pidB = (await b.json()).result.pid;
+    b.send({ jsonrpc: '2.0', id: 2, method: 'mock/burst', params: { delayMs: 80, count: 4, size: 16, prefix: 'ovf' } });
+    b.socket.destroy();
+    await b.closed;
+    await delay(200);
+    await assertChildExited(pidB);
+    const overflow = await connect('?agent=mock', 'Bearer secret-token', address, { 'X-MoRead-Resume-Token': tokenB, 'X-MoRead-Last-Seq': '1' });
+    assert.equal(overflow.status, 410);
+  } finally { await instance.shutdown(); }
+});
+
+test('entering private book/library scope immediately revokes resume token', async () => {
+  const { instance, address } = await localServer({ maxConnections: 1, detachGraceMs: 5000 });
+  try {
+    const ws = await connect('?agent=mock', 'Bearer secret-token', address, { 'X-MoRead-Resume-Mode': '1' });
+    const token = ws.headers['x-moread-resume-token'];
+    assert.ok(token);
+    ws.send({ jsonrpc: '2.0', id: 1, method: 'initialize' });
+    const pid = (await ws.json()).result.pid;
+    ws.send({ jsonrpc: '2.0', id: 2, method: '_mozhi/book-tools/prepare', params: { version: 1, scope: 'library', names: ['find_books'] } });
+    const prepared = await ws.json();
+    assert.deepEqual(prepared.result, { version: 1, scope: 'library', names: ['find_books'] });
+    ws.socket.destroy();
+    await ws.closed;
+    await assertChildExited(pid);
+    assert.equal((await connect('?agent=mock', 'Bearer secret-token', address, { 'X-MoRead-Resume-Token': token, 'X-MoRead-Last-Seq': '1' })).status, 410);
+  } finally { await instance.shutdown(); }
 });

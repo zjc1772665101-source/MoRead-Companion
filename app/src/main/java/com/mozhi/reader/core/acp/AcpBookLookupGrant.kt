@@ -12,8 +12,8 @@ data class AcpBookLookupGrant(
 
 internal fun AcpConnectionConfig.canDiscloseExtraContent(): Boolean {
     val uri = runCatching { URI(endpointUrl) }.getOrNull() ?: return false
-    return uri.scheme?.lowercase() in setOf("wss","https") || (allowCleartext && uri.scheme?.lowercase() in setOf("ws","http") &&
-        uri.host?.lowercase() in setOf("127.0.0.1","[::1]","::1","localhost"))
+    return uri.scheme?.lowercase() in setOf("wss", "https") || (allowCleartext && uri.scheme?.lowercase() in setOf("ws", "http") &&
+        uri.host?.lowercase() in setOf("127.0.0.1", "[::1]", "::1", "localhost"))
 }
 
 internal fun AcpPersistedState.lookupRoute(book: Long): AcpBookLookupGrant? {
@@ -28,7 +28,22 @@ internal fun AcpPersistedState.lookupRoute(book: Long): AcpBookLookupGrant? {
         globalChatSelection.takeIf { book !in bookCompanionProfiles })
 }
 
-internal fun AcpPersistedState.withLookupDecision(book: Long,expected: AcpBookLookupGrant, allow: Boolean): AcpPersistedState {
+internal fun AcpPersistedState.libraryLookupRoute(): AcpBookLookupGrant? {
+    val key = libraryRouteKey() ?: return null
+    val profile = profiles.singleOrNull { it.id == key.profileId } ?: return null
+    val connection = connections.singleOrNull { it.id == profile.connectionId } ?: return null
+    if (connection.mode != AcpEndpointMode.BRIDGE) return null
+    if (!connection.canDiscloseExtraContent()) return null
+    return AcpBookLookupGrant(profile.id, connection.id, profile.routeRevision, connection.routeRevision,
+        globalLibrary?.profileId.takeIf { libraryCompanionProfileId == null })
+}
+
+internal fun AcpPersistedState.withLookupDecision(book: Long, expected: AcpBookLookupGrant, allow: Boolean): AcpPersistedState {
     require(lookupRoute(book) == expected) { "Book route changed" }
     return copy(bookLookupGrants = if (allow) bookLookupGrants + (book to expected) else bookLookupGrants - book)
+}
+
+internal fun AcpPersistedState.withLibraryLookupDecision(expected: AcpBookLookupGrant, allow: Boolean): AcpPersistedState {
+    require(libraryLookupRoute() == expected) { "Library route changed" }
+    return copy(libraryLookupGrant = if (allow) expected else null)
 }

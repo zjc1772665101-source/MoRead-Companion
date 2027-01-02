@@ -18,9 +18,9 @@ class ResponsesParameterCompatibilityTest {
         Fixture { _, _ -> Reply(200, success) }.use { fixture ->
             val client = OpenAiResponsesClient("https://example.invalid", "test", "shared", fixture.http)
             val base = ChatOptions(reasoning = ReasoningEffort.HIGH)
-            val choices = listOf(null, "medium", "low", "none", "default", null)
+            val choices = listOf(null, "minimal", "medium", "low", "xhigh", "max", "none", "default", null)
             for (choice in choices) client.chat(messages, base.withEffort(choice, ApiDialect.OPENAI_RESPONSES))
-            assertEquals(listOf("high", "medium", "low", "none", null, "high"), fixture.requests.map {
+            assertEquals(listOf("high", "minimal", "medium", "low", "xhigh", "max", "none", null, "high"), fixture.requests.map {
                 assertFalse("reasoning_effort" in it)
                 assertEquals(JsonPrimitive(false), it["store"])
                 it["reasoning"]?.jsonObject?.get("effort")?.jsonPrimitive?.content

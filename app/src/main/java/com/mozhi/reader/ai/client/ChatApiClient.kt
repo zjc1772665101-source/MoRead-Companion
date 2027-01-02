@@ -40,9 +40,12 @@ enum class ApiDialect {
  * OFF sends nothing and leaves the provider default untouched.
  */
 enum class ReasoningEffort(val wire: String, val budgetTokens: Int) {
+    MINIMAL("minimal", 1024),
     LOW("low", 2048),
     MEDIUM("medium", 8192),
-    HIGH("high", 16384);
+    HIGH("high", 16384),
+    XHIGH("xhigh", 24576),
+    MAX("max", 32768);
 
     companion object {
         fun fromWire(value: String?): ReasoningEffort? =
@@ -68,7 +71,7 @@ enum class PromptCacheTtl(val wire: String) {
  * ```json
  * {
  *   "temperature": 0.7, "top_p": 0.9, "max_tokens": 2048,
- *   "reasoning": "low" | "medium" | "high",
+ *   "reasoning": "minimal" | "low" | "medium" | "high" | "xhigh" | "max",
  *   "cache_prompt": true, "cache_ttl": "5m" | "1h",
  *   "headers": { "X-Custom": "v" },
  *   "body":    { "enable_thinking": false }

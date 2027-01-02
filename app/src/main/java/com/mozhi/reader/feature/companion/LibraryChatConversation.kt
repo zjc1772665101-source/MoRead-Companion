@@ -39,7 +39,11 @@ internal fun LibraryChatConversation(
     isLoading: Boolean, onLocate: (LibraryCitation) -> Unit,
     onEdit: (MessageEntity) -> Unit, onDelete: (MessageEntity) -> Unit,
     onReroll: (MessageEntity) -> Unit, onBranch: (MessageEntity) -> Unit, onRetry: () -> Unit,
-    onManageServices: (() -> Unit)? = null
+    onManageServices: (() -> Unit)? = null,
+    lookupStatus: String? = null,
+    onToggleLookup: ((Boolean) -> Unit)? = null,
+    onExportConversation: (() -> Unit)? = null,
+    modeSwitch: ChatModeSwitchConfig? = null
 ) {
     val personaId = if (session.conversation != null) session.conversation.personaId else session.selectedPersonaId ?: catalog.activePersonaId
     val persona = catalog.personas.firstOrNull { it.id == personaId }
@@ -48,8 +52,10 @@ internal fun LibraryChatConversation(
     val font = rememberChatFontFamily(appearance.fontId, catalog.settings.fontLibrary)
     val palette = companionChatPalette()
     var personaMenu by remember { mutableStateOf(false) }
+    var showTurnNavigator by remember { mutableStateOf(false) }
     val greeting = persona?.greeting?.ifBlank { null } ?: "今天想聊点什么？找书、聊感受，都可以。"
     val entries = remember(session.scopes, messages, greeting) { libraryChatEntries(session.scopes, messages, greeting) }
+    val turnAnchors = remember(entries) { extractCompanionTurnAnchors(entries) }
     val scroll = rememberCompanionChatScrollState("library:" + session.conversation?.id + ":" + personaId, entries, isLoading)
     val coroutineScope = rememberCoroutineScope()
     MoReadBackdrop {
@@ -69,11 +75,24 @@ internal fun LibraryChatConversation(
                                 enabled = !session.busy && !messages.reply.running && engine.ready && !engine.changing,
                                 palette = palette, onSelect = onSelectEngine, configSummary = remoteConfigSummary,
                                 onOpenConfig = onOpenConfig.takeIf { engine.route != null },
-                                scopeHint = stringResource(R.string.acp_library_context_mode),
+                                scopeHint = stringResource(if (engine.lookupAllowed) R.string.acp_library_context_mode_dynamic else R.string.acp_library_context_mode),
+                                lookupDetail = stringResource(R.string.acp_library_lookup_detail),
+                                lookupStatus = lookupStatus,
+                                lookupAction = if (engine.lookupRoute != null && onToggleLookup != null) {
+                                    stringResource(if (engine.lookupAllowed) R.string.acp_library_lookup_disable else R.string.acp_library_lookup_enable)
+                                } else null,
+                                onLookup = if (engine.lookupRoute != null && onToggleLookup != null) {
+                                    { onToggleLookup(!engine.lookupAllowed) }
+                                } else null,
                                 onManageServices = onManageServices
                             )
                         }
-                    }
+                    },
+                    turnCount = turnAnchors.size,
+                    canExportConversation = session.conversation != null && messages.rows.any { it.role == "user" || it.role == "assistant" },
+                    onOpenTurnNavigator = { showTurnNavigator = true },
+                    onExportConversation = onExportConversation,
+                    modeSwitch = modeSwitch
                 )
                 HorizontalDivider(color = palette.glassBorder)
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -136,7 +155,6 @@ internal fun LibraryChatConversation(
                         ComposerAction(Icons.AutoMirrored.Outlined.MenuBook, "选书", onPickBooks),
                         ComposerAction(Icons.Outlined.FolderOpen, stringResource(R.string.acp_library_organize), {
                             onOrganize(organizeRequest)
-                            if (engine.profileId != null && session.selectedBooks.isEmpty()) onPickBooks()
                         }),
                         ComposerAction(Icons.Outlined.CalendarMonth, "陪伴足迹", onOpenStats)
                     ) + if (messages.organizationPlans.isEmpty()) emptyList() else listOf(ComposerAction(Icons.Outlined.FolderOpen, "整理记录", onOpenPlans)),
@@ -147,6 +165,17 @@ internal fun LibraryChatConversation(
                 )
             }
         }
+    }
+    if (showTurnNavigator) {
+        val currentTurn = activeTurnNumber(turnAnchors, scroll.listState.firstVisibleItemIndex)
+        ChatTurnNavigatorSheet(
+            anchors = turnAnchors,
+            activeTurn = currentTurn,
+            onDismiss = { showTurnNavigator = false },
+            onSelect = { index -> coroutineScope.launch { scroll.jumpToIndex(index) } },
+            onJumpTop = { coroutineScope.launch { scroll.jumpToIndex(0) } },
+            onJumpBottom = { coroutineScope.launch { scroll.returnToLatest() } }
+        )
     }
 }
 

@@ -7,7 +7,7 @@ const strings = value => Array.isArray(value) && value.every(x => typeof x === '
 export function validateConfig(raw) {
   if (!object(raw)) throw new Error('Configuration must be an object');
   const { host = '127.0.0.1', port = 8787, maxFrameBytes = 4 * 1024 * 1024, maxConnections = 16, maxFragments = 256, fragmentTimeoutMs = 30_000, maxQueuedBytes = 8 * 1024 * 1024 } = raw;
-  const { heartbeatIntervalMs = 30_000, idleTimeoutMs = 1_800_000 } = raw;
+  const { heartbeatIntervalMs = 30_000, idleTimeoutMs = 1_800_000, detachGraceMs = 90_000, maxReplayEvents = 512, maxReplayBytes = 1_048_576 } = raw;
   if (typeof host !== 'string' || !host.trim()) throw new Error('Invalid host');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
   if (!Number.isSafeInteger(maxFrameBytes) || maxFrameBytes < 1) throw new Error('Invalid maxFrameBytes');
@@ -19,6 +19,15 @@ export function validateConfig(raw) {
     if (!Number.isSafeInteger(value) || (value !== 0 && (value < 100 || value > 2_147_483_647))) {
       throw new Error(`Invalid ${name}: expected 0 or an integer between 100 and 2147483647`);
     }
+  }
+  if (!Number.isSafeInteger(detachGraceMs) || (detachGraceMs !== 0 && (detachGraceMs < 1000 || detachGraceMs > 600_000))) {
+    throw new Error('Invalid detachGraceMs: expected 0 or an integer between 1000 and 600000');
+  }
+  if (!Number.isSafeInteger(maxReplayEvents) || maxReplayEvents < 1 || maxReplayEvents > 4096) {
+    throw new Error('Invalid maxReplayEvents: expected an integer between 1 and 4096');
+  }
+  if (!Number.isSafeInteger(maxReplayBytes) || maxReplayBytes < 4096 || maxReplayBytes > 16_777_216) {
+    throw new Error('Invalid maxReplayBytes: expected an integer between 4096 and 16777216');
   }
   if (!strings(raw.authTokens) || !raw.authTokens.length || raw.authTokens.some(x => !x.trim())) throw new Error('Invalid authTokens');
   if (!object(raw.agents) && !Array.isArray(raw.agents)) throw new Error('Invalid agents');
@@ -38,7 +47,7 @@ export function validateConfig(raw) {
     if (a.mcpServers !== undefined && !Array.isArray(a.mcpServers)) throw new Error('Invalid mcpServers');
     agents.set(a.id, { ...a, args: a.args ?? [], env: a.env ?? {}, tags: a.tags ?? [] });
   }
-  return { host, port, maxFrameBytes, maxConnections, maxFragments, fragmentTimeoutMs, maxQueuedBytes, heartbeatIntervalMs, idleTimeoutMs, authTokens: raw.authTokens.map(x => x.trim()), agents };
+  return { host, port, maxFrameBytes, maxConnections, maxFragments, fragmentTimeoutMs, maxQueuedBytes, heartbeatIntervalMs, idleTimeoutMs, detachGraceMs, maxReplayEvents, maxReplayBytes, authTokens: raw.authTokens.map(x => x.trim()), agents };
 }
 
 export async function loadConfig(configPath, env = process.env) {

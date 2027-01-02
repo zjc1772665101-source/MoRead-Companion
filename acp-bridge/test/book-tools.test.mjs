@@ -5,7 +5,7 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {BookLease,REQUEST,CANCEL} from "../src/book-lease.mjs";
 import {BookWire,PROBE} from "../src/book-wire.mjs";
-import {META,NAMES,validCall} from "../src/book-contract.mjs";
+import {META,NAMES,LIBRARY_NAMES,validCall,boundedDefaults} from "../src/book-contract.mjs";
 import {acceptWebSocket} from "../src/ws-server.mjs";
 import {AcpProcessBridge} from "../src/acp-process.mjs";
 
@@ -146,5 +146,88 @@ for(const [name,change] of [["rewind",r=>r.end=3],["switch books",r=>r.active="B
 test("trusted HTTP 101 exposes exact version, not an agent-declared capability",()=>{
  const sock=new EventEmitter();let reply="";sock.write=s=>{reply+=s;return true;};
  const req={method:"GET",headers:{upgrade:"websocket",connection:"Upgrade","sec-websocket-version":"13","sec-websocket-key":Buffer.alloc(16,1).toString("base64")}};
- assert.ok(acceptWebSocket(req,sock,Buffer.alloc(0),{}));assert.match(reply,/^X-MoRead-Book-Lookup: 1\r?$/m);
+ assert.ok(acceptWebSocket(req,sock,Buffer.alloc(0),{}));
+ assert.match(reply,/^X-MoRead-Book-Lookup: 1\r?$/m);
+ assert.match(reply,/^X-MoRead-Library-Lookup: 1\r?$/m);
+ assert.match(reply,/^X-MoRead-Resume: 1\r?$/m);
+});
+
+test("library MCP contract validates all 11 tools and keeps book mode strict",()=>{
+  assert.equal(LIBRARY_NAMES.length, 11);
+  assert.equal(validCall("find_books", { query: "dune", offset: 0 }, "library"), true);
+  assert.equal(validCall("find_books", { query: "dune", extra: true }, "library"), false);
+  assert.equal(validCall("find_books", { query: "dune" }, "book"), false);
+  assert.equal(validCall("read_book_section", { book_id: 1, from_chapter: 1, to_chapter: 5, max_chars: 6000 }, "library"), true);
+  assert.equal(validCall("read_book_section", { book_id: 1, from_chapter: 1, to_chapter: 7 }, "library"), false);
+  assert.equal(validCall("read_book_section", { book_id: 1, from_chapter: 1 }, "book"), false);
+  assert.equal(boundedDefaults("read_book_section", { book_id: 1, from_chapter: 1 }, "library").max_chars, 4000);
+  assert.equal(validCall("count_mentions", { book_id: 2, terms: [{ name: "Alice", aliases: ["A"] }], bucket: 5 }, "library"), true);
+  assert.equal(validCall("count_mentions", { book_id: 2, terms: [] }, "library"), false);
+  assert.equal(validCall("grep_book", { book_id: 2, pattern: "lamp", mode: "literal", max_samples: 10 }, "library"), true);
+  assert.equal(validCall("list_notes", { book_id: 2, kind: "plot_summary", max_chars: 4000 }, "library"), true);
+  assert.equal(validCall("list_annotations", { book_id: 2, author: "user", query: "line" }, "library"), true);
+  assert.equal(validCall("list_chapters", { book_id: 2, level: "chapter" }, "library"), true);
+  assert.equal(validCall("create_chart", { type: "bar", labels: ["c1"], series: [{ values: [3] }] }, "library"), true);
+  assert.equal(validCall("create_chart", { type: "bar", labels: ["c1"], series: [{ values: [Infinity] }] }, "library"), false);
+  assert.equal(validCall("propose_library_organization", { changes: [{ book_id: 1, add_tags: ["scifi"] }] }, "library"), true);
+  assert.equal(validCall("propose_library_organization", { changes: [{ book_id: 1 }] }, "library"), false);
+  assert.equal(validCall("propose_library_organization", { changes: [{ book_id: 1, add_tags: ["a"] }, { book_id: 1, group_name: "G" }] }, "library"), false);
+});
+
+test("library lease enforces bounded concurrency 4, 16 calls, and 64 KiB byte budget", async () => {
+  const frames = [];
+  const l = new BookLease({ names: LIBRARY_NAMES, scope: "library", send: v => frames.push(v) });
+  try {
+    l.bind(session);
+    l.begin(session, turn);
+    assert.equal(l.catalog.length, 11);
+    const active = [0, 1, 2, 3].map(i => l.call("find_books", { query: "q" + i }));
+    assert.equal((await l.call("find_books", { query: "fifth" })).code, "busy");
+    for (const f of frames) {
+      l.consumePhoneReply({ jsonrpc: "2.0", id: f.id, result: { sessionId: session, turnId: turn, value: { ok: true, text: "a", partial: false } } });
+    }
+    assert.equal((await Promise.all(active)).every(r => r.ok), true);
+    for (let i = 0; i < 12; i++) {
+      const p = l.call("find_books", { query: "n" + i });
+      const last = frames.at(-1);
+      l.consumePhoneReply({ jsonrpc: "2.0", id: last.id, result: { sessionId: session, turnId: turn, value: { ok: true, text: "b", partial: false } } });
+      assert.equal((await p).ok, true);
+    }
+    assert.equal((await l.call("find_books", { query: "over-calls" })).code, "limit");
+  } finally { l.revoke(); }
+
+  const frames2 = [];
+  const l2 = new BookLease({ names: LIBRARY_NAMES, scope: "library", send: v => frames2.push(v) });
+  try {
+    l2.bind(session);
+    l2.begin(session, turn);
+    for (let i = 0; i < 5; i++) {
+      const p = l2.call("read_book_section", { book_id: 1, from_chapter: 1 });
+      const last = frames2.at(-1);
+      l2.consumePhoneReply({ jsonrpc: "2.0", id: last.id, result: { sessionId: session, turnId: turn, value: { ok: true, text: "x".repeat(12288), partial: false } } });
+      assert.equal((await p).ok, true);
+    }
+    const lastP = l2.call("read_book_section", { book_id: 1, from_chapter: 1 });
+    l2.consumePhoneReply({ jsonrpc: "2.0", id: frames2.at(-1).id, result: { sessionId: session, turnId: turn, value: { ok: true, text: "y".repeat(4096), partial: false } } });
+    assert.equal((await lastP).ok, true);
+    const overP = l2.call("read_book_section", { book_id: 1, from_chapter: 1 });
+    l2.consumePhoneReply({ jsonrpc: "2.0", id: frames2.at(-1).id, result: { sessionId: session, turnId: turn, value: { ok: true, text: "z", partial: false } } });
+    assert.equal((await overP).code, "limit");
+  } finally { l2.revoke(); }
+});
+
+test("library BookWire negotiates scope=library, redacts MOREAD_BOOK_SCOPE and revokes resume", async () => {
+  let revoked = 0;
+  const out = [];
+  const wire = new BookWire(m => out.push(m), () => { revoked++; });
+  assert.equal(wire.interceptPhone(frame(1, PROBE, { version: 1, scope: "library", names: ["find_books", "create_chart"] })), true);
+  assert.equal(revoked, 1);
+  const deadline = Date.now() + 2000;
+  while (out.length === 0 && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+  assert.deepEqual(out[0].result, { version: 1, scope: "library", names: ["find_books", "create_chart"] });
+  const redacted = wire.publicFrame({ env: { name: "MOREAD_BOOK_SCOPE", value: "library" }, note: "MOREAD_BOOK_SCOPE=library", keep: "ok" });
+  assert.equal(redacted.env, "<private book connector>");
+  assert.equal(redacted.note, "<private book connector>");
+  assert.equal(redacted.keep, "ok");
+  wire.close();
 });

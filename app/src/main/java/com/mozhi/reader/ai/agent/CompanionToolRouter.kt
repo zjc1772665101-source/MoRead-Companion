@@ -22,8 +22,11 @@ internal object CompanionToolRouter {
     }
 
     /** 段评讨论只开放查询能力，不在讨论过程中写批注、笔记或生成媒体。 */
-    fun forDiscussion(longTermMemoryEnabled: Boolean): Set<String> =
-        READ_ONLY_TOOLS - CHART_TOOLS - if (longTermMemoryEnabled) emptySet() else setOf("recall_memory")
+    fun forDiscussion(longTermMemoryEnabled: Boolean, webSearchEnabled: Boolean = false): Set<String> = buildSet {
+        addAll(READ_ONLY_TOOLS - CHART_TOOLS)
+        if (!longTermMemoryEnabled) remove("recall_memory")
+        if (webSearchEnabled) addAll(WEB_TOOLS)
+    }
 
     private val READ_ONLY_TOOLS = setOf(
         "get_reading_progress", "search_book", "grep_book", "read_book_section", "read_story_memory",

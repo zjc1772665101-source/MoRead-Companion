@@ -20,10 +20,8 @@ internal fun ReaderToolset.grantedAcpTools(
     ).filter { it.spec.name in granted }.associateBy { it.spec.name }
 }
 
-
 /** The caller must pass an affirmative disclosure choice from the current book/route.
  * validateDisclosure MUST re-read the same book/conversation/persona/mask and grant, not capture a bool.
- * This is deliberately not enabled from selecting an endpoint alone.
  */
 internal class AcpReaderBookAccess private constructor(
     val tools: Map<String, AgentTool>, val validateDisclosure: suspend () -> Unit
@@ -35,8 +33,18 @@ internal class AcpReaderBookAccess private constructor(
             guard: ReadingTurnGuard, consentedForThisBook: Set<String>,
             validateDisclosure: suspend () -> Unit
         ): AcpReaderBookAccess? {
-            val tools = readerTools.grantedAcpTools(book,persona,conversation,guard,consentedForThisBook)
-            return if(tools.isEmpty()) null else AcpReaderBookAccess(tools,validateDisclosure)
+            val tools = readerTools.grantedAcpTools(book, persona, conversation, guard, consentedForThisBook)
+            return if (tools.isEmpty()) null else AcpReaderBookAccess(tools, validateDisclosure)
         }
     }
+}
+
+internal class AcpLibraryBookAccess(
+    availableTools: List<AgentTool>,
+    val validateDisclosure: suspend () -> Unit
+) {
+    val tools: Map<String, AgentTool> = availableTools
+        .filter { it.spec.name in eligibleLibraryTools }
+        .associateBy { it.spec.name }
+    val names: Set<String> get() = tools.keys
 }

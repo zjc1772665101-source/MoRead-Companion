@@ -165,7 +165,8 @@ fun ReaderScreen(
     companionViewModel: ReaderCompanionViewModel = hiltViewModel(),
     selectionMediaViewModel: ReaderSelectionMediaViewModel = hiltViewModel(),
     listenViewModel: ReaderListenViewModel = hiltViewModel(),
-    onManageAiServices: (() -> Unit)? = null
+    onManageAiServices: (() -> Unit)? = null,
+    companionModeSwitch: com.mozhi.reader.feature.companion.ChatModeSwitchConfig? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val annotationOverage by viewModel.annotationOverage.collectAsStateWithLifecycle()
@@ -855,7 +856,8 @@ fun ReaderScreen(
                             )
                         }
                     }
-                }
+                },
+                modeSwitch = companionModeSwitch
             )
         }
     ) {

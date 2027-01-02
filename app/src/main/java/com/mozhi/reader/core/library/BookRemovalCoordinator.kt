@@ -6,6 +6,7 @@ import com.mozhi.reader.ai.embedding.EmbeddingProgressTracker
 import com.mozhi.reader.ai.listen.ListenEngine
 import com.mozhi.reader.core.database.dao.ChatDao
 import com.mozhi.reader.core.database.entity.BookEntity
+import com.mozhi.reader.feature.reader.ReaderCompanionLiveStore
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.sync.Mutex
@@ -17,6 +18,7 @@ class BookRemovalCoordinator @Inject constructor(
     private val library: LibraryRepository,
     private val chats: ChatDao,
     private val generations: CompanionGenerationTracker,
+    private val readerLive: ReaderCompanionLiveStore,
     private val embedding: EmbeddingProgressTracker,
     private val settings: com.mozhi.reader.core.datastore.ReaderSettingsRepository,
     private val listen: dagger.Lazy<ListenEngine>,
@@ -30,7 +32,7 @@ class BookRemovalCoordinator @Inject constructor(
             runCatching { com.mozhi.reader.ai.companion.LibraryBookScopes.decode(conversation.bookScopesJson) }
                 .getOrNull()?.any { it.bookId == bookId } == true
         }.map { it.id }
-        require(related.none(generations::isActive)) {
+        require(related.none { generations.isActive(it) || readerLive.isBusy(it) }) {
             "这本书的伴读仍在生成，请先停止或等待完成"
         }
     }

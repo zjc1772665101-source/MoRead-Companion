@@ -36,8 +36,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.res.stringResource
-import com.mozhi.reader.R
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mozhi.reader.core.database.entity.PersonaEntity
@@ -87,7 +85,6 @@ fun CompanionScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f).padding(start = 10.dp)
                     )
-                    IconButton(onClick = onOpenAcpChat) { Icon(Icons.Outlined.AutoAwesome, stringResource(R.string.acp_chat)) }
                     IconButton(onClick = onOpenStats) { Icon(Icons.Outlined.CalendarMonth, "陪伴足迹") }
                     IconButton(onClick = onCreatePersona) { Icon(Icons.Outlined.Add, "新建角色") }
                 }

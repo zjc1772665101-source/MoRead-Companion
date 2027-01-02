@@ -26,4 +26,30 @@ class AiTaskTest {
         assertEquals("none", body["reasoning"]!!.jsonObject["effort"]!!.jsonPrimitive.content)
         assertNull(removeRejectedResponsesParameter(body, """{"error":{"param":"reasoning.effort","code":"unsupported_value"}}"""))
     }
+
+    @Test fun allSixReasoningLevelsRoundTripAcrossDialects() {
+        val expected = listOf(
+            ReasoningEffort.MINIMAL to ("minimal" to 1024),
+            ReasoningEffort.LOW to ("low" to 2048),
+            ReasoningEffort.MEDIUM to ("medium" to 8192),
+            ReasoningEffort.HIGH to ("high" to 16384),
+            ReasoningEffort.XHIGH to ("xhigh" to 24576),
+            ReasoningEffort.MAX to ("max" to 32768)
+        )
+        assertEquals(expected.map { it.first }, ReasoningEffort.entries)
+        expected.forEach { (level, pair) ->
+            val (wire, budget) = pair
+            assertEquals(wire, level.wire)
+            assertEquals(budget, level.budgetTokens)
+            assertEquals(level, ReasoningEffort.fromWire(wire.uppercase()))
+            val responses = ChatOptions().withEffort(wire, ApiDialect.OPENAI_RESPONSES)
+            assertEquals(level, responses.reasoning)
+            assertEquals(wire, responses.extraBody!!["reasoning"]!!.jsonObject["effort"]!!.jsonPrimitive.content)
+            val gemini = ChatOptions(extraBody = buildJsonObject { putJsonObject("generationConfig") {} })
+                .withEffort(wire, ApiDialect.GEMINI)
+            assertEquals(budget, gemini.extraBody!!["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingBudget"]!!.jsonPrimitive.int)
+            val claude = ChatOptions().withEffort(wire, ApiDialect.CLAUDE)
+            assertEquals(level, claude.reasoning)
+        }
+    }
 }

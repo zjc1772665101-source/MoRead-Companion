@@ -23,6 +23,8 @@ function openSocket(base, token, agent, signal) {
       const expected = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
       if (res.headers['sec-websocket-accept'] !== expected || String(res.headers.upgrade).toLowerCase() !== 'websocket') { socket.destroy(); reject(new Error('WebSocket 握手校验失败')); return; }
       const bookLookupV1 = String(res.headers['x-moread-book-lookup'] ?? '') === '1';
+      const libraryLookupV1 = String(res.headers['x-moread-library-lookup'] ?? '') === '1';
+      const resumeV1 = String(res.headers['x-moread-resume'] ?? '') === '1';
       let buffer = Buffer.alloc(0), fragments = [], fragmentBytes = 0, fragmented = false, closed = false; const pending = new Map();
       const fail = err => { if (closed) return; closed = true; for (const p of pending.values()) p.reject(err); pending.clear(); socket.destroy(); };
       socket.on('error', () => fail(new Error('WebSocket 连接错误'))); socket.on('close', () => fail(new Error('WebSocket 已关闭')));
@@ -50,7 +52,7 @@ function openSocket(base, token, agent, signal) {
         }
       };
       socket.on('data', consume); if (head.length) consume(head);
-      resolve({ bookLookupV1, call(id, method, params) { return new Promise((resCall, rejCall) => { if (closed) return rejCall(new Error('WebSocket 已关闭')); pending.set(id, { resolve: resCall, reject: rejCall }); socket.write(frame(1, JSON.stringify({ jsonrpc: '2.0', id, method, params }))); }); }, close() { if (!closed) { socket.end(frame(8, Buffer.from([3, 232]))); } } });
+      resolve({ bookLookupV1, libraryLookupV1, resumeV1, call(id, method, params) { return new Promise((resCall, rejCall) => { if (closed) return rejCall(new Error('WebSocket 已关闭')); pending.set(id, { resolve: resCall, reject: rejCall }); socket.write(frame(1, JSON.stringify({ jsonrpc: '2.0', id, method, params }))); }); }, close() { if (!closed) { socket.end(frame(8, Buffer.from([3, 232]))); } } });
     }); request.end();
   });
 }
@@ -76,7 +78,7 @@ export async function runSmokeTest({ url, token, agent, timeoutMs = 10000 }) {
     if (init.error || !init.result || typeof init.result !== 'object' || init.result.protocolVersion !== 1) throw new Error('initialize 失败或协议版本无效');
     const session = await ws.call(2, 'session/new', {});
     if (session.error) {
-      if (session.error.code === -32000 || /Authentication required/i.test(String(session.error.message))) return { status: 'auth_required', agent: selected, health: 'ok', authorization: 'ok', initialize: 'ok', bookLookupV1: ws.bookLookupV1, login: '请以服务用户运行 agy acp --app-data-dir <prefix>/agy-data --login' };
+      if (session.error.code === -32000 || /Authentication required/i.test(String(session.error.message))) return { status: 'auth_required', agent: selected, health: 'ok', authorization: 'ok', initialize: 'ok', bookLookupV1: ws.bookLookupV1, libraryLookupV1: ws.libraryLookupV1, resumeV1: ws.resumeV1, login: '请以服务用户运行 agy acp --app-data-dir <prefix>/agy-data --login' };
       throw new Error(`session/new 失败 (code ${Number.isInteger(session.error.code) ? session.error.code : 'unknown'})`);
     }
     if (!session.result || typeof session.result !== 'object' || typeof session.result.sessionId !== 'string' || !session.result.sessionId) throw new Error('session/new 响应无效');
@@ -84,7 +86,7 @@ export async function runSmokeTest({ url, token, agent, timeoutMs = 10000 }) {
     const listCapability = capabilities.sessionCapabilities?.list ?? capabilities.session_capabilities?.list;
     let sessionList = 'not_advertised';
     if (listCapability !== undefined && listCapability !== false && listCapability !== null) { const result = await ws.call(3, 'session/list', {}); if (result.error || !result.result) throw new Error('session/list 失败'); sessionList = 'ok'; }
-    return { status: 'ok', agent: selected, health: 'ok', authorization: 'ok', initialize: 'ok', bookLookupV1: ws.bookLookupV1, session: 'ok', sessionList };
+    return { status: 'ok', agent: selected, health: 'ok', authorization: 'ok', initialize: 'ok', bookLookupV1: ws.bookLookupV1, libraryLookupV1: ws.libraryLookupV1, resumeV1: ws.resumeV1, session: 'ok', sessionList };
   } finally { ws?.close(); clearTimeout(timer); }
 }
 

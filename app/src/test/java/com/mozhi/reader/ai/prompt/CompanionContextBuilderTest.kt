@@ -629,4 +629,50 @@ class CompanionContextBuilderTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun zeroOffsetCurrentChapterHidesTitleInProgressBlock() = kotlinx.coroutines.test.runTest {
+        val library = io.mockk.mockk<com.mozhi.reader.core.library.LibraryRepository>(relaxed = true)
+        io.mockk.coEvery { library.getBook(7L) } returns com.mozhi.reader.core.database.entity.BookEntity(
+            id = 7L,
+            title = "测试书",
+            author = "作者",
+            coverPath = null,
+            epubPath = "",
+            sourceType = com.mozhi.reader.core.database.entity.BookSourceType.TXT,
+            importedAt = 1L,
+            totalChapters = 10,
+            lastReadChapterIndex = 4,
+            lastReadCharOffset = 0
+        )
+        io.mockk.coEvery { library.getChapter(7L, 4) } returns com.mozhi.reader.core.database.entity.ChapterEntity(
+            id = 40L, bookId = 7L, chapterIndex = 4, title = "剧透标题：他当场反水", href = "", charCount = 1000
+        )
+        io.mockk.coEvery { library.getChapterTitle(7L, 3) } returns "第四章正常标题"
+        val settings = io.mockk.mockk<com.mozhi.reader.core.datastore.ReaderSettingsRepository>()
+        io.mockk.every { settings.companionMemorySettings } returns kotlinx.coroutines.flow.flowOf(
+            com.mozhi.reader.core.datastore.CompanionMemorySettings(longTermEnabled = false)
+        )
+        val maskStore = io.mockk.mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        io.mockk.coEvery { maskStore.activeMask() } returns null
+        val annotations = io.mockk.mockk<com.mozhi.reader.core.library.AnnotationRepository>(relaxed = true)
+        val story = io.mockk.mockk<com.mozhi.reader.ai.knowledge.StoryMemoryShelf>(relaxed = true)
+        io.mockk.coEvery { story.forChat(any(), any(), any(), any()) } returns ""
+        val builder = CompanionContextBuilder(
+            libraryRepository = library,
+            annotationRepository = annotations,
+            clientFactory = dagger.Lazy { error("no embedding") },
+            vectorStore = dagger.Lazy { error("no vector") },
+            userMaskStore = maskStore,
+            settingsRepository = settings,
+            storyMemoryShelf = story
+        )
+        val zeroPrompt = builder.build(null, 7L, readingScope = ReadingScope.upto(4, 0))
+        assertFalse(zeroPrompt.contains("剧透标题：他当场反水"))
+        assertTrue(zeroPrompt.contains("当前读到第 5 章，本章已读 0%"))
+        assertTrue(zeroPrompt.contains("上一章是「第四章正常标题」"))
+
+        val startedPrompt = builder.build(null, 7L, readingScope = ReadingScope.upto(4, 20))
+        assertTrue(startedPrompt.contains("剧透标题：他当场反水"))
+    }
 }

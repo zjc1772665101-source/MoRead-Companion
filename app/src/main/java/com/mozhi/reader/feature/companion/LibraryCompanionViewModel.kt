@@ -21,9 +21,11 @@ import com.mozhi.reader.ai.companion.LibraryOrganizationMessage
 import com.mozhi.reader.ai.companion.LibraryOrganizationPlans
 import com.mozhi.reader.ai.persona.PersonaRepository
 import com.mozhi.reader.core.acp.AcpAgentProfile
+import com.mozhi.reader.core.acp.AcpBookLookupGrant
 import com.mozhi.reader.core.acp.AcpBookRouteKey
 import com.mozhi.reader.core.acp.AcpRepository
 import com.mozhi.reader.core.acp.effectiveLibraryOverrides
+import com.mozhi.reader.core.acp.libraryLookupRoute
 import com.mozhi.reader.core.acp.libraryRouteKey
 import com.mozhi.reader.core.acp.libraryProfile
 import com.mozhi.reader.core.acp.savedSummary
@@ -129,20 +131,26 @@ class LibraryCompanionViewModel @Inject constructor(
         val ready: Boolean = false,
         val changing: Boolean = false, val followsGlobal: Boolean = false,
         val connectionNames: Map<String,String> = emptyMap(),
-        val savedConfigSummary: String = ""
+        val savedConfigSummary: String = "",
+        val lookupRoute: AcpBookLookupGrant? = null,
+        val lookupAllowed: Boolean = false
     ) {
         val selected: AcpAgentProfile? get() = profiles.find { it.id == profileId }
     }
 
     internal val libraryEngine = combine(acpRepository.state, acpLoaded, selectingEngine) { state, ready, changing ->
         val route = state.libraryRouteKey()
+        val lookupRoute = state.libraryLookupRoute()
         val onLabel = acpLibraryRunner.message(R.string.acp_switch_on)
         val offLabel = acpLibraryRunner.message(R.string.acp_switch_off)
         LibraryEngine(state.libraryProfile(), state.profiles, route, ready, changing,
             state.libraryCompanionProfileId == null && state.globalLibrary != null,
             state.connections.associate { it.id to it.name },
-            savedConfigSummary = route?.let { state.effectiveLibraryOverrides(it).savedSummary(onLabel, offLabel) }.orEmpty())
+            savedConfigSummary = route?.let { state.effectiveLibraryOverrides(it).savedSummary(onLabel, offLabel) }.orEmpty(),
+            lookupRoute = lookupRoute,
+            lookupAllowed = lookupRoute != null && state.libraryLookupGrant == lookupRoute)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryEngine())
+    internal val libraryLookupStatus = acpLibraryRunner.lookupStatus
     val libraryAcpConfig = acpLibraryRunner.libraryConfig
     val libraryAcpPermission = acpLibraryRunner.permission
     val catalog = combine(library.observeBooks(), personas.observePersonas(), settings.activePersonaId, settings.settings) { books, roles, active, preferences ->
@@ -174,7 +182,11 @@ class LibraryCompanionViewModel @Inject constructor(
                 channel.send(LibraryChatEvent.Notice(acpLibraryRunner.message(R.string.acp_book_settings_unavailable)))
             }
         }
-        savedState.get<Long>("conversationId")?.let { open(it, restoring = true) }
+        val initialId = savedState.get<Long>("conversationId")
+            ?: acpLibraryRunner.states.value.entries.firstOrNull { it.value.running }?.key
+            ?: runner.states.value.entries.firstOrNull { it.value.running }?.key
+            ?: runner.lastActiveConversationId
+        initialId?.let { open(it, restoring = true) }
         viewModelScope.launch {
             conversations.collect { rows ->
                 val id = conversationId.value
@@ -207,6 +219,22 @@ class LibraryCompanionViewModel @Inject constructor(
     fun resetLibraryAcpConfig() { viewModelScope.launch { acpLibraryRunner.resetLibraryConfig() } }
     fun updateLibraryAcpConfig(option: AcpConfigOption, value: String) {
         viewModelScope.launch { acpLibraryRunner.updateLibraryConfig(option, value) }
+    }
+    internal fun setLibraryLookup(engine: LibraryEngine, allow: Boolean) {
+        val expected = engine.lookupRoute ?: return
+        if (mutable.value.busy || isReplyRunning(conversationId.value) || !acpLoaded.value ||
+            !selectingEngine.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                acpRepository.setLibraryLookup(expected, allow)
+                acpLibraryRunner.invalidateConfig()
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) {
+                channel.send(LibraryChatEvent.Notice(acpLibraryRunner.message(R.string.acp_library_route_changed)))
+            } finally {
+                selectingEngine.value = false
+            }
+        }
     }
     fun respondLibraryAcpPermission(view: AcpLibraryPermission, outcome: AcpPermissionOutcome) =
         acpLibraryRunner.respond(view, outcome)
@@ -258,6 +286,7 @@ class LibraryCompanionViewModel @Inject constructor(
     }
 
     private fun resetConversation() {
+        runner.lastActiveConversationId = null
         conversationId.value = null
         savedState["conversationId"] = null
         savedState["draft"] = ""
@@ -288,6 +317,7 @@ class LibraryCompanionViewModel @Inject constructor(
         val focused = if (keepDraft) mutable.value.selectedBooks else scopes.take(4).map { it.bookId }.toSet()
         mutable.value = LibraryChatSession(conversation, scopes, focused, conversation.personaId, draft, busy = true)
         conversationId.value = id
+        runner.lastActiveConversationId = id
         savedState["conversationId"] = id
         savedState["draft"] = draft
         savedState["selectedBooks"] = focused.toLongArray()
@@ -316,6 +346,7 @@ class LibraryCompanionViewModel @Inject constructor(
                 val scopes = LibraryBookScopes.decode(conversation.bookScopesJson)
                 mutable.update { it.copy(conversation = conversation, scopes = scopes) }
                 conversationId.value = conversation.id
+                runner.lastActiveConversationId = conversation.id
                 savedState["conversationId"] = conversation.id
                 if (acp == null) {
                     acpLibraryRunner.clear(conversation.id)
@@ -399,6 +430,7 @@ class LibraryCompanionViewModel @Inject constructor(
                 acpLibraryRunner.stop(id)
                 runner.deleteConversation(id)
                 acpLibraryRunner.clear(id)
+                if (runner.lastActiveConversationId == id) runner.lastActiveConversationId = null
                 if (conversationId.value == id) resetConversation()
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { channel.send(LibraryChatEvent.Notice(error.message ?: "删除失败")) }

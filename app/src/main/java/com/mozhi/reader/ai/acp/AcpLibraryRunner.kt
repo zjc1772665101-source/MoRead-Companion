@@ -4,8 +4,8 @@ import android.content.Context
 import com.mozhi.reader.R
 import com.mozhi.reader.ai.acp.protocol.*
 import com.mozhi.reader.ai.acp.transport.AcpTransport
-import com.mozhi.reader.ai.acp.transport.WebSocketAcpTransport
 import com.mozhi.reader.ai.agent.AgentEvent
+import com.mozhi.reader.ai.agent.AgentTool
 import com.mozhi.reader.ai.agent.LibraryCompanionToolset
 import com.mozhi.reader.ai.agent.MemoryScope
 import com.mozhi.reader.ai.agent.ReaderToolset
@@ -14,6 +14,7 @@ import com.mozhi.reader.ai.chat.AiChatRepository
 import com.mozhi.reader.ai.chat.CompanionGenerationTracker
 import com.mozhi.reader.ai.companion.*
 import com.mozhi.reader.ai.persona.PersonaRepository
+import com.mozhi.reader.ai.search.WebSearchService
 import com.mozhi.reader.core.acp.*
 import com.mozhi.reader.core.database.entity.MessageEntity
 import com.mozhi.reader.core.database.entity.PersonaEntity
@@ -37,6 +38,8 @@ import okhttp3.OkHttpClient
 
 data class AcpLibraryPermission(val conversationId: Long, val agentName: String, val request: AcpPermissionRequest)
 
+internal data class AcpLibraryLookupStatus(val route: AcpBookLookupGrant, val available: Boolean)
+
 data class AcpLibraryConfigState(
     val route: AcpBookRouteKey,
     val options: List<AcpConfigOption> = emptyList(),
@@ -46,10 +49,10 @@ data class AcpLibraryConfigState(
 )
 
 @Singleton
-class AcpLibraryRunner @Inject constructor(
-    @ApplicationContext private val context: Context,
-    @ApplicationScope private val applicationScope: CoroutineScope,
-    @AcpHttpClient private val http: OkHttpClient,
+class AcpLibraryRunner private constructor(
+    private val context: Context,
+    private val applicationScope: CoroutineScope,
+    private val http: OkHttpClient,
     private val repository: AcpRepository,
     private val chats: AiChatRepository,
     private val library: LibraryRepository,
@@ -60,8 +63,50 @@ class AcpLibraryRunner @Inject constructor(
     private val masks: UserMaskStore,
     private val tracker: CompanionGenerationTracker,
     private val globalPresets: com.mozhi.reader.core.datastore.GlobalPromptPresetStore,
-    private val sessionManager: AcpSessionManager
+    private val sessionManager: AcpSessionManager,
+    private val webSearchService: WebSearchService?,
+    @Suppress("UNUSED_PARAMETER") compatMarker: Boolean
 ) {
+    @Inject constructor(
+        @ApplicationContext context: Context,
+        @ApplicationScope applicationScope: CoroutineScope,
+        @AcpHttpClient http: OkHttpClient,
+        repository: AcpRepository,
+        chats: AiChatRepository,
+        library: LibraryRepository,
+        guard: LibraryScopeGuard,
+        tools: LibraryCompanionToolset,
+        readerTools: ReaderToolset,
+        personas: PersonaRepository,
+        masks: UserMaskStore,
+        tracker: CompanionGenerationTracker,
+        globalPresets: com.mozhi.reader.core.datastore.GlobalPromptPresetStore,
+        sessionManager: AcpSessionManager,
+        webSearchService: WebSearchService
+    ) : this(
+        context, applicationScope, http, repository, chats, library, guard, tools, readerTools,
+        personas, masks, tracker, globalPresets, sessionManager, webSearchService, false
+    )
+
+    internal constructor(
+        context: Context,
+        applicationScope: CoroutineScope,
+        http: OkHttpClient,
+        repository: AcpRepository,
+        chats: AiChatRepository,
+        library: LibraryRepository,
+        guard: LibraryScopeGuard,
+        tools: LibraryCompanionToolset,
+        readerTools: ReaderToolset,
+        personas: PersonaRepository,
+        masks: UserMaskStore,
+        tracker: CompanionGenerationTracker,
+        globalPresets: com.mozhi.reader.core.datastore.GlobalPromptPresetStore,
+        sessionManager: AcpSessionManager
+    ) : this(
+        context, applicationScope, http, repository, chats, library, guard, tools, readerTools,
+        personas, masks, tracker, globalPresets, sessionManager, null, true
+    )
     private data class Pending(val view: AcpLibraryPermission, val answer: CompletableDeferred<AcpPermissionOutcome>)
     private data class Turn(
         val conversationId: Long, val route: AcpBookRouteKey, val scopes: List<LibraryBookScope>,
@@ -75,6 +120,8 @@ class AcpLibraryRunner @Inject constructor(
     val states = replies.asStateFlow()
     private val config = MutableStateFlow<AcpLibraryConfigState?>(null)
     val libraryConfig = config.asStateFlow()
+    private val _lookupStatus = MutableStateFlow<AcpLibraryLookupStatus?>(null)
+    internal val lookupStatus = _lookupStatus.asStateFlow()
     private val requests = MutableStateFlow<AcpLibraryPermission?>(null)
     val permission = requests.asStateFlow()
     @Volatile private var pending: Pending? = null
@@ -107,7 +154,10 @@ class AcpLibraryRunner @Inject constructor(
         config.update { if (it?.route == route) edit(it) else it }
     }
 
-    fun invalidateConfig() { config.value = null }
+    fun invalidateConfig() {
+        config.value = null
+        _lookupStatus.value = null
+    }
 
     private fun overrides(route: AcpBookRouteKey) = repository.state.value.effectiveLibraryOverrides(route)
 
@@ -182,47 +232,70 @@ class AcpLibraryRunner @Inject constructor(
     internal fun run(
         profileId: String, profileRevision: Long, connectionRevision: Long,
         conversationId: Long, scopes: List<LibraryBookScope>, systemPrompt: String, expectedUserId: Long,
-        hostTools: List<com.mozhi.reader.ai.agent.AgentTool> = emptyList(),
+        hostTools: List<AgentTool> = emptyList(),
+        libraryAccess: AcpLibraryBookAccess? = null,
+        organizationFocusFilter: Set<Long>? = null,
+        currentScopes: () -> List<LibraryBookScope> = { scopes },
         validateScope: suspend () -> Unit
     ): Flow<AgentEvent> = channelFlow {
         if (!remoteLock.tryLock()) throw issue(R.string.acp_library_busy)
         try {
-            val route = repository.load().libraryRouteKey()?.takeIf {
+            val saved = repository.load()
+            val route = saved.libraryRouteKey()?.takeIf {
                 it.profileId == profileId && it.profileRevision == profileRevision && it.connectionRevision == connectionRevision
             } ?: throw issue(R.string.acp_library_route_changed)
+            val expectedLookup = saved.libraryLookupRoute()
+            val activeLookup = libraryAccess?.takeIf {
+                it.names.isNotEmpty() && expectedLookup != null && saved.libraryLookupGrant == expectedLookup
+            }
+            fun validateRouteAndLookup() {
+                val state = repository.state.value
+                if (state.libraryRouteKey() != route) throw issue(R.string.acp_library_route_changed)
+                if (activeLookup != null && (expectedLookup == null ||
+                        state.libraryLookupRoute() != expectedLookup ||
+                        state.libraryLookupGrant != expectedLookup)) {
+                    throw issue(R.string.acp_library_route_changed)
+                }
+            }
             suspend fun validate() {
-                validateRoute(route)
+                validateRouteAndLookup()
                 try {
-                    guard.validate(scopes)
+                    guard.validate(currentScopes())
                     validateScope()
                 } catch (error: Exception) {
                     if (error is CancellationException || error is Issue) throw error
                     throw issue(R.string.acp_library_scope_changed)
                 }
-                validateRoute(route)
+                validateRouteAndLookup()
             }
             validate()
             val conversation = chats.getConversation(conversationId)
-            if (conversation?.bookId != null || conversation?.type != LibraryBookScopes.CONVERSATION_TYPE ||
-                LibraryBookScopes.decode(conversation.bookScopesJson) != scopes) throw issue(R.string.acp_library_scope_changed)
+            if (conversation?.bookId != null || conversation?.type != LibraryBookScopes.CONVERSATION_TYPE) {
+                throw issue(R.string.acp_library_scope_changed)
+            }
             val rows = chats.getMessages(conversationId)
             val user = rows.lastOrNull { it.conversationId == conversationId && it.role == "user" }
                 ?.takeIf { it.id == expectedUserId && it.attachmentsJson.isNullOrBlank() }
                 ?: throw issue(R.string.acp_library_no_question)
+            fun sameInitiatingUser(candidate: MessageEntity?) =
+                candidate != null &&
+                    candidate.id == user.id &&
+                    candidate.content == user.content &&
+                    candidate.clientRoundId == user.clientRoundId &&
+                    candidate.attachmentsJson == user.attachmentsJson &&
+                    candidate.maskId == user.maskId
             fun validateUser(messages: List<MessageEntity>) {
-                if (messages.lastOrNull { it.conversationId == conversationId && it.role == "user" } != user)
-                    throw issue(R.string.acp_library_no_question)
+                val latest = messages.lastOrNull { it.conversationId == conversationId && it.role == "user" }
+                if (!sameInitiatingUser(latest)) throw issue(R.string.acp_library_no_question)
             }
             suspend fun validateTurn() {
                 validateUser(chats.getMessages(conversationId))
                 validate()
             }
             val focus = user.sourceBookIdsJson?.let(LibraryBookScopes::decodeTurnBooks).orEmpty().toSet()
-            if (focus.size > LibraryBookScopes.MAX_FOCUS_BOOKS || focus.any { id -> scopes.none { it.bookId == id } }) {
+            if (focus.size > LibraryBookScopes.MAX_FOCUS_BOOKS || focus.any { id -> currentScopes().none { it.bookId == id } }) {
                 throw issue(R.string.acp_library_scope_changed)
             }
-            // The localized button writes an ordinary editable question. Retried drafts keep
-            // their meaning when the reader switches languages between sends.
             val question = user.content.trim()
             val wantsPreview = user.clientRoundId?.startsWith("acp-organize:") == true || question == message(R.string.acp_library_preview_request) ||
                 listOf(java.util.Locale.SIMPLIFIED_CHINESE, java.util.Locale.ENGLISH).any { locale ->
@@ -231,13 +304,28 @@ class AcpLibraryRunner @Inject constructor(
                         context.createConfigurationContext(config).getString(R.string.acp_library_preview_request) == question
                     }.getOrDefault(false)
                 }
-            if (wantsPreview && focus.isEmpty()) throw issue(R.string.acp_library_pick_books)
-            val action = if (wantsPreview) AcpHostAction(tools.organizationPreview()) { args ->
+            val resolvedOrgFilter = organizationFocusFilter ?: focus.takeIf { wantsPreview && it.isNotEmpty() }
+            val action = if (wantsPreview && focus.isNotEmpty()) AcpHostAction(tools.organizationPreview()) { args ->
                 LibraryOrganizationPlans.requests(args).all { it.bookId in focus }
             } else null
             val enabledPresets = globalPresets.current().filter { it.enabled }
-            val scopedPrompt = libraryAcpTurnPrompt(systemPrompt, rows, conversationId, user, focus, enabledPresets)
-            val localTools = (hostTools.filterNot { it.spec.name == "propose_library_organization" } + listOfNotNull(action?.tool)).distinctBy { it.spec.name }
+            val allowedScopeIds = currentScopes().map { it.bookId }.toSet() + focus
+            val scopedPrompt = libraryAcpTurnPrompt(
+                context = systemPrompt,
+                rows = rows,
+                conversationId = conversationId,
+                user = user,
+                focus = focus,
+                globalPresets = enabledPresets,
+                allowedScopeIds = allowedScopeIds,
+                webSearchAvailable = hostTools.any { it.spec.name == "web_search" }
+            )
+            val fallbackTools = if (action != null) {
+                (hostTools.filterNot { it.spec.name == "propose_library_organization" } + action.tool).distinctBy { it.spec.name }
+            } else {
+                hostTools.distinctBy { it.spec.name }
+            }
+            if (activeLookup != null) _lookupStatus.value = null
             val captured = snapshot(route)
             val client = client(captured)
             var remoteId: String? = null
@@ -246,7 +334,7 @@ class AcpLibraryRunner @Inject constructor(
                 coroutineScope {
                     val activeId = MutableStateFlow<String?>(null)
                     val watchers = listOf(
-                        launch(start = CoroutineStart.UNDISPATCHED) { repository.state.collect { validateRoute(route) } },
+                        launch(start = CoroutineStart.UNDISPATCHED) { repository.state.collect { validateRouteAndLookup() } },
                         launch { library.observeBooks().collect { validate() } },
                         launch { chats.observeMessages(conversationId).collect(::validateUser) },
                         launch(start = CoroutineStart.UNDISPATCHED) {
@@ -268,10 +356,15 @@ class AcpLibraryRunner @Inject constructor(
                     try {
                         client.connect()
                         client.initialize()
-                        val result = client.newSession(captured)
+                        val bridge = captured.connection.mode == AcpEndpointMode.BRIDGE
+                        val dynamic = bridge && activeLookup != null && client.prepareLibraryTools(activeLookup.names)
+                        val result = if (dynamic) client.newBookToolSession() else client.newSession(captured)
                         val id = requireNotNull(result.string("sessionId"))
                         remoteId = id
                         repository.markReaderSession(route.sessionMarker(id, ACP_LIBRARY_SESSION_BOOK_ID))
+                        if (activeLookup != null && expectedLookup != null) {
+                            _lookupStatus.value = AcpLibraryLookupStatus(expectedLookup, dynamic)
+                        }
                         val remoteConfig = AcpRemoteConfig(client, id, parseConfigOptionsFromSessionResult(result)) { options ->
                             editConfig(route) { it.copy(options = options) }
                         }
@@ -280,14 +373,17 @@ class AcpLibraryRunner @Inject constructor(
                             com.mozhi.reader.ai.client.AiTask.LIBRARY.effort(context)?.takeUnless { it == "default" } else null
                         fun effectiveLocal() = if (effort != null) overrides(route).filterValues { !it.isEffortOverride() } else overrides(route)
                         val local = effectiveLocal()
-                        remoteConfig.applySaved(local, { issue(R.string.acp_saved_config_unavailable) }) { validateRoute(route) }
+                        remoteConfig.applySaved(local, { issue(R.string.acp_saved_config_unavailable) }) { validateRouteAndLookup() }
                         remoteConfig.applyTaskEffort(effort, local) { issue(R.string.acp_task_effort_unavailable) }
                         config.update { state -> if (state?.route == route) state.copy(options = remoteConfig.options, errorRes = null)
                             else AcpLibraryConfigState(route, remoteConfig.options) }
 
-                        val grants = mutableSetOf<Pair<Int,String?>>()
-                        val coordinator = AcpCompanionTools(localTools,action,::validateTurn,
-                            permit = { tool,args ->
+                        val grants = mutableSetOf<Pair<Int, String?>>()
+                        val coordinator = AcpCompanionTools(
+                            tools = if (dynamic) emptyList() else fallbackTools,
+                            explicit = if (dynamic) null else action,
+                            validate = ::validateTurn,
+                            permit = { tool, args ->
                                 val group = bookHostPermission(tool.spec.name)
                                 val bookRef = args["book_id"]?.toString()?.toLongOrNull()
                                 val scopeKey = group?.let { it to bookRef?.toString() }
@@ -297,13 +393,18 @@ class AcpLibraryRunner @Inject constructor(
                                     !captured.connection.canDiscloseExtraContent() -> throw issue(R.string.acp_local_secure)
                                     scopeKey != null && scopeKey in grants -> true
                                     else -> {
-                                        val detail = listOfNotNull(message(group),scopes.firstOrNull { it.bookId == bookRef }?.title,
-                                            com.mozhi.reader.ai.agent.ToolCallSummary.summarize(tool.spec.name,args.toString()))
-                                            .filter(String::isNotBlank).joinToString("\n")
-                                        val req = localPermission(tool.displayName,detail,
-                                            message(R.string.acp_local_allow),message(R.string.acp_local_deny),id)
-                                        val view = AcpLibraryPermission(conversationId,captured.profile.name,req)
-                                        val holder = Pending(view,CompletableDeferred())
+                                        val detail = listOfNotNull(
+                                            message(group),
+                                            currentScopes().firstOrNull { it.bookId == bookRef }?.title,
+                                            com.mozhi.reader.ai.agent.ToolCallSummary.summarize(tool.spec.name, args.toString())
+                                        ).filter(String::isNotBlank).joinToString("\n")
+                                        val req = localPermission(
+                                            tool.displayName, detail,
+                                            message(R.string.acp_local_allow),
+                                            message(R.string.acp_local_deny), id
+                                        )
+                                        val view = AcpLibraryPermission(conversationId, captured.profile.name, req)
+                                        val holder = Pending(view, CompletableDeferred())
                                         pending = holder; requests.value = view
                                         try {
                                             val granted = (holder.answer.await() as? AcpPermissionOutcome.Selected)?.optionId == "allow"
@@ -312,27 +413,44 @@ class AcpLibraryRunner @Inject constructor(
                                         } finally { if (pending === holder) { pending = null; requests.value = null } }
                                     }
                                 }
-                            }, report = { _,_,_-> }, mediaReceipt=message(R.string.acp_local_media_ready),
-                            unavailable=message(R.string.acp_task_action_unavailable),invalid={ issue(R.string.acp_task_bad_reply) })
+                            },
+                            report = { call, tool, receipt ->
+                                if (receipt == null) {
+                                    send(AgentEvent.ToolRun(call.id, call.name, tool.displayName, call.arguments))
+                                } else {
+                                    send(AgentEvent.ToolFinished(call.id, call.name, tool.displayName, receipt.ok, if (receipt.ok) "" else receipt.summary))
+                                }
+                            },
+                            mediaReceipt = message(R.string.acp_local_media_ready),
+                            unavailable = message(R.string.acp_task_action_unavailable),
+                            invalid = { issue(R.string.acp_task_bad_reply) }
+                        )
                         var sentChars = 0
                         val reply = StringBuilder()
+                        val deliberation = StringBuilder()
                         val round = UUID.randomUUID().toString()
                         val notificationFailure = CompletableDeferred<Throwable>()
                         val notificationWatch = launch { throw notificationFailure.await() }
+                        var bookTurn: AcpBookToolTurn? = null
                         try {
                             client.notificationHandler = { notification ->
                                 try {
                                     val params = notification.params as? JsonObject
                                     if (notification.method == "session/update" && params?.string("sessionId") == id) {
-                                        validateRoute(route)
+                                        validateRouteAndLookup()
                                         remoteConfig.accept(notification)
                                         when (val update = params.obj("update")?.let(::parseSessionUpdate)) {
                                             is AcpSessionUpdate.AgentMessageChunk -> {
                                                 if (update.text.length > AcpTaskFormat.MAX_OUTPUT - reply.length) throw issue(R.string.acp_task_output_long)
                                                 reply.append(update.text)
-                                                if (!coordinator.enabled || coordinator.plain(reply)) {
+                                                if (dynamic || !coordinator.enabled || coordinator.plain(reply)) {
                                                     send(AgentEvent.Text(reply.substring(sentChars))); sentChars = reply.length
                                                 }
+                                            }
+                                            is AcpSessionUpdate.AgentThoughtChunk -> {
+                                                if (update.text.length > AcpTaskFormat.MAX_OUTPUT - deliberation.length) throw issue(R.string.acp_task_output_long)
+                                                deliberation.append(update.text)
+                                                send(AgentEvent.Reasoning(update.text))
                                             }
                                             else -> Unit
                                         }
@@ -344,42 +462,102 @@ class AcpLibraryRunner @Inject constructor(
                             send(AgentEvent.RoundStarted(round))
                             validateTurn()
                             activeId.value = id
-                            var prompt = coordinator.first(scopedPrompt)
                             val finalText: String
-                            while (true) {
-                            validateTurn()
-                            if (effectiveLocal() != local) throw issue(R.string.acp_library_route_changed)
-                            remoteConfig.verifySaved(local) { issue(R.string.acp_saved_config_unavailable) }
-                            remoteConfig.applyTaskEffort(effort, local) { issue(R.string.acp_task_effort_unavailable) }
-                            remoteConfig.verifySaved(local) { issue(R.string.acp_saved_config_unavailable) }
-                            validateTurn()
-                            reply.setLength(0); sentChars = 0
-                            val answer = com.mozhi.reader.ai.client.trackedAcpPrompt(context, captured.profile.name, com.mozhi.reader.ai.client.AiTask.LIBRARY) { client.prompt(id, prompt) }
-                            client.awaitNotifications()
-                            notificationFailure.takeIf { it.isCompleted }?.let { throw it.await() }
-                            if (answer.string("stopReason") == "cancelled") throw issue(R.string.acp_book_interrupted)
-                            if (answer.string("stopReason") != "end_turn") throw issue(R.string.acp_task_incomplete)
-                            if (reply.isBlank()) throw issue(R.string.acp_book_empty_reply)
-                            validateTurn()
-                            val next = coordinator.advance(reply.toString())
-                            if (next.answer != null) { finalText = next.answer; break }
-                            prompt = requireNotNull(next.followup)
-                            }
-                            val persisted = if (action != null) {
-                                val output = coordinator.receipts.singleOrNull { it.ok && it.call.name == action.tool.spec.name }
-                                    ?: throw issue(R.string.acp_task_bad_reply)
+                            val receipts: List<AcpHostReceipt>
+                            if (dynamic) {
+                                val grant = requireNotNull(activeLookup)
+                                val turn = AcpBookToolTurn(
+                                    parent = this@channelFlow,
+                                    sessionId = id,
+                                    turnId = round,
+                                    grantedTools = grant.tools,
+                                    scopeMode = AcpBookToolScope.LIBRARY,
+                                    onToolEvent = { send(it) },
+                                    organizationFocusFilter = resolvedOrgFilter
+                                ) {
+                                    validateTurn()
+                                    grant.validateDisclosure()
+                                }
+                                bookTurn = turn
+                                if (effectiveLocal() != local) throw issue(R.string.acp_library_route_changed)
+                                remoteConfig.verifySaved(local) { issue(R.string.acp_saved_config_unavailable) }
+                                remoteConfig.applyTaskEffort(effort, local) { issue(R.string.acp_task_effort_unavailable) }
+                                remoteConfig.verifySaved(local) { issue(R.string.acp_saved_config_unavailable) }
                                 validateTurn()
-                                chats.appendLibraryPreview(conversationId, user.id, scopes, output.result,
-                                    message(R.string.acp_library_preview_ready)) { validateRoute(route) }
-                            } else if (coordinator.receipts.isNotEmpty()) chats.appendCompanionTools(
-                                conversationId,user.id,finalText,round,null,coordinator.receipts) { validateRoute(route) }
-                            else chats.appendAssistantMessageGuarded(conversationId, finalText, round, null) {
-                                validateRoute(route)
-                            } ?: throw issue(R.string.acp_book_empty_reply)
+                                client.attachBookTurn(turn)
+                                val answer = try {
+                                    com.mozhi.reader.ai.client.trackedAcpPrompt(
+                                        context, captured.profile.name, com.mozhi.reader.ai.client.AiTask.LIBRARY
+                                    ) { client.promptWithBookTools(id, scopedPrompt, round) }
+                                } finally {
+                                    client.retireBookTurn()
+                                }
+                                client.awaitNotifications()
+                                notificationFailure.takeIf { it.isCompleted }?.let { throw it.await() }
+                                if (answer.string("stopReason") == "cancelled") throw issue(R.string.acp_book_interrupted)
+                                if (answer.string("stopReason") != "end_turn") throw issue(R.string.acp_task_incomplete)
+                                receipts = turn.receiptsSnapshot()
+                                val orgReceipt = receipts.singleOrNull { it.ok && it.call.name == "propose_library_organization" }
+                                val chartReceipt = receipts.lastOrNull { it.ok && it.call.name == "create_chart" }
+                                finalText = reply.toString().ifBlank {
+                                    when {
+                                        orgReceipt != null -> message(R.string.acp_library_preview_ready)
+                                        chartReceipt != null -> message(R.string.acp_library_chart_ready)
+                                        else -> throw issue(R.string.acp_book_empty_reply)
+                                    }
+                                }
+                                validateTurn()
+                            } else {
+                                var prompt = coordinator.first(scopedPrompt)
+                                val resolvedText: String
+                                while (true) {
+                                    validateTurn()
+                                    if (effectiveLocal() != local) throw issue(R.string.acp_library_route_changed)
+                                    remoteConfig.verifySaved(local) { issue(R.string.acp_saved_config_unavailable) }
+                                    remoteConfig.applyTaskEffort(effort, local) { issue(R.string.acp_task_effort_unavailable) }
+                                    remoteConfig.verifySaved(local) { issue(R.string.acp_saved_config_unavailable) }
+                                    validateTurn()
+                                    reply.setLength(0); sentChars = 0
+                                    val answer = com.mozhi.reader.ai.client.trackedAcpPrompt(
+                                        context, captured.profile.name, com.mozhi.reader.ai.client.AiTask.LIBRARY
+                                    ) { client.prompt(id, prompt) }
+                                    client.awaitNotifications()
+                                    notificationFailure.takeIf { it.isCompleted }?.let { throw it.await() }
+                                    if (answer.string("stopReason") == "cancelled") throw issue(R.string.acp_book_interrupted)
+                                    if (answer.string("stopReason") != "end_turn") throw issue(R.string.acp_task_incomplete)
+                                    if (reply.isBlank()) throw issue(R.string.acp_book_empty_reply)
+                                    validateTurn()
+                                    val next = coordinator.advance(reply.toString())
+                                    if (next.answer != null) { resolvedText = next.answer; break }
+                                    prompt = requireNotNull(next.followup)
+                                }
+                                finalText = resolvedText
+                                receipts = coordinator.receipts.toList()
+                            }
+                            val reasoningText = deliberation.toString().takeIf(String::isNotBlank)
+                            val orgOnlyPreview = action != null && receipts.singleOrNull { it.ok && it.call.name == "propose_library_organization" } != null
+                            val persisted = if (orgOnlyPreview) {
+                                val output = receipts.single { it.ok && it.call.name == "propose_library_organization" }
+                                validateTurn()
+                                chats.appendLibraryPreview(
+                                    conversationId, user.id, currentScopes(), output.result,
+                                    finalText.ifBlank { message(R.string.acp_library_preview_ready) }
+                                ) { validateRouteAndLookup() }
+                            } else if (receipts.isNotEmpty()) {
+                                chats.appendCompanionTools(
+                                    conversationId, user.id, finalText, round, reasoningText, receipts
+                                ) { validateRouteAndLookup() }
+                            } else {
+                                chats.appendAssistantMessageGuarded(conversationId, finalText, round, reasoningText) {
+                                    validateRouteAndLookup()
+                                } ?: throw issue(R.string.acp_book_empty_reply)
+                            }
                             if (sentChars == 0) send(AgentEvent.Text(persisted.content))
                             send(AgentEvent.RoundCommitted(persisted))
                             completed = true
                         } finally {
+                            client.retireBookTurn()
+                            bookTurn?.close()
                             activeId.value = null
                             notificationWatch.cancel()
                         }
@@ -517,32 +695,96 @@ class AcpLibraryRunner @Inject constructor(
         validateRoute(turn.route)
         if (tracker.isActive(id)) throw issue(R.string.acp_library_busy)
         val job = applicationScope.launch(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
+            val partialText = StringBuilder()
+            var activeRoundId: String? = null
+            var completedSuccessfully = false
             try {
                 val evidence = withContext(Dispatchers.IO) { prefetchedEvidence(turn, sources, user.content) }
                 val focused = turn.scopes.filter { it.bookId in turn.focus }
-                val prompt = buildLibraryAcpContext(turn.persona, turn.mask, focused, evidence)
-                val host = tools.forConversation(sources,turn.persona?.id,focused)
-                run(turn.route.profileId, turn.route.profileRevision, turn.route.connectionRevision, id,
-                    turn.scopes, prompt, user.id, host) {
-                    val current = chats.getConversation(id)?.bookScopesJson ?: throw issue(R.string.acp_library_scope_changed)
-                    if (LibraryBookScopes.decode(current) != turn.scopes) throw issue(R.string.acp_library_scope_changed)
+                val savedState = repository.state.value
+                val expectedLookup = savedState.libraryLookupRoute()
+                val nativeLookupAllowed = expectedLookup != null && savedState.libraryLookupGrant == expectedLookup
+                val webReady = webSearchService?.isConfigured() == true
+                val host = tools.forConversation(
+                    sources,
+                    turn.persona?.id,
+                    focusedAcpScopes = null,
+                    localRetrievalOnly = true,
+                    allowWebSearch = webReady
+                )
+                val prompt = buildLibraryAcpContext(
+                    persona = turn.persona,
+                    mask = turn.mask,
+                    focused = focused,
+                    evidence = evidence,
+                    allScopes = sources.all,
+                    dynamicToolsEnabled = host.isNotEmpty(),
+                    webSearchToolsAvailable = !nativeLookupAllowed && webReady
+                )
+                val access = if (nativeLookupAllowed) AcpLibraryBookAccess(host) {
+                    val state = repository.state.value
+                    if (state.libraryRouteKey() != turn.route ||
+                        state.libraryLookupRoute() != expectedLookup ||
+                        state.libraryLookupGrant != expectedLookup) {
+                        throw issue(R.string.acp_library_route_changed)
+                    }
+                    sources.validate()
+                } else null
+                run(
+                    profileId = turn.route.profileId,
+                    profileRevision = turn.route.profileRevision,
+                    connectionRevision = turn.route.connectionRevision,
+                    conversationId = id,
+                    scopes = sources.all,
+                    systemPrompt = prompt,
+                    expectedUserId = user.id,
+                    hostTools = host,
+                    libraryAccess = access,
+                    organizationFocusFilter = turn.focus.takeIf { round.startsWith("acp-organize:") && it.isNotEmpty() }?.toSet(),
+                    currentScopes = { sources.all }
+                ) {
+                    sources.validatePersisted()
                 }.collect { event ->
                     when (event) {
-                        is AgentEvent.RoundStarted -> changeReply(id) { it.copy(roundId = event.roundId, status = message(R.string.acp_library_replying)) }
-                        is AgentEvent.Text -> changeReply(id) { it.copy(text = it.text + event.text) }
-                        is AgentEvent.RoundCommitted -> changeReply(id) { it.copy(text = "", committed = listOf(event.message)) }
-                        else -> Unit
+                        is AgentEvent.RoundStarted -> {
+                            activeRoundId = event.roundId
+                            partialText.setLength(0)
+                            changeReply(id) { it.copy(roundId = event.roundId, text = "", status = message(R.string.acp_library_replying)) }
+                        }
+                        is AgentEvent.Text -> {
+                            partialText.append(event.text)
+                            changeReply(id) { it.copy(text = it.text + event.text) }
+                        }
+                        is AgentEvent.ToolRun -> changeReply(id) { it.copy(status = event.displayName) }
+                        is AgentEvent.ToolFinished -> changeReply(id) {
+                            it.copy(status = if (event.succeeded) message(R.string.acp_library_replying) else event.detail.ifBlank { message(R.string.acp_task_action_unavailable) })
+                        }
+                        is AgentEvent.RoundCommitted -> {
+                            if (event.message.clientRoundId == activeRoundId) partialText.setLength(0)
+                            changeReply(id) { it.copy(text = "", committed = (it.committed + event.message).distinctBy { row -> row.id }) }
+                        }
+                        is AgentEvent.Reasoning -> Unit
                     }
                 }
                 changeReply(id) { it.copy(status = null) }
+                completedSuccessfully = true
             } catch (cancelled: CancellationException) {
+                withContext(NonCancellable) {
+                    savePartialIfCurrent(turn.route, id, sources, partialText.toString(), activeRoundId)
+                }
                 changeReply(id) { it.copy(status = message(R.string.acp_library_stopped)) }
                 throw cancelled
             } catch (error: Exception) {
                 changeReply(id) { it.copy(status = null, error = message(errorResource(error))) }
             } finally {
-                tracker.end(id)
-                jobs.remove(id)
+                val selfJob = coroutineContext[Job]
+                if (selfJob != null) {
+                    tracker.end(id, selfJob, succeeded = completedSuccessfully)
+                    if (jobs[id] === selfJob) jobs.remove(id)
+                } else {
+                    tracker.end(id, succeeded = completedSuccessfully)
+                    jobs.remove(id)
+                }
                 changeReply(id) { it.copy(running = false, text = "") }
                 replies.update { states ->
                     val completed = states.filterValues { !it.running }.keys
@@ -556,10 +798,34 @@ class AcpLibraryRunner @Inject constructor(
         job.start()
     }
 
+    private suspend fun savePartialIfCurrent(
+        route: AcpBookRouteKey,
+        conversationId: Long,
+        sources: LibraryConversationSources,
+        text: String,
+        roundId: String?
+    ) {
+        if (text.isBlank() || roundId == null) return
+        val valid = withContext(Dispatchers.IO) {
+            runCatching {
+                validateRoute(route)
+                sources.validate()
+            }.isSuccess
+        }
+        if (!valid) return
+        runCatching {
+            chats.appendAssistantMessageGuarded(conversationId, text, roundId, null) {
+                if (repository.state.value.libraryRouteKey() != route) throw issue(R.string.acp_library_route_changed)
+            }
+        }.getOrNull()?.let { persisted ->
+            changeReply(conversationId) { it.copy(committed = (it.committed + persisted).distinctBy { row -> row.id }) }
+        }
+    }
+
     private suspend fun prefetchedEvidence(turn: Turn, sources: LibraryConversationSources, question: String): List<String> {
         validateRoute(turn.route)
         if (turn.focus.isEmpty()) return emptyList()
-        val section = tools.forConversation(sources, turn.persona?.id)
+        val section = tools.forConversation(sources, turn.persona?.id, focusedAcpScopes = null, localRetrievalOnly = true)
             .singleOrNull { it.spec.name == "read_book_section" }
         return turn.scopes.filter { it.bookId in turn.focus }.mapNotNull { scope ->
             validateRoute(turn.route)

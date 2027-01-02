@@ -86,6 +86,17 @@ internal class ConversationExportViewModel @Inject constructor(
         eventChannel.send(ConversationExportEvent.PickDocument(transcript.fileName))
     }
 
+    fun saveAcpAsDocument(
+        title: String,
+        agentName: String,
+        messages: List<com.mozhi.reader.ai.acp.AcpMessageItem>,
+        includeProcess: Boolean
+    ) = launchExport {
+        val transcript = prepareAcp(title, agentName, messages, includeProcess) ?: return@launchExport
+        pendingDocument = transcript
+        eventChannel.send(ConversationExportEvent.PickDocument(transcript.fileName))
+    }
+
     fun writeDocument(uri: Uri?) {
         val transcript = pendingDocument
         pendingDocument = null
@@ -107,6 +118,20 @@ internal class ConversationExportViewModel @Inject constructor(
 
     fun share(conversationId: Long, includeProcess: Boolean) = launchExport {
         val transcript = prepare(conversationId, includeProcess) ?: return@launchExport
+        shareTranscript(transcript)
+    }
+
+    fun shareAcp(
+        title: String,
+        agentName: String,
+        messages: List<com.mozhi.reader.ai.acp.AcpMessageItem>,
+        includeProcess: Boolean
+    ) = launchExport {
+        val transcript = prepareAcp(title, agentName, messages, includeProcess) ?: return@launchExport
+        shareTranscript(transcript)
+    }
+
+    private suspend fun shareTranscript(transcript: PreparedTranscript) {
         val uri = withContext(Dispatchers.IO) {
             val dir = File(context.cacheDir, "export").apply { mkdirs() }
             val file = File(dir, transcript.fileName)
@@ -136,6 +161,55 @@ internal class ConversationExportViewModel @Inject constructor(
                 _working.value = false
             }
         }
+    }
+
+    private suspend fun prepareAcp(
+        title: String,
+        agentName: String,
+        messages: List<com.mozhi.reader.ai.acp.AcpMessageItem>,
+        includeProcess: Boolean
+    ): PreparedTranscript? = withContext(Dispatchers.IO) {
+        if (messages.none { it.text.isNotBlank() || (includeProcess && (it.thought.isNotBlank() || it.toolCalls.isNotEmpty())) }) {
+            eventChannel.send(ConversationExportEvent.Finished(R.string.companion_export_empty))
+            return@withContext null
+        }
+        val resolvedAgent = com.mozhi.reader.ai.acp.sanitizeAcpSensitiveText(agentName)
+            .trim()
+            .ifBlank { context.getString(R.string.acp_chat) }
+        val resolvedTitle = com.mozhi.reader.ai.acp.sanitizeAcpSensitiveText(title)
+            .trim()
+            .ifBlank { context.getString(R.string.acp_export_title_fallback) }
+        val now = Date()
+        val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+        val separator = context.getString(R.string.companion_export_tool_separator)
+        val labels = TranscriptLabels(
+            userName = context.getString(R.string.companion_export_user),
+            assistantName = resolvedAgent,
+            subtitle = context.getString(R.string.acp_export_subtitle, resolvedAgent),
+            exportedLine = context.getString(R.string.companion_export_exported_line, timeFormat.format(now)),
+            reasoning = context.getString(R.string.companion_export_reasoning),
+            tools = { names -> context.getString(R.string.companion_export_tools, names.joinToString(separator)) },
+            voice = context.getString(R.string.companion_export_voice),
+            widget = context.getString(R.string.companion_export_widget),
+            image = context.getString(R.string.companion_export_image),
+            attachment = { name -> context.getString(R.string.companion_export_attachment, name) }
+        )
+        val markdown = buildAcpConversationMarkdown(
+            title = resolvedTitle,
+            messages = messages,
+            labels = labels,
+            includeProcess = includeProcess,
+            formatTime = { timeFormat.format(Date(it)) }
+        )
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(now)
+        PreparedTranscript(
+            fileName = conversationExportFileName(
+                resolvedTitle,
+                context.getString(R.string.companion_export_file_fallback),
+                stamp
+            ),
+            markdown = markdown
+        )
     }
 
     /** null = 会话已不存在或没有可导出的发言（已发出提示）。 */
@@ -198,6 +272,36 @@ internal fun ConversationExportDialog(
     conversation: ConversationEntity,
     onDismiss: () -> Unit,
     viewModel: ConversationExportViewModel = hiltViewModel()
+) = ExportTranscriptDialog(
+    displayTitle = conversation.title,
+    onDismiss = onDismiss,
+    viewModel = viewModel,
+    onShare = { includeProcess -> viewModel.share(conversation.id, includeProcess) },
+    onSave = { includeProcess -> viewModel.saveAsDocument(conversation.id, includeProcess) }
+)
+
+@Composable
+internal fun AcpConversationExportDialog(
+    title: String,
+    agentName: String,
+    messages: List<com.mozhi.reader.ai.acp.AcpMessageItem>,
+    onDismiss: () -> Unit,
+    viewModel: ConversationExportViewModel = hiltViewModel()
+) = ExportTranscriptDialog(
+    displayTitle = title.ifBlank { stringResource(R.string.acp_export_title_fallback) },
+    onDismiss = onDismiss,
+    viewModel = viewModel,
+    onShare = { includeProcess -> viewModel.shareAcp(title, agentName, messages, includeProcess) },
+    onSave = { includeProcess -> viewModel.saveAcpAsDocument(title, agentName, messages, includeProcess) }
+)
+
+@Composable
+private fun ExportTranscriptDialog(
+    displayTitle: String,
+    onDismiss: () -> Unit,
+    viewModel: ConversationExportViewModel,
+    onShare: (Boolean) -> Unit,
+    onSave: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val working by viewModel.working.collectAsStateWithLifecycle()
@@ -231,7 +335,7 @@ internal fun ConversationExportDialog(
         text = {
             Column {
                 Text(
-                    conversation.title,
+                    displayTitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -247,10 +351,10 @@ internal fun ConversationExportDialog(
         },
         confirmButton = {
             Row {
-                TextButton(onClick = { viewModel.share(conversation.id, includeProcess) }, enabled = !working) {
+                TextButton(onClick = { onShare(includeProcess) }, enabled = !working) {
                     Text(stringResource(R.string.companion_export_share))
                 }
-                TextButton(onClick = { viewModel.saveAsDocument(conversation.id, includeProcess) }, enabled = !working) {
+                TextButton(onClick = { onSave(includeProcess) }, enabled = !working) {
                     Text(stringResource(R.string.companion_export_save))
                 }
             }

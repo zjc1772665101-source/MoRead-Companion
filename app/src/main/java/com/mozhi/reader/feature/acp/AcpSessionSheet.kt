@@ -28,6 +28,7 @@ internal fun AcpSessionList(saved: AcpPersistedState, state: AcpSessionUiState, 
     val switching = state.isChangingSession || state.isLoadingHistory || state.connectionStatus == AcpConnectionStatus.CONNECTING
     val connected = state.connectionStatus == AcpConnectionStatus.CONNECTED && !switching
     val canRestore = connected && (state.capabilities.loadSession || state.capabilities.supportsResumeSession)
+    val activeDisplayedId = state.sessionId ?: state.offlineSessionId
     LazyColumn(Modifier.fillMaxSize().padding(16.dp)) {
         item {
             Row { Text(stringResource(R.string.acp_sessions), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -47,16 +48,26 @@ internal fun AcpSessionList(saved: AcpPersistedState, state: AcpSessionUiState, 
                 if (state.errorMessage == "Could not list sessions") Text(stringResource(R.string.acp_error), color = MaterialTheme.colorScheme.error)
             }
             state.remoteSessions.forEach { session ->
-                item(key = "remote:${session.sessionId}") { TextButton(enabled = canRestore && state.sessionId != session.sessionId, onClick = { onOpen(session.sessionId) }) { Text(session.title ?: session.sessionId) } }
+                item(key = "remote:${session.sessionId}") { TextButton(enabled = canRestore && activeDisplayedId != session.sessionId, onClick = { onOpen(session.sessionId) }) { Text(session.title ?: session.sessionId) } }
             }
             if (state.remoteNextCursor != null) item { TextButton(enabled = connected && !state.isRefreshingSessions, onClick = { onRefresh(true) }) { Text(stringResource(R.string.acp_load_more)) } }
         }
         item { Text(stringResource(R.string.acp_recent_sessions), style = MaterialTheme.typography.titleMedium) }
         saved.recentSessions.filter { it.profileId == state.activeProfileId }.forEach { session ->
+            val cachedOffline = session.remoteSessionId in state.cachedSessionIds
+            val canOpenRecent = (canRestore || (!canRestore && !switching && cachedOffline)) && activeDisplayedId != session.remoteSessionId
+            val subtitleRes = when {
+                !connected && cachedOffline -> com.mozhi.reader.R.string.acp_session_cached_offline
+                connected && state.capabilities.loadSession -> com.mozhi.reader.R.string.acp_session_supports_replay
+                connected && state.capabilities.supportsResumeSession -> com.mozhi.reader.R.string.acp_session_resume_only
+                cachedOffline -> com.mozhi.reader.R.string.acp_session_cached_offline
+                connected && !canRestore -> com.mozhi.reader.R.string.acp_no_restore
+                else -> null
+            }
             item(key = "recent:${session.remoteSessionId}") {
                 Column {
-                    TextButton(enabled = canRestore && state.sessionId != session.remoteSessionId, onClick = { onOpen(session.remoteSessionId) }) { Text(session.title.ifBlank { session.remoteSessionId }) }
-                    if (connected && !canRestore) Text(stringResource(R.string.acp_no_restore))
+                    TextButton(enabled = canOpenRecent, onClick = { onOpen(session.remoteSessionId) }) { Text(session.title.ifBlank { session.remoteSessionId }) }
+                    if (subtitleRes != null) Text(stringResource(subtitleRes), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

@@ -38,7 +38,6 @@ import com.mozhi.reader.ai.agent.AgentLoop
 import com.mozhi.reader.ai.agent.CompanionToolRouter
 import com.mozhi.reader.ai.agent.ReaderToolset
 import com.mozhi.reader.ai.chat.AiChatRepository
-import com.mozhi.reader.ai.chat.CompanionGenerationTracker
 import com.mozhi.reader.ai.chat.ReplySuggestionService
 import com.mozhi.reader.ai.client.AiClientException
 import com.mozhi.reader.ai.agent.MemoryScope
@@ -121,11 +120,11 @@ class ReaderCompanionViewModel @Inject constructor(
     private val mediaService: AiMediaGenerationService,
     private val webSearchSettingsStore: WebSearchSettingsStore,
     private val userMaskStore: UserMaskStore,
-    private val generationTracker: CompanionGenerationTracker,
     private val genUiRuntimeAssets: com.mozhi.reader.ai.genui.runtime.GenUiRuntimeAssets,
     private val acpRepository: AcpRepository,
     private val acpReaderRunner: AcpReaderRunner,
     private val aiProviders: AiProviderRepository,
+    private val liveStore: ReaderCompanionLiveStore,
     @ApplicationScope private val applicationScope: CoroutineScope
 ) : ViewModel() {
 
@@ -388,17 +387,14 @@ class ReaderCompanionViewModel @Inject constructor(
         val old = session.value
         old.conversationId?.let { id -> afterScopedTurn(old.bookId,id,closing=true) }
     }
-    private var streamJob: Job? = null
     private var messagesJob: Job? = null
     private var conversationsJob: Job? = null
     private var suggestionJob: Job? = null
-    private var generationJob: Job? = null
-    private val nextLiveEntrySequence = AtomicLong(0L)
+    private var liveStateJob: Job? = null
     private val eventChannel = Channel<CompanionChatEvent>(Channel.BUFFERED)
     val events = eventChannel.receiveAsFlow()
 
     /** Mutable buffers are exclusively owned by the Main event/frame reducer. */
-    private val streaming = CompanionStreamingReducer()
     private val messageReconciler = CompanionMessageReconciler()
 
     private data class SessionState(
@@ -546,10 +542,12 @@ class ReaderCompanionViewModel @Inject constructor(
             combine(bookId, activePersona) { book, (_, active) -> book to active?.id }
                 .distinctUntilChanged()
                 .collectLatest { (book, personaId) ->
-                    onConversationClosed()
-                    streamJob?.cancel()
+                    val prevConversation = session.value.conversationId
+                    if (prevConversation == null || !liveStore.isRunning(prevConversation)) {
+                        onConversationClosed()
+                    }
                     messagesJob?.cancel()
-                    generationJob?.cancel()
+                    liveStateJob?.cancel()
                     conversationsJob?.cancel()
                     suggestionJob?.cancel()
                     messageReconciler.clear()
@@ -566,8 +564,9 @@ class ReaderCompanionViewModel @Inject constructor(
                             isLoadingMessages = existing != null
                         )
                         existing?.id?.let {
+                            applyLiveState(it, liveStore.stateOf(it))
                             observeMessages(it)
-                            observeGeneration(it)
+                            observeLiveState(it)
                         }
                         observeConversations(book, personaId)
                     } else {
@@ -710,7 +709,7 @@ class ReaderCompanionViewModel @Inject constructor(
         if (session.value.isStreaming || session.value.pendingPost != null || session.value.stoppedReply != null) return
         viewModelScope.launch {
             runCatching {
-                onConversationClosed()
+                session.value.conversationId?.takeUnless(liveStore::isRunning)?.let { onConversationClosed() }
                 createConversation(book, persona)
             }.onFailure { error ->
                 session.value = session.value.copy(error = error.userMessage())
@@ -721,7 +720,7 @@ class ReaderCompanionViewModel @Inject constructor(
     fun selectConversation(conversationId: Long) {
         if (conversationId == session.value.conversationId || session.value.pendingPost != null || session.value.isStreaming || session.value.stoppedReply != null) return
         if (session.value.conversations.none { it.id == conversationId }) return
-        onConversationClosed()
+        session.value.conversationId?.takeUnless(liveStore::isRunning)?.let { onConversationClosed() }
         activateConversation(conversationId)
     }
 
@@ -740,6 +739,7 @@ class ReaderCompanionViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching { chatRepository.deleteConversation(conversationId) }
                 .onSuccess {
+                    liveStore.clear(conversationId)
                     if (session.value.conversationId == conversationId) {
                         val fallback = session.value.conversations.firstOrNull {
                             it.id != conversationId
@@ -767,7 +767,9 @@ class ReaderCompanionViewModel @Inject constructor(
     private suspend fun <T> removingMessages(rows: List<MessageEntity>, mutation: suspend () -> T): T {
         val conversationId = session.value.conversationId
         val ids = rows.mapTo(hashSetOf()) { it.id }
+        val roundIds = rows.mapNotNullTo(hashSetOf()) { it.clientRoundId }
         messageReconciler.forget(ids)
+        conversationId?.let { liveStore.onMessagesRemoved(it, ids, roundIds) }
         val removesLiveRound = rows.any { it.clientRoundId == session.value.liveEntryId }
         session.value = session.value.copy(
             messages = session.value.messages.filterNot { it.id in ids },
@@ -974,60 +976,30 @@ class ReaderCompanionViewModel @Inject constructor(
     fun stop() {
         if (session.value.stoppedReply != null) return
         val conversationId = session.value.conversationId ?: return
-        val draft = StoppedCompanionReply(conversationId, session.value.liveEntryId, streaming.text, streaming.reasoning)
-        val cancelledJob = streamJob
-        cancelledJob?.cancel()
-        streamJob = null
-        generationTracker.cancel(conversationId)
-        streaming.clear()
-        val hasPartial = draft.text.isNotBlank() || draft.reasoning.isNotBlank()
-        session.value = session.value.copy(
-            isStreaming = false,
-            stoppedReply = draft.takeIf { hasPartial },
-            streamingText = draft.text.takeIf(String::isNotBlank),
-            streamingReasoning = draft.reasoning.takeIf(String::isNotBlank),
-            toolStatus = null
+        val currentBook = bookId.value
+        liveStore.stop(
+            conversationId = conversationId,
+            saveFailedPrefix = STOPPED_REPLY_SAVE_FAILED,
+            emptyReplyMessage = EMPTY_REPLY_MESSAGE,
+            onAfterSave = { afterScopedTurn(currentBook, conversationId) }
         )
-        if (hasPartial) saveStoppedReply(cancelledJob)
     }
 
-    fun retryStoppedReply() { saveStoppedReply() }
+    fun retryStoppedReply() {
+        val conversationId = session.value.conversationId ?: return
+        val currentBook = bookId.value
+        liveStore.retryStoppedReply(
+            conversationId = conversationId,
+            saveFailedPrefix = STOPPED_REPLY_SAVE_FAILED,
+            emptyReplyMessage = EMPTY_REPLY_MESSAGE,
+            onAfterSave = { afterScopedTurn(currentBook, conversationId) }
+        )
+    }
 
     fun discardStoppedReply() {
         if (session.value.isSavingStoppedReply) return
+        session.value.conversationId?.let(liveStore::discardStoppedReply)
         session.value = session.value.copy(stoppedReply = null, error = null)
-    }
-
-    private fun saveStoppedReply(cancelledJob: Job? = null) {
-        val draft = session.value.stoppedReply ?: return
-        if (session.value.isSavingStoppedReply) return
-        session.value = session.value.copy(isSavingStoppedReply = true, error = null)
-        applicationScope.launch(Dispatchers.Main.immediate) {
-            try {
-                cancelledJob?.cancelAndJoin()
-                val saved = withContext(Dispatchers.IO) {
-                    chatRepository.appendAssistantMessage(draft.conversationId, draft.text,
-                        clientRoundId = draft.roundId, reasoningContent = draft.reasoning)
-                } ?: error("没有可保存的回复")
-                if (session.value.conversationId == draft.conversationId && session.value.stoppedReply == draft) {
-                    check(messageReconciler.committed(saved)) { "该回复已被删除，无法恢复到当前会话" }
-                    session.value = session.value.copy(
-                        messages = (session.value.messages + saved).distinctBy { it.id }.sortedBy { it.id },
-                        stoppedReply = null, isSavingStoppedReply = false,
-                        streamingText = null, streamingReasoning = null, error = null)
-                }
-                afterScopedTurn(bookId.value,draft.conversationId)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (session.value.conversationId == draft.conversationId && session.value.stoppedReply == draft) {
-                    // The immutable recovery draft, including reasoning, survives repeated failures.
-                    session.value = session.value.copy(isSavingStoppedReply = false,
-                        streamingText = null, streamingReasoning = null,
-                        error = "停止的回复未能保存；残段已保留，可重试保存或明确舍弃。${error.message.orEmpty()}")
-                }
-            }
-        }
     }
 
     /** A persisted user turn with no following assistant/tool turn can be resumed explicitly,
@@ -1041,7 +1013,7 @@ class ReaderCompanionViewModel @Inject constructor(
             current.isLoadingMessages || current.isStreaming || current.pendingPost != null ||
             current.stoppedReply != null || current.error != null ||
             current.messages.unansweredUserMessageId(conversation) != messageId ||
-            generationTracker.isActive(conversation)) return
+            liveStore.isBusy(conversation)) return
         stream(book, persona, conversation, sceneQuote, memoryQuery = null)
     }
 
@@ -1143,10 +1115,10 @@ class ReaderCompanionViewModel @Inject constructor(
     }
 
     private fun activateConversation(conversationId: Long, keepPendingPost: Boolean = false) {
-        streamJob?.cancel()
         suggestionJob?.cancel()
-        streaming.clear()
+        liveStateJob?.cancel()
         messageReconciler.clear(conversationId)
+        val live = liveStore.stateOf(conversationId)
         session.value = session.value.copy(
             composerDraft = if (keepPendingPost) session.value.composerDraft else CompanionComposerDraft(session.value.personaId),
             pendingPost = if (keepPendingPost) session.value.pendingPost else null,
@@ -1154,32 +1126,53 @@ class ReaderCompanionViewModel @Inject constructor(
             isLoadingMessages = true,
             messages = emptyList(),
             locatedCitations = emptyMap(),
-            liveEntryId = newLiveEntryId(conversationId),
-            streamingText = null,
-            streamingReasoning = null,
-            // 上一次离开时这轮生成可能还在后台跑；接着显示等待态，也别让用户再发一条。
-            isStreaming = generationTracker.isActive(conversationId),
-            toolStatus = null,
-            executionSteps = emptyList(),
+            liveEntryId = live?.liveEntryId ?: liveStore.newLiveEntryId(conversationId),
+            streamingText = live?.streamingText,
+            streamingReasoning = live?.streamingReasoning,
+            // 上一次离开时这轮生成可能还在后台跑；接着显示实时流与等待态，也别让用户再发一条。
+            isStreaming = live?.running == true,
+            toolStatus = live?.toolStatus,
+            executionSteps = live?.executionSteps.orEmpty(),
+            stoppedReply = live?.stoppedReply,
+            isSavingStoppedReply = live?.isSavingStoppedReply == true,
             suggestions = emptyList(),
-            error = null
+            error = live?.error
         )
         observeMessages(conversationId)
-        observeGeneration(conversationId)
+        observeLiveState(conversationId)
     }
 
-    /** 后台那轮跑完时把等待态收掉；本地正在流式时以本地状态为准，不受它干扰。 */
-    private fun observeGeneration(conversationId: Long) {
-        generationJob?.cancel()
-        generationJob = viewModelScope.launch {
-            generationTracker.observe(conversationId).collect { active ->
-                if (!active && streamJob?.isActive != true) {
-                    session.value = session.value.copy(isStreaming = false, toolStatus = null)
-                } else if (active && streamJob?.isActive != true) {
-                    session.value = session.value.copy(isStreaming = true)
-                }
+    private fun observeLiveState(conversationId: Long) {
+        liveStateJob?.cancel()
+        liveStateJob = viewModelScope.launch {
+            liveStore.observe(conversationId).collect { live ->
+                if (session.value.conversationId != conversationId) return@collect
+                applyLiveState(conversationId, live)
             }
         }
+    }
+
+    private fun applyLiveState(conversationId: Long, live: ReaderLiveTurnState?) {
+        if (session.value.conversationId != conversationId || live == null) return
+        val shouldBridgeCommitted = live.running || live.isSavingStoppedReply ||
+            session.value.isStreaming || session.value.isSavingStoppedReply
+        val newCommitted = if (shouldBridgeCommitted) live.committed.filter { messageReconciler.committed(it) } else emptyList()
+        val rejectedRecovery = shouldBridgeCommitted && live.stoppedReply == null &&
+            live.committed.any { it.id !in newCommitted.mapTo(hashSetOf()) { row -> row.id } && it.conversationId != conversationId }
+        val mergedMessages = if (newCommitted.isEmpty()) session.value.messages
+        else (session.value.messages + newCommitted).distinctBy(MessageEntity::id).sortedBy(MessageEntity::id)
+        session.value = session.value.copy(
+            messages = mergedMessages,
+            liveEntryId = live.liveEntryId,
+            streamingText = live.streamingText,
+            streamingReasoning = live.streamingReasoning,
+            isStreaming = live.running,
+            toolStatus = live.toolStatus,
+            executionSteps = live.executionSteps,
+            stoppedReply = live.stoppedReply,
+            isSavingStoppedReply = live.isSavingStoppedReply,
+            error = live.error ?: if (rejectedRecovery) "该回复已被删除，无法恢复到当前会话" else null
+        )
     }
 
     private fun observeConversations(book: Long, personaId: Long) {
@@ -1301,28 +1294,30 @@ class ReaderCompanionViewModel @Inject constructor(
         sentScope: ReadingScope? = null,
         engineChoice: TurnEngine? = null
     ) {
-        streamJob?.cancel()
         suggestionJob?.cancel()
-        // 生成挂在应用作用域而不是 viewModelScope：退出聊天页不该把已经流了一半的回复
-        // 连同它一起取消。AgentLoop 完成时会把回复落库，用户回来就能在列表里看到它。
-        // UI actions, Room reconciliation, frame snapshots and stream reduction all have
-        // ONE Main owner. The buffered upstream is a channel: network/tool work never
-        // writes session state or touches either mutable buffer.
-        streamJob = applicationScope.launch(Dispatchers.Main.immediate) {
-            val currentLiveEntryId = newLiveEntryId(conversationId)
-            session.value = session.value.copy(
-                isStreaming = true,
-                streamingText = "",
-                streamingReasoning = null,
-                liveEntryId = currentLiveEntryId,
-                toolStatus = null,
-                executionSteps = emptyList(),
-                suggestions = emptyList(),
-                error = null
-            )
-            streaming.clear()
-            val ticker = viewModelScope.launchStreamingTicker(::publishStreamingSnapshot)
-            try {
+        var turnReceiver: AcpBookRouteKey? = null
+        var turnGuard: ReadingTurnGuard? = null
+        var turnRequireApi = false
+        var turnAcpProfile: String? = null
+        // 生成挂在应用作用域的单例 liveStore 中：退出聊天页绝不取消半截回复，也绝不丢失流式文字。
+        // 回来时新建的 ViewModel 直接订阅 liveStore 即可无缝续看进度、思考链、工具步骤或停止并保存残段。
+        liveStore.launchTurn(
+            conversationId = conversationId,
+            runningStatus = ::runningToolStatus,
+            formatError = { it.userMessage() },
+            missingSummaryMessage = "模型没有调用保存工具，剧情梗概尚未入库；可重试或换用支持工具调用的模型",
+            stopSaveFailedPrefix = STOPPED_REPLY_SAVE_FAILED,
+            stopEmptyReplyMessage = EMPTY_REPLY_MESSAGE,
+            onCompleted = {
+                afterScopedTurn(book, conversationId, expectedAcp = turnReceiver, requireApi = turnRequireApi)
+                val guard = turnGuard
+                if (guard != null && session.value.conversationId == conversationId &&
+                    (turnAcpProfile == null || acpRepository.state.value.bookRouteKey(book) == turnReceiver)
+                ) {
+                    refreshSuggestions(persona, conversationId, guard, turnReceiver, turnRequireApi)
+                }
+            },
+            producer = { _ ->
                 val chosen = engineChoice ?: currentBookEngine(book)
                 suspend fun verifyEngine() {
                     if (currentBookEngine(book) != chosen)
@@ -1330,7 +1325,9 @@ class ReaderCompanionViewModel @Inject constructor(
                 }
                 verifyEngine()
                 val acpProfile = chosen.profileId
-                val turnReceiver = if (acpProfile == null) null else acpRepository.state.value.bookRouteKey(book)
+                turnAcpProfile = acpProfile
+                turnRequireApi = chosen.apiModelId != null
+                turnReceiver = if (acpProfile == null) null else acpRepository.state.value.bookRouteKey(book)
                     ?: throw IllegalStateException(acpReaderRunner.message(R.string.acp_book_route_changed))
                 val (tools, systemPrompt, guard, plotSummary, acpUserId, acpSourceRevision, explicitIllustration, acpUserMask) = prepareCompanionContext {
                     val webSearchEnabled = webSearchSettingsStore.current().enabled
@@ -1374,8 +1371,10 @@ class ReaderCompanionViewModel @Inject constructor(
                             readingScope = readingScope, buildMissingIndex = false, readingGuard = guard,
                             localRetrievalOnly = true).firstOrNull { it.spec.name == "search_book" }
                         val query = latestUser.content.trim().take(512)
-                        val evidence = if (query.isBlank()) null else try {
-                            (localSearch?.execute(buildJsonObject { put("query", query); put("top_k", 8) }) as? ToolResult.Success)?.content
+                        val prefetch = com.mozhi.reader.ai.acp.shouldPrefetchAcpBookEvidence(query)
+                        val topK = if (chosen.lookup != null) 4 else 8
+                        val evidence = if (!prefetch) null else try {
+                            (localSearch?.execute(buildJsonObject { put("query", query); put("top_k", topK) }) as? ToolResult.Success)?.content
                         } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
                         guard.validate()
                         val memory = settingsRepository.companionMemorySettings.first()
@@ -1423,16 +1422,12 @@ class ReaderCompanionViewModel @Inject constructor(
                     val multiBubble = settingsRepository.companionMultiBubbleEnabled.first()
                     // 语音要「开关开着」且「这个角色真绑了音色」两个条件都成立才算有这项能力。
                     val voiceEnabled = autonomy.voiceRepliesEnabled && persona.voiceId.isNotBlank()
-                    // 主伴读会话始终把角色获准的完整工具集交给模型，让模型自己决定是否调用。
-                    // 之前按关键词裁剪会让大量正常说法落成空 tools，模型只能回答“没有工具”。
                     val enabledTools = CompanionToolRouter.available(
                         personaEnabledTools = persona.enabledTools().toSet(),
                         requiredTools = requestedTools,
                         webSearchEnabled = webSearchEnabled,
                         longTermMemoryEnabled = memorySettings.longTermEnabled && persona.memoryEnabled
                     ).let { selected ->
-                        // 自主生图关着就直接把工具摘掉：留一个用了会被拒的工具只会诱导模型去调。
-                        // 用户在扩展面板里显式点「生成插图」时走 requiredTools，不受此限。
                         if (autonomy.imageRepliesEnabled || "generate_image" in requestedTools) {
                             selected
                         } else {
@@ -1457,16 +1452,18 @@ class ReaderCompanionViewModel @Inject constructor(
                     val systemPrompt = contextBuilder.build(
                         persona = persona,
                         bookId = book,
-                        // The UI title flow can lag after a chapter change. Use the frozen source, not a stale UI string.
-                        scene = if (readingScope.isWholeBook) sceneQuote.takeIf(String::isNotBlank)
-                            else libraryRepository.getChapterTitle(book, readingScope.maxChapterIndex),
+                        // Do not pass unread chapter titles when the current chapter offset is 0.
+                        scene = when {
+                            readingScope.isWholeBook -> sceneQuote.takeIf(String::isNotBlank)
+                            readingScope.maxCharOffset == 0 -> null
+                            else -> libraryRepository.getChapterTitle(book, readingScope.maxChapterIndex)
+                        },
                         memoryQuery = memoryQuery,
                         readingScope = readingScope,
                         conversationShape = ConversationShape(
                             multiBubble = multiBubble,
                             voiceEnabled = voiceEnabled,
                             imageEnabled = autonomy.imageRepliesEnabled && tools.any { it.spec.name == "generate_image" },
-                            // 只宣告已经实现的宿主能力：插图、语音、小程序随后续批次打开
                             genUi = com.mozhi.reader.ai.genui.GenUiCapabilities(
                                 level = genUiSettings.level,
                                 freeStyle = genUiSettings.style == com.mozhi.reader.core.datastore.GenUiStyleFreedom.FREE,
@@ -1478,24 +1475,24 @@ class ReaderCompanionViewModel @Inject constructor(
                     guard.validate()
                     PreparedTurn(tools, if (summary) "$systemPrompt\n\n${PlotSummaryRequest.INSTRUCTIONS}" else systemPrompt, guard, summary, explicitIllustration = illustration)
                 }
-                if (session.value.conversationId != conversationId) return@launch
+                turnGuard = guard
                 verifyEngine()
                 val events = if (acpProfile != null) {
                     val capturedMask = acpUserMask?.id ?: 0L
+                    val sourceRev = requireNotNull(acpSourceRevision)
                     val access = chosen.lookup?.let { expected ->
                         AcpReaderBookAccess.fromSelection(readerToolset, book, persona.id, conversationId, guard, eligibleBookTools) {
-                            val active = session.value
                             val saved = acpRepository.state.value
-                            if (bookId.value != book || active.bookId != book || active.conversationId != conversationId ||
-                                active.personaId != persona.id || activePersona.first().second != persona ||
+                            if (personaRepository.getPersona(persona.id) != persona ||
                                 userMaskStore.activeMask() != acpUserMask ||
+                                libraryRepository.bookTextRevision(book) != sourceRev ||
                                 saved.lookupRoute(book) != expected || saved.bookLookupGrants[book] != expected)
                                 throw ReadingPositionChangedException()
                         }
                     }
                     acpReaderRunner.run(acpProfile, chosen.profileRevision, chosen.connectionRevision,
                         AcpReaderIdentity(book, persona.id, conversationId,
-                            requireNotNull(acpSourceRevision), persona.hashCode(), capturedMask),
+                            sourceRev, persona.hashCode(), capturedMask),
                         systemPrompt, guard, requireNotNull(acpUserId), bookAccess = access,
                         loadAttachments = { raw -> attachmentStore.acpParts(conversationId, raw) },
                         hostTools = tools.filterNot { it.spec.name == "save_plot_summary" && !plotSummary },
@@ -1511,115 +1508,10 @@ class ReaderCompanionViewModel @Inject constructor(
                                 userMaskStore.activeMask() != acpUserMask) throw ReadingPositionChangedException()
                         })
                 } else agentLoop.run(conversationId, tools, systemPrompt, validateContext = { verifyEngine() }, readingGuard = guard,
-                    allowVerifiedSummary = true, pinnedBookApi = chosen.apiModelId) // AgentLoop only admits a summary with in-scope provenance
-                events
-                    .buffer(Channel.BUFFERED)
-                    .flowOn(Dispatchers.Default)
-                    .collect { event ->
-                    if (session.value.conversationId != conversationId) return@collect
-                    guard.validateStream()
-                    if (event is AgentEvent.RoundCommitted && !messageReconciler.committed(event.message)) return@collect
-                    streaming.reduce(event)
-                    when (event) {
-                        is AgentEvent.RoundStarted -> {
-                            session.value = session.value.copy(
-                                liveEntryId = event.roundId,
-                                streamingText = "",
-                                streamingReasoning = null
-                            )
-                        }
-                        is AgentEvent.Text -> {
-                            // 正文一到就撤下工具状态行；文本快照本身交给节拍器。
-                            if (session.value.toolStatus != null) {
-                                session.value = session.value.copy(toolStatus = null)
-                            }
-                        }
-                        is AgentEvent.Reasoning -> Unit
-                        is AgentEvent.RoundCommitted -> {
-                            val messages = session.value.messages
-                            session.value = session.value.copy(
-                                messages = if (messages.any { it.id == event.message.id }) {
-                                    messages
-                                } else {
-                                    messages + event.message
-                                },
-                                streamingText = "",
-                                streamingReasoning = null
-                            )
-                        }
-                        is AgentEvent.ToolRun -> session.value = session.value.copy(
-                            toolStatus = runningToolStatus(event.displayName),
-                            executionSteps = session.value.executionSteps
-                                .filterNot { it.callId == event.callId } + AgentExecutionStep(
-                                callId = event.callId,
-                                toolName = event.toolName,
-                                displayName = event.displayName,
-                                state = AgentStepState.RUNNING,
-                                arguments = event.arguments
-                            )
-                        )
-                        is AgentEvent.ToolFinished -> session.value = session.value.copy(
-                            // 并行调用时其余查询可能还在跑：状态行改说仍在进行的那一项。
-                            toolStatus = session.value.executionSteps
-                                .lastOrNull { it.state == AgentStepState.RUNNING && it.callId != event.callId }
-                                ?.let { runningToolStatus(it.displayName) },
-                            executionSteps = session.value.executionSteps.map { step ->
-                                if (step.callId == event.callId) {
-                                    step.copy(
-                                        state = if (event.succeeded) {
-                                            AgentStepState.SUCCEEDED
-                                        } else {
-                                            AgentStepState.FAILED
-                                        },
-                                        detail = event.detail,
-                                        resultPreview = event.resultPreview
-                                    )
-                                } else {
-                                    step
-                                }
-                            }
-                        )
-                    }
-                }
-                if (plotSummary && session.value.executionSteps.none {
-                        it.toolName == "save_plot_summary" && it.state == AgentStepState.SUCCEEDED
-                    }
-                ) {
-                    throw IllegalStateException("模型没有调用保存工具，剧情梗概尚未入库；可重试或换用支持工具调用的模型")
-                }
-                afterScopedTurn(book, conversationId, expectedAcp = turnReceiver, requireApi = chosen.apiModelId != null)
-                if (session.value.conversationId != conversationId) return@launch
-                streaming.clear()
-                session.value = session.value.copy(
-                    isStreaming = false,
-                    streamingText = null,
-                    streamingReasoning = null,
-                    toolStatus = null
-                )
-                if (acpProfile == null || acpRepository.state.value.bookRouteKey(book) == turnReceiver)
-                    refreshSuggestions(persona,conversationId,guard,turnReceiver,chosen.apiModelId != null)
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                if (session.value.conversationId != conversationId) return@launch
-                // A narrower reading boundary invalidates the old partial reply. Keep ordinary
-                // network-error drafts, but never display or save one from the abandoned scope.
-                if (error is ReadingPositionChangedException) streaming.clear()
-                // 已到达的残段完整亮出来，和错误行一起停留在气泡里等重试。
-                session.value = session.value.copy(
-                    isStreaming = false,
-                    toolStatus = null,
-                    streamingText = streaming.text.takeIf(String::isNotBlank),
-                    // 失败时思维链尤其有用：它常常说明模型卡在了哪一步。
-                    streamingReasoning = streaming.reasoning.takeIf(String::isNotBlank),
-                    error = error.userMessage()
-                )
-            } finally {
-                ticker.cancel()
-                generationTracker.end(conversationId)
+                    allowVerifiedSummary = true, pinnedBookApi = chosen.apiModelId)
+                ReaderTurnStream(events, { guard.validateStream() }, requirePlotSummary = plotSummary)
             }
-        }
-        // 登记在册，退出界面后回来仍能看到等待态、也仍能按「停止」把它停下来。
-        streamJob?.let { generationTracker.begin(conversationId, it) }
+        )
     }
 
     /** 引用胶囊展示前已经完成定位，点击时只分发坐标，不再重复扫描正文。 */
@@ -1649,26 +1541,14 @@ class ReaderCompanionViewModel @Inject constructor(
         }
     }
 
-    /** 节拍器回调：把缓冲区快照发布给 UI，仅在流式进行且内容变化时触发重组。 */
-    private fun publishStreamingSnapshot() {
-        val current = session.value
-        if (!current.isStreaming) return
-        val frame = streaming.frame()
-        val text = frame.text
-        val reasoning = frame.reasoning
-        if (current.streamingText != text || current.streamingReasoning != reasoning) {
-            session.value = current.copy(streamingText = text, streamingReasoning = reasoning)
-        }
-    }
-
-    private fun newLiveEntryId(conversationId: Long): String =
-        "live-$conversationId-${nextLiveEntrySequence.incrementAndGet()}"
-
     override fun onCleared() {
-        onConversationClosed()
-        // streamJob 故意不取消：它在应用作用域里，要把这轮回复写完再退场。
+        val currentId = session.value.conversationId
+        if (currentId == null || !liveStore.isRunning(currentId)) {
+            onConversationClosed()
+        }
+        // liveStore 里的任务挂在应用作用域中：退出页面绝不取消正在进行的回复。
         messagesJob?.cancel()
-        generationJob?.cancel()
+        liveStateJob?.cancel()
         conversationsJob?.cancel()
         suggestionJob?.cancel()
         genUi.close()
@@ -1689,6 +1569,8 @@ class ReaderCompanionViewModel @Inject constructor(
         const val MAX_SPEAK_CHARS = 2_000
         /** 首次揭示前等待引用定位的上限：超时就先显消息，胶囊随后补上。 */
         const val INITIAL_CITATION_LOCATE_MS = 600L
+        const val STOPPED_REPLY_SAVE_FAILED = "停止的回复未能保存；残段已保留，可重试保存或明确舍弃。"
+        const val EMPTY_REPLY_MESSAGE = "没有可保存的回复"
         val ILLUSTRATION_TOOLS = setOf("get_reading_progress", "generate_image")
     }
 }

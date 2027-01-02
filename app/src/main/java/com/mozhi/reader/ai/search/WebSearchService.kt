@@ -51,6 +51,17 @@ class WebSearchService @Inject constructor(
     private val apiKeyStore: ApiKeyStore,
     private val httpClient: OkHttpClient
 ) {
+    suspend fun isConfigured(): Boolean {
+        val settings = settingsStore.current()
+        if (!settings.enabled) return false
+        val provider = settings.provider
+        val key = apiKeyStore.get(WebSearchCredentialAliases.forProvider(provider))
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+            ?: return false
+        return key.isNotEmpty() && settings.searchEndpoint(provider).toHttpUrlOrNull() != null
+    }
+
     suspend fun search(query: String, limit: Int): List<WebSearchResult> {
         val settings = settingsStore.current()
         check(settings.enabled) { "网络搜索尚未启用，请先在设置中开启" }

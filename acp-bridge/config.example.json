@@ -8,6 +8,9 @@
   "maxQueuedBytes": 8388608,
   "heartbeatIntervalMs": 30000,
   "idleTimeoutMs": 1800000,
+  "detachGraceMs": 90000,
+  "maxReplayEvents": 512,
+  "maxReplayBytes": 1048576,
   "authTokens": ["replace-with-a-long-random-secret"],
   "agents": [
     { "id": "agy", "name": "AGY", "description": "Personal single-account ACP session", "command": "agy", "args": ["acp"], "cwd": "/srv/acp/workspace", "tags": ["agy", "gemini"] },

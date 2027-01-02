@@ -62,7 +62,7 @@ fun WebSearchSettingsScreen(
     MoReadSecondaryPage(title = "网络搜索", subtitle = "选择搜索引擎，让伴读查资料、读网页。", onBack = onBack) {
             item {
                 Text(
-                    "开启后，伴读角色可以联网查资料、读网页。",
+                    "开启后，单书/书库伴读、段评与讨论、划词解析、回顾共创，以及随读夹批/主动批注（阅读时自动触发）均可按需向所选第三方搜索服务发起联网查资料与读网页。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

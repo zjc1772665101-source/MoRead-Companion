@@ -30,13 +30,21 @@ class LibraryConversationSources(
     suspend fun authorize(bookId: Long): LibraryBookScope = mutex.withLock {
         require(bookId > 0) { "请先查找有效书籍编号" }
         require(bookId in accessed || accessed.size < LibraryBookScopes.MAX_READ_BOOKS) { "本轮最多查阅 4 本书" }
-        val scope = scopes[bookId] ?: run {
+        val existing = scopes[bookId]
+        val scope = existing ?: run {
             require(scopes.size < LibraryBookScopes.MAX_BOOKS) { "本话题涉及书籍较多，请新建话题" }
-            guard.capture(listOf(bookId)).single().also { synchronized(scopes) { scopes[bookId] = it } }
+            guard.capture(listOf(bookId)).single()
         }
+        val nextScopes = if (existing != null) all else synchronized(scopes) { scopes.values.toList() + scope }
+        val nextAssociated = if (bookId in associated) associated.toList() else associated.toList() + bookId
+        val payload = LibraryBookScopes.encode(nextScopes) to LibraryBookScopes.encodeTurnBooks(nextAssociated)
+        if (lastPersisted != payload) {
+            chats.updateLibraryContext(conversationId, userRoundId, payload.first, payload.second)
+            lastPersisted = payload
+        }
+        if (existing == null) synchronized(scopes) { scopes[bookId] = scope }
         accessed += bookId
         associated += bookId
-        persistLocked()
         scope
     }
 
@@ -50,4 +58,14 @@ class LibraryConversationSources(
     }
 
     suspend fun validate() = guard.validate(all)
+
+    suspend fun validatePersisted() = mutex.withLock {
+        val snapshot = all
+        guard.validate(snapshot)
+        val raw = chats.getConversation(conversationId)?.bookScopesJson
+            ?: throw IllegalStateException("conversation missing")
+        if (LibraryBookScopes.decode(raw) != snapshot) {
+            throw IllegalStateException("library scopes changed")
+        }
+    }
 }

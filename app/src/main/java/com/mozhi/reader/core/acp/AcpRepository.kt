@@ -23,8 +23,12 @@ import kotlinx.serialization.json.Json
 @Singleton
 class AcpRepository @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val apiKeyStore: ApiKeyStore
+    private val apiKeyStore: ApiKeyStore,
+    private val transcriptStore: AcpTranscriptStore
 ) : SharedPreferences.OnSharedPreferenceChangeListener {
+    internal constructor(context: Context, apiKeyStore: ApiKeyStore) : this(
+        context, apiKeyStore, AcpTranscriptStore.forDir(File(context.noBackupFilesDir, "acp"))
+    )
     private val file = File(context.noBackupFilesDir, "acp/acp_state.json")
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Mutex()
@@ -74,8 +78,10 @@ class AcpRepository @Inject constructor(
         val routed = normalized.copy(routeRevision = (old?.routeRevision ?: 0L) + if (changed) 1L else 0L)
         persist(s.copy(connections = s.connections.filterNot { it.id == config.id } + routed,
             recentSessions = if (changed) s.recentSessions.filterNot { it.connectionId == config.id } else s.recentSessions,
-            bookLookupGrants = if (changed) s.bookLookupGrants.filterValues { it.connectionId != config.id } else s.bookLookupGrants).pruneConfigOverrides())
+            bookLookupGrants = if (changed) s.bookLookupGrants.filterValues { it.connectionId != config.id } else s.bookLookupGrants,
+            libraryLookupGrant = if (changed && s.libraryLookupGrant?.connectionId == config.id) null else s.libraryLookupGrant).pruneConfigOverrides())
         if (!newToken.isNullOrBlank()) apiKeyStore.put(alias, newToken.trim())
+        if (changed) transcriptStore.deleteByConnection(config.id)
         routed
     } }
     // The credential and its destination are captured under the same lock as every route edit.
@@ -94,20 +100,32 @@ class AcpRepository @Inject constructor(
     suspend fun deleteConnection(connectionId: String) { withContext(Dispatchers.IO) { lock.withLock {
         readLocked(); val s = mutableState.value; val removedIds = s.profiles.filter { it.connectionId == connectionId }.map { it.id }.toSet()
         persist(s.copy(connections = s.connections.filterNot { it.id == connectionId }, profiles = s.profiles.filterNot { it.connectionId == connectionId }, recentSessions = s.recentSessions.filterNot { it.connectionId == connectionId }, lastActiveProfileId = s.lastActiveProfileId?.takeUnless { it in removedIds },
-            bookLookupGrants = s.bookLookupGrants.filterValues { it.connectionId != connectionId }).pruneConfigOverrides())
+            bookLookupGrants = s.bookLookupGrants.filterValues { it.connectionId != connectionId },
+            libraryLookupGrant = s.libraryLookupGrant?.takeUnless { it.connectionId == connectionId }).pruneConfigOverrides())
         apiKeyStore.removeDurably(credentialAlias(connectionId))
+        transcriptStore.deleteByConnection(connectionId)
     } } }
-    suspend fun saveProfile(profile: AcpAgentProfile): AcpAgentProfile = mutate { s ->
-        val connection = requireNotNull(s.connections.find { it.id == profile.connectionId })
-        require(connection.mode != AcpEndpointMode.BRIDGE || validBridgeAgentId(profile.agentId))
-        val old = s.profiles.find { it.id == profile.id }; val changed = old?.sameRoute(profile) == false
-        val routed = profile.copy(routeRevision = (old?.routeRevision ?: 0L) + if (changed) 1L else 0L)
-        s.copy(profiles = s.profiles.filterNot { it.id == profile.id } + routed,
-            recentSessions = if (changed) s.recentSessions.filterNot { it.profileId == profile.id } else s.recentSessions,
-            bookLookupGrants = if (changed) s.bookLookupGrants.filterValues { it.profileId != profile.id } else s.bookLookupGrants).pruneConfigOverrides() to routed
+    suspend fun saveProfile(profile: AcpAgentProfile): AcpAgentProfile {
+        var changed = false
+        val routed = mutate { s ->
+            val connection = requireNotNull(s.connections.find { it.id == profile.connectionId })
+            require(connection.mode != AcpEndpointMode.BRIDGE || validBridgeAgentId(profile.agentId))
+            val old = s.profiles.find { it.id == profile.id }; changed = old?.sameRoute(profile) == false
+            val next = profile.copy(routeRevision = (old?.routeRevision ?: 0L) + if (changed) 1L else 0L)
+            s.copy(profiles = s.profiles.filterNot { it.id == profile.id } + next,
+                recentSessions = if (changed) s.recentSessions.filterNot { it.profileId == profile.id } else s.recentSessions,
+                bookLookupGrants = if (changed) s.bookLookupGrants.filterValues { it.profileId != profile.id } else s.bookLookupGrants,
+                libraryLookupGrant = if (changed && s.libraryLookupGrant?.profileId == profile.id) null else s.libraryLookupGrant).pruneConfigOverrides() to next
+        }
+        if (changed) transcriptStore.deleteByProfile(profile.id)
+        return routed
     }
-    suspend fun deleteProfile(profileId: String) { mutate { s -> s.copy(profiles = s.profiles.filterNot { it.id == profileId }, recentSessions = s.recentSessions.filterNot { it.profileId == profileId }, lastActiveProfileId = s.lastActiveProfileId?.takeUnless { it == profileId },
-        bookLookupGrants = s.bookLookupGrants.filterValues { it.profileId != profileId }).pruneConfigOverrides() to Unit } }
+    suspend fun deleteProfile(profileId: String) {
+        mutate { s -> s.copy(profiles = s.profiles.filterNot { it.id == profileId }, recentSessions = s.recentSessions.filterNot { it.profileId == profileId }, lastActiveProfileId = s.lastActiveProfileId?.takeUnless { it == profileId },
+            bookLookupGrants = s.bookLookupGrants.filterValues { it.profileId != profileId },
+            libraryLookupGrant = s.libraryLookupGrant?.takeUnless { it.profileId == profileId }).pruneConfigOverrides() to Unit }
+        transcriptStore.deleteByProfile(profileId)
+    }
     suspend fun upsertDiscoveredProfiles(connectionId: String, discovered: List<AcpDiscoveredAgent>): List<AcpAgentProfile> = mutate { s ->
         require(s.connections.any { it.id == connectionId })
         val now = System.currentTimeMillis()
@@ -119,7 +137,10 @@ class AcpRepository @Inject constructor(
         s.copy(profiles = s.profiles.filterNot { it.id in ids } + profiles) to profiles
     }
     suspend fun recordRecentSession(record: AcpRecentSessionRecord) { mutate { s -> s.copy(recentSessions = (s.recentSessions.filterNot { it.connectionId == record.connectionId && it.profileId == record.profileId && it.remoteSessionId == record.remoteSessionId } + record).sortedByDescending { it.updatedAt }.take(50)) to Unit } }
-    suspend fun removeRecentSession(connectionId: String, profileId: String, remoteSessionId: String) { mutate { s -> s.copy(recentSessions = s.recentSessions.filterNot { it.connectionId == connectionId && it.profileId == profileId && it.remoteSessionId == remoteSessionId }) to Unit } }
+    suspend fun removeRecentSession(connectionId: String, profileId: String, remoteSessionId: String) {
+        mutate { s -> s.copy(recentSessions = s.recentSessions.filterNot { it.connectionId == connectionId && it.profileId == profileId && it.remoteSessionId == remoteSessionId }) to Unit }
+        transcriptStore.deleteSession(connectionId, profileId, remoteSessionId)
+    }
     /** Record only opaque ownership metadata, never book text. Save before any book prompt leaves the app. */
     suspend fun markReaderSession(marker: AcpReaderSessionMarker) = mutate { s ->
         val route = if (marker.bookId == ACP_LIBRARY_SESSION_BOOK_ID) s.libraryRouteKey() else s.bookRouteKey(marker.bookId)
@@ -165,7 +186,9 @@ class AcpRepository @Inject constructor(
 
     suspend fun setLibraryCompanionProfile(profileId: String?) = mutate { s ->
         require(profileId == null || s.profiles.any { it.id == profileId })
-        s.copy(libraryCompanionProfileId = profileId).pruneConfigOverrides() to Unit
+        val changed = s.libraryCompanionProfileId != profileId
+        s.copy(libraryCompanionProfileId = profileId,
+            libraryLookupGrant = if (changed) null else s.libraryLookupGrant).pruneConfigOverrides() to Unit
     }
 
     suspend fun setLibraryConfigOverride(expectedRoute: AcpBookRouteKey, override: AcpBookConfigOverride) =
@@ -221,6 +244,9 @@ class AcpRepository @Inject constructor(
     internal suspend fun setBookLookup(book: Long, expected: AcpBookLookupGrant, allow: Boolean) = mutate { s ->
         s.withLookupDecision(book, expected, allow) to Unit
     }
+    internal suspend fun setLibraryLookup(expected: AcpBookLookupGrant, allow: Boolean) = mutate { s ->
+        s.withLibraryLookupDecision(expected, allow) to Unit
+    }
     suspend fun setLastActiveProfileId(profileId: String?) { mutate { s -> s.copy(lastActiveProfileId = profileId) to Unit } }
 
     companion object {
@@ -229,6 +255,7 @@ class AcpRepository @Inject constructor(
             bookCompanionProfiles = emptyMap(),
             bookApiModels = emptyMap(),
             bookLookupGrants = emptyMap(),
+            libraryLookupGrant = null,
             bookConfigOverrides = emptyMap(),
             readerSessions = state.readerSessions.filter { it.bookId == ACP_LIBRARY_SESSION_BOOK_ID }
         )

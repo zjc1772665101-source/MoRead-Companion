@@ -71,6 +71,11 @@ internal class AcpCompanionTools(
                 validate()
                 val duplicate = !attempted.add(call.name to args)
                 val isBookRead = call.name in bookReadDisclosureTools
+                if (call.name == "propose_library_organization" && receipts.any { it.ok && it.call.name == "propose_library_organization" }) {
+                    if (required != null) throw invalid()
+                    add(buildJsonObject { put("name", call.name); put("result", "Not executed: one preview is already prepared for this turn.") })
+                    continue
+                }
                 if (isBookRead && (bookReadCalls >= MAX_BOOK_READ_CALLS || bookReadBytes >= MAX_BOOK_READ_BYTES)) {
                     if (required != null) throw invalid()
                     add(buildJsonObject { put("name",call.name); put("result","Not executed: read disclosure budget reached.") })
@@ -129,7 +134,7 @@ internal class AcpCompanionTools(
 }
 
 internal fun bookHostPermission(name: String): Int? = when (name) {
-    "create_chart", "create_document" -> null
+    "create_chart", "create_document", "propose_library_organization" -> null
     "get_reading_progress" -> R.string.acp_local_progress
     "search_book","grep_book","count_mentions","read_book_section","read_story_memory","list_chapters" -> R.string.acp_local_query
     "list_notes","list_annotations" -> R.string.acp_local_notes

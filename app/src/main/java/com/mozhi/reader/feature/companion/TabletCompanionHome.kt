@@ -18,8 +18,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.res.stringResource
-import com.mozhi.reader.R
 import com.mozhi.reader.ui.components.PersonaAvatarImage
 
 @Composable
@@ -36,7 +34,6 @@ internal fun TabletCompanionHome(
                 Text("读到的，想到的，都可以聊聊。", style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
             }
-            TextButton(onClick = onOpenAcpChat) { Text(stringResource(R.string.acp_chat)) }
             IconButton(onClick = onStats) { Icon(Icons.Outlined.CalendarMonth, "陪伴足迹") }
             IconButton(onClick = onCreate) { Icon(Icons.Outlined.Add, "新建角色") }
         }

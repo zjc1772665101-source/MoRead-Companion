@@ -57,6 +57,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
@@ -82,6 +83,9 @@ import com.mozhi.reader.feature.bookshelf.BookshelfScreen
 import com.mozhi.reader.feature.bookshelf.BookshelfViewModel
 import com.mozhi.reader.feature.bookshelf.manage.ShelfGroupScreen
 import com.mozhi.reader.feature.bookshelf.manage.TagManageScreen
+import com.mozhi.reader.feature.companion.ChatModeKind
+import com.mozhi.reader.feature.companion.ChatModeSwitchConfig
+import com.mozhi.reader.feature.companion.ChatSwitchBookOption
 import com.mozhi.reader.feature.companion.CompanionScreen
 import com.mozhi.reader.feature.companion.PersonaEditorScreen
 import com.mozhi.reader.feature.companion.PersonaMemoryScreen
@@ -193,6 +197,52 @@ fun MoReadApp(
     val shelfQuery by bookshelfViewModel.searchQuery.collectAsStateWithLifecycle()
     val dockState = rememberRootDockState()
     val bookOpener = remember { BookOpenerState() }
+    var lastChatBookId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val chatSwitchBooks = remember(shelfState.allBooks, shelfState.recentBook) {
+        buildList {
+            shelfState.recentBook?.takeIf { it.removedAt == 0L }?.let { add(it) }
+            addAll(shelfState.allBooks.filter { it.removedAt == 0L })
+        }.distinctBy { it.id }.map { ChatSwitchBookOption(id = it.id, title = it.title) }
+    }
+    fun buildModeSwitch(
+        current: ChatModeKind,
+        currentBookId: Long?,
+        replaceRoute: String?
+    ): ChatModeSwitchConfig {
+        val preferredBookId = currentBookId
+            ?: lastChatBookId?.takeIf { id -> chatSwitchBooks.any { it.id == id } }
+            ?: shelfState.recentBook?.takeIf { it.removedAt == 0L }?.id
+            ?: chatSwitchBooks.firstOrNull()?.id
+        val navigateMode: (String) -> Unit = { targetRoute ->
+            navController.navigate(targetRoute) {
+                if (replaceRoute != null) {
+                    popUpTo(replaceRoute) { inclusive = true }
+                }
+                launchSingleTop = true
+            }
+        }
+        return ChatModeSwitchConfig(
+            current = current,
+            books = chatSwitchBooks,
+            preferredBookId = preferredBookId,
+            onSwitchToBook = { targetBookId ->
+                lastChatBookId = targetBookId
+                if (!(current == ChatModeKind.SINGLE_BOOK && currentBookId == targetBookId)) {
+                    navigateMode("companion-chat/$targetBookId")
+                }
+            },
+            onSwitchToLibrary = {
+                if (current != ChatModeKind.LIBRARY) {
+                    navigateMode("library-companion")
+                }
+            },
+            onSwitchToAcp = {
+                if (current != ChatModeKind.ACP_FREE) {
+                    navigateMode("acp-chat")
+                }
+            }
+        )
+    }
     val selectRoot: (RootDestination) -> Unit = { item ->
         navController.navigate(item.route) {
             popUpTo(RootDestination.Bookshelf.route) { saveState = true }
@@ -557,6 +607,7 @@ fun MoReadApp(
                     val locateRequest by remember(entry) { entry.savedStateHandle.readerLocateRequests() }
                         .collectAsStateWithLifecycle(initialValue = null)
                     val readerBookId = entry.bookIdOrNull() ?: return@pushComposable
+                    LaunchedEffect(readerBookId) { lastChatBookId = readerBookId }
                     ReaderAppearanceScope {
                         ReaderScreen(
                             bookId = readerBookId,
@@ -571,7 +622,12 @@ fun MoReadApp(
                                 navController.navigate("stage/$bookId?chapter=$chapterIndex&offset=$offset")
                             },
                             pendingLocate = locateRequest,
-                            onPendingLocateConsumed = entry.savedStateHandle::consumeReaderLocate
+                            onPendingLocateConsumed = entry.savedStateHandle::consumeReaderLocate,
+                            companionModeSwitch = buildModeSwitch(
+                                current = ChatModeKind.SINGLE_BOOK,
+                                currentBookId = readerBookId,
+                                replaceRoute = null
+                            )
                         )
                     }
                 }
@@ -671,6 +727,7 @@ fun MoReadApp(
                 pushComposable("companion-chat/{bookId}") { entry ->
                     val bookId = entry.bookIdOrNull()
                         ?: return@pushComposable
+                    LaunchedEffect(bookId) { lastChatBookId = bookId }
                     // The same reader session survives side-pane -> full-screen navigation.
                     // Standalone/deep-linked chat still owns a VM on its own entry.
                     val readerEntry = remember(entry, bookId) {
@@ -692,7 +749,12 @@ fun MoReadApp(
                                     handle.requestReaderLocate(ReaderLocateRequest(chapterIndex, start, end, sourceAnchorJson))
                                 }
                                 navController.popBackStack()
-                            }
+                            },
+                            modeSwitch = buildModeSwitch(
+                                current = ChatModeKind.SINGLE_BOOK,
+                                currentBookId = bookId,
+                                replaceRoute = "companion-chat/{bookId}"
+                            )
                         )
                     }
                 }
@@ -715,7 +777,12 @@ fun MoReadApp(
                     com.mozhi.reader.feature.acp.AcpChatScreen(
                         profileId = entry.arguments?.getString("profileId"),
                         onBack = navController::popBackStack,
-                        onManage = { navController.navigate("acp-connections") }
+                        onManage = { navController.navigate("acp-connections") },
+                        modeSwitch = buildModeSwitch(
+                            current = ChatModeKind.ACP_FREE,
+                            currentBookId = null,
+                            replaceRoute = "acp-chat?profileId={profileId}"
+                        )
                     )
                 }
                 pushComposable("library-companion") {
@@ -729,7 +796,12 @@ fun MoReadApp(
                                 handle.requestReaderLocate(ReaderLocateRequest(location.chapterIndex,
                                     location.start, location.end, location.sourceAnchorJson))
                             }
-                        }
+                        },
+                        modeSwitch = buildModeSwitch(
+                            current = ChatModeKind.LIBRARY,
+                            currentBookId = null,
+                            replaceRoute = "library-companion"
+                        )
                     )
                 }
                 pushComposable("companion-stats") {

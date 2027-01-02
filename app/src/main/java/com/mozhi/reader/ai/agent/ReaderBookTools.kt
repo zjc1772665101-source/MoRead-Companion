@@ -7,6 +7,7 @@ import com.mozhi.reader.core.library.QuoteChapter
 import com.mozhi.reader.core.library.QuoteLocation
 import com.mozhi.reader.core.library.LibraryRepository
 import com.mozhi.reader.core.retrieval.Bm25LexicalRecall
+import com.mozhi.reader.core.retrieval.CompanionRetrievalGate
 import com.mozhi.reader.core.retrieval.NeighborExpander
 import com.mozhi.reader.core.retrieval.ReadingScope
 import com.mozhi.reader.core.retrieval.RetrievalCandidate
@@ -105,10 +106,14 @@ internal class ReadBookSectionTool(
                 val chapterIndex = chapterNumber - 1
                 val chapter = chapterEntities[chapterIndex] ?: return ToolResult.Failure("SOURCE_MISSING", "未找到第 $chapterNumber 章")
                 val fullBody = libraryRepository.readChapterText(bookId, chapter)
+                val hideUnreadCurrentTitle = !readingScope.isWholeBook &&
+                    chapterIndex == readingScope.maxChapterIndex &&
+                    readingScope.maxCharOffset == 0
                 add(
                     ChapterDocument(
                         chapterIndex = chapterIndex,
-                        title = chapter.title,
+                        title = if (hideUnreadCurrentTitle) ""
+                            else CompanionRetrievalGate.sanitizeChapterTitleForPrompt(chapter.title).orEmpty(),
                         body = if (!readingScope.isWholeBook && chapterIndex == readingScope.maxChapterIndex) {
                             fullBody.take(readingScope.maxCharOffset.coerceIn(0, fullBody.length))
                         } else {
@@ -162,6 +167,10 @@ internal fun formatBookSection(
         }
         output.append(header)
         remaining -= header.length
+        if (chapter.body.isEmpty() && chapterStart == 0) {
+            output.append("（本章尚未开读，当前进度 0%，无可读正文）")
+            continue
+        }
         val takeEnd = (chapterStart + remaining).coerceAtMost(chapter.body.length)
         output.append(chapter.body, chapterStart, takeEnd)
         remaining -= takeEnd - chapterStart
@@ -323,6 +332,11 @@ internal class SearchBookTool(
             try { requestIndex() } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { scheduleFailure = error }
         }
+        val targetsAuthorNote = CompanionRetrievalGate.queryTargetsAuthorNote(query)
+        val authorNoteOffsets = HashMap<Int, Int?>()
+        fun noteStartFor(chapterIndex: Int): Int? = authorNoteOffsets.getOrPut(chapterIndex) {
+            corpus.bodies[chapterIndex]?.let(CompanionRetrievalGate::authorNoteStartOffset)
+        }
         val pipeline = RetrievalPipeline(
             vectorRecall = RetrievalRecall { request ->
                 indexFailure?.let { throw it }
@@ -347,7 +361,12 @@ internal class SearchBookTool(
             },
             lexicalRecall = RetrievalRecall { request ->
                 val context = kotlinx.coroutines.currentCoroutineContext()
-                Bm25LexicalRecall.rank(corpus.candidates, request.query, request.recallDepth) { context.ensureActive() }
+                val raw = Bm25LexicalRecall.rank(
+                    corpus.candidates,
+                    request.query,
+                    if (targetsAuthorNote) request.recallDepth else maxOf(request.recallDepth * 2, 120)
+                ) { context.ensureActive() }
+                if (targetsAuthorNote) raw else demoteAuthorNoteCandidates(raw, ::noteStartFor, request.recallDepth)
             },
             reranker = reranker?.let { delegate -> com.mozhi.reader.core.retrieval.ChunkReranker { query, candidates ->
                 validateSource()
@@ -404,15 +423,24 @@ internal class SearchBookTool(
             append(if (allowed.isWholeBook) "。\n" else "（不超过当前阅读水位，边界章节仅含已读正文）。\n")
             append("这些是待核验的证据，不代表问题前提成立；非穷举，排序分数不是事实概率。\n")
             val delivered = result.diagnostics.selectedCandidates
-            append("请求 $topK 段，本轮选择 $delivered 个候选；相邻候选合并后展示 ${result.hits.size} 个窗口。")
+            if (result.hits.size < delivered) {
+                append("请求 $topK 段，本轮选择 $delivered 个候选；相邻候选合并后展示 ${result.hits.size} 个窗口。")
+            } else {
+                append("请求 $topK 段，本轮选择 $delivered 个候选；共展示 ${result.hits.size} 个窗口。")
+            }
             append("这不代表全书只有这些内容。\n")
             result.hits.forEach { hit ->
+                val displayTitle = CompanionRetrievalGate.sanitizeChapterTitleForPrompt(chapterTitle(hit.chapterIndex))
                 append("\n【第 ").append(hit.chapterIndex + 1).append(" 章")
-                chapterTitle(hit.chapterIndex)?.takeIf(String::isNotBlank)?.let { append('「').append(it).append('」') }
+                displayTitle?.takeIf(String::isNotBlank)?.let { append('「').append(it).append('」') }
                 append("】\n")
-                append("原文窗口 UTF-16 [").append(hit.startCharOffset).append(", ").append(hit.endCharOffset).append(")；")
-                append("命中锚点：").append(hit.anchors.joinToString { "[${it.startCharOffset}, ${it.endCharOffset})" })
+                append("原文窗口（本章内 UTF-16 绝对偏移）[").append(hit.startCharOffset).append(", ").append(hit.endCharOffset).append(")；")
+                append("命中锚点（同为本章内绝对偏移）：").append(hit.anchors.joinToString { "[${it.startCharOffset}, ${it.endCharOffset})" })
                 append("。窗口内其余文字仅为补充上下文，并非直接命中。\n")
+                val noteStart = noteStartFor(hit.chapterIndex)
+                if (!targetsAuthorNote && noteStart != null && hit.endCharOffset > noteStart) {
+                    append("注意：本窗口包含章末「作者有话说/附言」，非正文剧情，引用原文台词时请勿混用。\n")
+                }
                 append(hit.text).append('\n')
             }
         }
@@ -430,6 +458,26 @@ internal class SearchBookTool(
             ToolResult.Success(content, partial = degraded, diagnostics = diagnostics)
         }
     }
+}
+
+internal fun demoteAuthorNoteCandidates(
+    ranked: List<RetrievalCandidate>,
+    noteStartFor: (Int) -> Int?,
+    limit: Int
+): List<RetrievalCandidate> {
+    if (ranked.isEmpty() || limit <= 0) return emptyList()
+    return ranked.map { candidate ->
+        val noteStart = noteStartFor(candidate.chapterIndex)
+        if (noteStart != null && candidate.startCharOffset >= noteStart) {
+            candidate.copy(lexicalScore = (candidate.lexicalScore ?: 0.0) * 0.35)
+        } else {
+            candidate
+        }
+    }.sortedWith(
+        compareByDescending<RetrievalCandidate> { it.lexicalScore ?: 0.0 }
+            .thenBy(RetrievalCandidate::chapterIndex)
+            .thenBy(RetrievalCandidate::chunkIndex)
+    ).take(limit)
 }
 
 internal fun expandNeighborWindows(

@@ -29,7 +29,8 @@ internal fun CompanionEnginePicker(
     onLookup: (() -> Unit)? = null, followsGlobal: Boolean = false, connectionNames: Map<String,String> = emptyMap(),
     apiModelId: Long? = null, apiModels: Map<Long,String> = emptyMap(), globalSourceName: String? = null,
     onSelectApi: ((Long) -> Unit)? = null, bookChatOnly: Boolean = false,
-    onManageServices: (() -> Unit)? = null
+    onManageServices: (() -> Unit)? = null,
+    lookupDetail: String? = null
 ) {
     var open by remember { mutableStateOf(false) }
     val active = profiles.firstOrNull { it.id == profileId }
@@ -103,7 +104,7 @@ internal fun CompanionEnginePicker(
                     Text(stringResource(R.string.acp_companion_remote_config))
                 }
                 if (lookupAction != null && onLookup != null) {
-                    Text(stringResource(R.string.acp_book_lookup_detail), style = MaterialTheme.typography.bodySmall)
+                    Text(lookupDetail ?: stringResource(R.string.acp_book_lookup_detail), style = MaterialTheme.typography.bodySmall)
                     if (lookupStatus != null) Text(lookupStatus, style = MaterialTheme.typography.bodySmall)
                     TextButton(enabled = enabled, onClick = onLookup) { Text(lookupAction) }
                 }

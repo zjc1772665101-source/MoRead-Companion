@@ -218,7 +218,7 @@ class AcpLibraryRunnerTest {
             val organizer = mockk<AgentTool>()
             every { read.spec } returns ToolSpec("read_book_section", "", JsonObject(emptyMap()))
             every { organizer.spec } returns ToolSpec("propose_library_organization", "", JsonObject(emptyMap()))
-            coEvery { f.tools.forConversation(any(), null, any()) } returns listOf(organizer, read)
+            coEvery { f.tools.forConversation(any(), null, any(), any()) } returns listOf(organizer, read)
             val bookIds = mutableListOf<Long>()
             coEvery { read.execute(any()) } answers {
                 val id = firstArg<JsonObject>()["book_id"]!!.jsonPrimitive.long
@@ -230,7 +230,7 @@ class AcpLibraryRunnerTest {
             val prompt = socket.sent.receive()
             val text = prompt["params"]!!.jsonObject["prompt"]!!.jsonArray.single().jsonObject["text"]!!.jsonPrimitive.content
             assertTrue(text.contains("READ_EVIDENCE_12"))
-            assertFalse(text.contains("READ_EVIDENCE_11") || text.contains("propose_library_organization"))
+            assertFalse(text.contains("READ_EVIDENCE_11"))
             assertEquals(listOf(12L), bookIds)
             coVerify(exactly = 0) { organizer.execute(any()) }
             socket.inbound.send("""{"jsonrpc":"2.0","id":51,"method":"_mozhi/book-tools/call","params":{"name":"propose_library_organization"}}""")
@@ -337,6 +337,91 @@ class AcpLibraryRunnerTest {
         f.runner.resetLibraryConfig()
         assertTrue(f.created.tryReceive().isFailure)
         coVerify(exactly = 0) { f.sessionManager.syncIdleSessionToProfileDefaults(any(), any()) }
+    }
+
+    @Test fun nativeLibraryMcpNegotiatesAndPersistsChartReceipt() = runTest {
+        val f = Fixture(backgroundScope)
+        val grant = f.saved.value.libraryLookupRoute()!!
+        f.saved.value = f.saved.value.copy(libraryLookupGrant = grant)
+        val chartTool = object : AgentTool {
+            override val displayName = "Chart"
+            override val spec = ToolSpec("create_chart", "", JsonObject(emptyMap()))
+            override suspend fun execute(arguments: JsonObject) = ToolResult.Success("图表「测试」已生成")
+        }
+        val access = AcpLibraryBookAccess(listOf(chartTool)) {}
+        coEvery { f.chats.appendCompanionTools(7, 5, any(), any(), any(), any(), any()) } answers {
+            arg<() -> Unit>(6)()
+            row(100, "assistant", arg(2)).also { f.rows.value = f.rows.value + it }
+        }
+        val nativeTransport = object : AcpTransport {
+            val inbound = Channel<String>(Channel.UNLIMITED)
+            val sent = Channel<JsonObject>(Channel.UNLIMITED)
+            override val incomingFrames = inbound.receiveAsFlow()
+            override val events = emptyFlow<AcpTransportEvent>()
+            override val supportsLibraryLookupV1 = true
+            override var isOpen = false
+            override suspend fun connect() { isOpen = true }
+            override suspend fun close(code: Int, reason: String) { isOpen = false }
+            override suspend fun send(text: String) { sent.send(Json.parseToJsonElement(text).jsonObject) }
+        }
+        f.runner.transportFactory = { _, _ -> nativeTransport }
+        val job = async {
+            f.runner.run(
+                f.profile.id, 0, 0, 7, f.scopes, "CTX", 5,
+                hostTools = listOf(chartTool), libraryAccess = access
+            ) {}.toList()
+        }
+        val init = nativeTransport.sent.receive()
+        nativeTransport.inbound.send("""{"jsonrpc":"2.0","id":${init["id"]},"result":{"protocolVersion":1}}""")
+        val prepare = nativeTransport.sent.receive()
+        assertEquals(JsonPrimitive("_mozhi/book-tools/prepare"), prepare["method"])
+        assertEquals(JsonPrimitive("library"), prepare["params"]!!.jsonObject["scope"])
+        nativeTransport.inbound.send("""{"jsonrpc":"2.0","id":${prepare["id"]},"result":{"version":1,"scope":"library","names":["create_chart"]}}""")
+        val newSess = nativeTransport.sent.receive()
+        assertEquals(JsonPrimitive("session/new"), newSess["method"])
+        nativeTransport.inbound.send("""{"jsonrpc":"2.0","id":${newSess["id"]},"result":{"sessionId":"lib-mcp-1"}}""")
+        val prompt = nativeTransport.sent.receive()
+        val turnId = prompt["params"]!!.jsonObject["_meta"]!!.jsonObject["com.mozhi.reader/book-tools"]!!.jsonObject["turnId"]!!.jsonPrimitive.content
+        val reqId = "mozhi-book:11111111-1111-1111-1111-111111111111"
+        nativeTransport.inbound.send("""{"jsonrpc":"2.0","id":"$reqId","method":"_mozhi/book-tools/call","params":{"sessionId":"lib-mcp-1","turnId":"$turnId","name":"create_chart","arguments":{"type":"bar","labels":["a"],"series":[{"values":[1]}]}}}""")
+        val toolReply = nativeTransport.sent.receive()
+        assertEquals(JsonPrimitive(true), toolReply["result"]!!.jsonObject["value"]!!.jsonObject["ok"])
+        nativeTransport.inbound.send("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"lib-mcp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done"}}}}""")
+        nativeTransport.inbound.send("""{"jsonrpc":"2.0","id":${prompt["id"]},"result":{"stopReason":"end_turn"}}""")
+        job.await()
+        coVerify(exactly = 1) { f.chats.appendCompanionTools(7, 5, "Done", any(), any(), match { it.single().call.name == "create_chart" }, any()) }
+        assertTrue(f.runner.lookupStatus.value?.available == true)
+    }
+
+    @Test fun concurrentAuthorizeAndValidatePersistedDoNotFalseFailAndRollbackOnPersistError() = runTest {
+        val f = Fixture(backgroundScope)
+        val sources = LibraryConversationSources(7, "r1", listOf(f.scopes.first()), f.guard, f.chats, listOf(11L))
+        sources.persist()
+        val persistEntered = CompletableDeferred<Unit>()
+        val releasePersist = CompletableDeferred<Unit>()
+        coEvery { f.chats.updateLibraryContext(7, "r1", any(), any()) } coAnswers {
+            if (!persistEntered.isCompleted) {
+                persistEntered.complete(Unit)
+                releasePersist.await()
+            }
+            f.conversation = f.conversation.copy(bookScopesJson = arg(2))
+            f.rows.value = f.rows.value.map { if (it.clientRoundId == secondArg<String>()) it.copy(sourceBookIdsJson = arg(3)) else it }
+        }
+        val authJob = async { sources.authorize(12L) }
+        persistEntered.await()
+        val validateJob = async { sources.validatePersisted() }
+        runCurrent()
+        // validatePersisted must wait on the mutex instead of observing partial in-memory scopes.
+        assertFalse(validateJob.isCompleted)
+        releasePersist.complete(Unit)
+        assertEquals(12L, authJob.await().bookId)
+        validateJob.await()
+
+        // Persistence failure must leave in-memory scopes unchanged.
+        val failSources = LibraryConversationSources(7, "r2", listOf(f.scopes.first()), f.guard, f.chats, listOf(11L))
+        coEvery { f.chats.updateLibraryContext(7, "r2", any(), any()) } throws java.io.IOException("db fail")
+        assertTrue(runCatching { failSources.authorize(12L) }.isFailure)
+        assertEquals(listOf(11L), failSources.all.map { it.bookId })
     }
 
     private companion object {

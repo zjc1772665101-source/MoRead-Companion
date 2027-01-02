@@ -134,4 +134,31 @@ class AcpClientTest {
         assertTrue(fake.isOpen)
         client.close()
     }
+
+    @Test fun remoteGracefulCloseDrainsTailChunkAndPromptResponse() = runTest {
+        val fake = Fake()
+        val client = AcpClient(fake, backgroundScope)
+        val receivedChunks = mutableListOf<String>()
+        client.notificationHandler = { n ->
+            if (n.method == "session/update") {
+                val update = (n.params as? JsonObject)?.obj("update")
+                if (update?.string("sessionUpdate") == "agent_message_chunk") {
+                    receivedChunks += update.obj("content")?.string("text").orEmpty()
+                }
+            }
+        }
+        val promptJob = async { client.prompt("s", "hi") }
+        val sentPrompt = fake.sent.receive()
+        // Enqueue tail chunk + final RPC response, then close transport before client drains.
+        fake.input.send("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"final tail"}}}}""")
+        fake.input.send("""{"jsonrpc":"2.0","id":${sentPrompt["id"]},"result":{"stopReason":"end_turn"}}""")
+        fake.isOpen = false
+        fake.input.close()
+        fake.event.send(AcpTransportEvent.Closed(1000, "done"))
+        fake.event.close()
+
+        val result = promptJob.await()
+        assertEquals(JsonPrimitive("end_turn"), result["stopReason"])
+        assertEquals(listOf("final tail"), receivedChunks)
+    }
 }

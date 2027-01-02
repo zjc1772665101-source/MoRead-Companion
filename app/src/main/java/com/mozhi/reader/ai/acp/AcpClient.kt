@@ -26,16 +26,21 @@ class AcpClient(private val transport: AcpTransport, scope: CoroutineScope, priv
     private val _events = MutableSharedFlow<AcpTransportEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<AcpTransportEvent> = _events.asSharedFlow()
     internal val supportsBookLookupV1: Boolean get() = transport.supportsBookLookupV1
+    internal val supportsLibraryLookupV1: Boolean get() = transport.supportsLibraryLookupV1
+    internal val supportsBridgeResumeV1: Boolean get() = transport.supportsBridgeResumeV1
     private data class NotificationWork(val notification: AcpClientNotification? = null, val barrier: CompletableDeferred<Unit>? = null)
     private val notificationQueue = Channel<NotificationWork>(1024)
     private class Closed(val failure: IllegalStateException, val closingTransport: Boolean)
     private val closed = AtomicReference<Closed?>()
+    private val draining = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val notificationWorkerJob: Job
+    private val frameReaderJob: Job
     @Volatile var notificationHandler: (suspend (AcpClientNotification) -> Unit)? = null
     @Volatile private var readerTools: AcpBookToolTurn? = null
     internal fun attachBookTurn(turn: AcpBookToolTurn) { check(readerTools == null); readerTools = turn }
     internal fun retireBookTurn() { val t = readerTools; readerTools = null; t?.close() }
     init {
-        clientScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        notificationWorkerJob = clientScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 for (work in notificationQueue) {
                     work.notification?.let { notificationHandler?.invoke(it); _notifications.emit(it) }
@@ -47,14 +52,14 @@ class AcpClient(private val transport: AcpTransport, scope: CoroutineScope, priv
                 failConnection(1011, "ACP notification handling failed")
             }
         }
-        clientScope.launch(start = CoroutineStart.UNDISPATCHED) { transport.incomingFrames.collect { text ->
+        frameReaderJob = clientScope.launch(start = CoroutineStart.UNDISPATCHED) { transport.incomingFrames.collect { text ->
             if (closed.get() != null) return@collect
             val frame = runCatching { parseAcpFrame(text) }.getOrNull() ?: return@collect
             when (frame) {
                 is AcpIncomingFrame.Response -> pending.remove(frame.id)?.let { if (frame.error != null) it.completeExceptionally(AcpRpcException(frame.error)) else it.complete(frame.result) }
                 is AcpIncomingFrame.Notification -> if (frame.method == "_mozhi/book-tools/cancel") {
                     (frame.params as? JsonObject)?.let { readerTools?.cancel(it) }
-                } else if (notificationQueue.trySend(NotificationWork(AcpClientNotification(frame.method, frame.params))).isFailure) {
+                } else if (!draining.get() && notificationQueue.trySend(NotificationWork(AcpClientNotification(frame.method, frame.params))).isFailure) {
                     overflow()
                 }
                 is AcpIncomingFrame.ServerRequest -> {
@@ -69,11 +74,20 @@ class AcpClient(private val transport: AcpTransport, scope: CoroutineScope, priv
             }
         } }
         clientScope.launch(start = CoroutineStart.UNDISPATCHED) { transport.events.collect { event ->
-            if (event is AcpTransportEvent.Opened) {
+            if (event is AcpTransportEvent.Opened || event is AcpTransportEvent.Reconnecting || event is AcpTransportEvent.Resumed) {
                 _events.tryEmit(event)
-            } else if (terminate("ACP connection closed")) {
-                _events.tryEmit(event)
-                job.cancel()
+            } else {
+                if (closed.get() != null) return@collect
+                if (!transport.isOpen) {
+                    withTimeoutOrNull(500L) { frameReaderJob.join() }
+                    draining.set(true)
+                    notificationQueue.close()
+                    withTimeoutOrNull(500L) { notificationWorkerJob.join() }
+                }
+                if (terminate("ACP connection closed")) {
+                    _events.tryEmit(event)
+                    job.cancel()
+                }
             }
         } }
     }
@@ -106,6 +120,9 @@ class AcpClient(private val transport: AcpTransport, scope: CoroutineScope, priv
         try {
             notificationQueue.send(NotificationWork(barrier = barrier))
             barrier.await()
+        } catch (_: kotlinx.coroutines.channels.ClosedSendChannelException) {
+            withTimeoutOrNull(500L) { notificationWorkerJob.join() }
+            closed.get()?.let { throw it.failure }
         } catch (cancelled: CancellationException) {
             currentCoroutineContext().ensureActive()
             throw closed.get()?.failure ?: cancelled
@@ -131,6 +148,18 @@ class AcpClient(private val transport: AcpTransport, scope: CoroutineScope, priv
         require(response["version"]?.jsonPrimitive?.intOrNull == 1 &&
             response["names"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet() == names)
         return true // A bridge which advertised support MUST complete the handshake, or fail visibly.
+    }
+    internal suspend fun prepareLibraryTools(names: Set<String>): Boolean {
+        if (!transport.supportsLibraryLookupV1) return false
+        val response = request("_mozhi/book-tools/prepare", buildJsonObject {
+            put("version", 1)
+            put("scope", "library")
+            put("names", buildJsonArray { names.sorted().forEach { add(it) } })
+        }, timeoutMs = 3_000)
+        require(response["version"]?.jsonPrimitive?.intOrNull == 1 &&
+            response["scope"]?.jsonPrimitive?.contentOrNull == "library" &&
+            response["names"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet() == names)
+        return true
     }
     internal suspend fun newBookToolSession() = request("session/new", buildJsonObject {
         put("_meta", buildJsonObject { put("com.mozhi.reader/book-tools", 1) })

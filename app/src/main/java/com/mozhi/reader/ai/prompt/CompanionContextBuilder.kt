@@ -12,6 +12,7 @@ import com.mozhi.reader.core.datastore.UserMask
 import com.mozhi.reader.core.datastore.UserMaskStore
 import com.mozhi.reader.core.library.AnnotationRepository
 import com.mozhi.reader.core.library.LibraryRepository
+import com.mozhi.reader.core.retrieval.CompanionRetrievalGate
 import com.mozhi.reader.core.retrieval.ReadingScope
 import com.mozhi.reader.core.vector.Embeddings
 import com.mozhi.reader.core.vector.VectorQueries
@@ -93,14 +94,20 @@ class CompanionContextBuilder @Inject constructor(
                 val index = if (readingScope.isWholeBook) book.lastReadChapterIndex
                     else minOf(book.lastReadChapterIndex, readingScope.maxChapterIndex)
                 val current = libraryRepository.getChapter(id, index)
+                val hideUnreadCurrentTitle = !readingScope.isWholeBook &&
+                    index == readingScope.maxChapterIndex &&
+                    readingScope.maxCharOffset == 0
                 BookProgress(
                     title = book.title,
                     author = book.author,
                     totalChapters = book.totalChapters,
                     currentChapterIndex = index,
-                    currentChapterTitle = current?.title,
+                    currentChapterTitle = current?.title
+                        ?.takeUnless { hideUnreadCurrentTitle }
+                        ?.let(CompanionRetrievalGate::sanitizeChapterTitleForPrompt),
                     previousChapterTitle = index.takeIf { it > 0 }
-                        ?.let { libraryRepository.getChapterTitle(id, it - 1) },
+                        ?.let { libraryRepository.getChapterTitle(id, it - 1) }
+                        ?.let(CompanionRetrievalGate::sanitizeChapterTitleForPrompt),
                     currentChapterProgressPercent = current?.charCount
                         ?.takeIf { it > 0 }
                         ?.let { total ->
@@ -154,8 +161,15 @@ class CompanionContextBuilder @Inject constructor(
         } else {
             emptyList()
         }
+        val allowStoryExcerpts = memoryQuery.isNullOrBlank() || CompanionRetrievalGate.shouldSearchBookContext(memoryQuery)
         val story = if (bookId == null) "" else try {
-            storyMemoryShelf.forChat(bookId, readingScope, listOfNotNull(memoryQuery, scene?.takeLast(320)).joinToString(" "), budgetChars / 3)
+            storyMemoryShelf.forChat(
+                bookId,
+                readingScope,
+                listOfNotNull(memoryQuery, scene?.takeLast(320)).joinToString(" "),
+                budgetChars / 3,
+                allowExcerpts = allowStoryExcerpts
+            )
         } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { "" }
         return assemble(
             storyMemory = story,

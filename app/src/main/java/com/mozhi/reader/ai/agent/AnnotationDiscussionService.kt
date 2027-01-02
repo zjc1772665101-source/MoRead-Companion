@@ -3,6 +3,8 @@ package com.mozhi.reader.ai.agent
 import com.mozhi.reader.ai.client.ChatMessage
 import com.mozhi.reader.ai.client.ChatRole
 import com.mozhi.reader.ai.persona.PersonaRepository
+import com.mozhi.reader.ai.prompt.WebSearchPrompts
+import com.mozhi.reader.ai.search.WebSearchService
 import com.mozhi.reader.core.database.entity.AnnotationEntity
 import com.mozhi.reader.core.database.entity.AnnotationReplyEntity
 import com.mozhi.reader.core.database.entity.BookEntity
@@ -28,7 +30,7 @@ import kotlinx.coroutines.flow.first
  * 锚点原文邻域 + 完整讨论串，防剧透照旧（邻域截到用户当前阅读位置）。
  */
 @Singleton
-class AnnotationDiscussionService @Inject constructor(
+class AnnotationDiscussionService private constructor(
     private val agentLoop: AgentLoop,
     private val toolset: ReaderToolset,
     private val libraryRepository: LibraryRepository,
@@ -36,8 +38,38 @@ class AnnotationDiscussionService @Inject constructor(
     private val personaRepository: PersonaRepository,
     private val settingsRepository: com.mozhi.reader.core.datastore.ReaderSettingsRepository,
     private val userMaskStore: com.mozhi.reader.core.datastore.UserMaskStore,
-    private val storyMemoryShelf: com.mozhi.reader.ai.knowledge.StoryMemoryShelf
+    private val storyMemoryShelf: com.mozhi.reader.ai.knowledge.StoryMemoryShelf,
+    private val webSearchService: WebSearchService?,
+    @Suppress("UNUSED_PARAMETER") compatMarker: Boolean
 ) {
+    @Inject constructor(
+        agentLoop: AgentLoop,
+        toolset: ReaderToolset,
+        libraryRepository: LibraryRepository,
+        annotationRepository: AnnotationRepository,
+        personaRepository: PersonaRepository,
+        settingsRepository: com.mozhi.reader.core.datastore.ReaderSettingsRepository,
+        userMaskStore: com.mozhi.reader.core.datastore.UserMaskStore,
+        storyMemoryShelf: com.mozhi.reader.ai.knowledge.StoryMemoryShelf,
+        webSearchService: WebSearchService
+    ) : this(
+        agentLoop, toolset, libraryRepository, annotationRepository, personaRepository,
+        settingsRepository, userMaskStore, storyMemoryShelf, webSearchService, false
+    )
+
+    internal constructor(
+        agentLoop: AgentLoop,
+        toolset: ReaderToolset,
+        libraryRepository: LibraryRepository,
+        annotationRepository: AnnotationRepository,
+        personaRepository: PersonaRepository,
+        settingsRepository: com.mozhi.reader.core.datastore.ReaderSettingsRepository,
+        userMaskStore: com.mozhi.reader.core.datastore.UserMaskStore,
+        storyMemoryShelf: com.mozhi.reader.ai.knowledge.StoryMemoryShelf
+    ) : this(
+        agentLoop, toolset, libraryRepository, annotationRepository, personaRepository,
+        settingsRepository, userMaskStore, storyMemoryShelf, null, true
+    )
     sealed interface Event {
         data class Text(val delta: String) : Event
         data class ToolActivity(val label: String) : Event
@@ -99,6 +131,7 @@ class AnnotationDiscussionService @Inject constructor(
             } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { "" }
             guard.validate()
             val activeMask = userMaskStore.activeMask()
+            val webReady = !external && (webSearchService?.isConfigured() == true)
             val system = buildDiscussionSystemPrompt(
                 persona = persona,
                 book = book,
@@ -110,13 +143,15 @@ class AnnotationDiscussionService @Inject constructor(
                 readingScope = scope,
                 roundtable = roundtable,
                 storyMemory = story,
-                userMask = activeMask
+                userMask = activeMask,
+                webSearchEnabled = webReady,
+                externalAcp = external
             )
             val latestUser = replies.lastOrNull { it.personaId == null }?.contentMarkdown
                 ?: annotation.note.takeIf { annotation.personaId == null && it.isNotBlank() }
             val memorySettings = settingsRepository.companionMemorySettings.first()
             val memoryEnabled = persona.memoryEnabled && memorySettings.longTermEnabled
-            val enabledTools = CompanionToolRouter.forDiscussion(memoryEnabled)
+            val enabledTools = CompanionToolRouter.forDiscussion(memoryEnabled, webSearchEnabled = webReady)
             val tools = toolset.forBook(
                 bookId = bookId,
                 personaId = personaId,
@@ -264,7 +299,9 @@ internal fun buildDiscussionSystemPrompt(
     readingScope: ReadingScope,
     roundtable: Boolean = false,
     storyMemory: String = "",
-    userMask: com.mozhi.reader.core.datastore.UserMask? = null
+    userMask: com.mozhi.reader.core.datastore.UserMask? = null,
+    webSearchEnabled: Boolean = false,
+    externalAcp: Boolean = false
 ): String = buildString {
     append("你是「").append(persona.name).append("」。")
     if (persona.personality.isNotBlank()) {
@@ -304,6 +341,7 @@ internal fun buildDiscussionSystemPrompt(
     if (!persona.isRoleplay) {
         append("\n- 你是阅读助手：观点务实、聚焦文本本身")
     }
+    append(WebSearchPrompts.discussionGuidance(webSearchEnabled, externalAcp))
 }
 
 
