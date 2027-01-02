@@ -145,6 +145,19 @@ class AcpLibraryRunner @Inject constructor(
         }
     }
 
+    suspend fun resetLibraryConfig() {
+        val route = repository.load().libraryRouteKey() ?: return
+        if (!remoteLock.tryLock()) return
+        try {
+            repository.clearLibraryConfigOverrides(route)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            editConfig(route) { it.copy(errorRes = errorResource(e)) }
+            return
+        } finally { remoteLock.unlock() }
+        loadLibraryConfig()
+    }
+
     suspend fun updateLibraryConfig(option: AcpConfigOption, value: String) {
         val current = config.value?.takeUnless { it.loading } ?: return
         val route = current.route
@@ -166,6 +179,7 @@ class AcpLibraryRunner @Inject constructor(
     internal fun run(
         profileId: String, profileRevision: Long, connectionRevision: Long,
         conversationId: Long, scopes: List<LibraryBookScope>, systemPrompt: String, expectedUserId: Long,
+        hostTools: List<com.mozhi.reader.ai.agent.AgentTool> = emptyList(),
         validateScope: suspend () -> Unit
     ): Flow<AgentEvent> = channelFlow {
         if (!remoteLock.tryLock()) throw issue(R.string.acp_library_busy)
@@ -204,7 +218,22 @@ class AcpLibraryRunner @Inject constructor(
             if (focus.size > LibraryBookScopes.MAX_FOCUS_BOOKS || focus.any { id -> scopes.none { it.bookId == id } }) {
                 throw issue(R.string.acp_library_scope_changed)
             }
-            val prompt = libraryAcpTurnPrompt(systemPrompt, rows, conversationId, user, focus)
+            // The localized button writes an ordinary editable question. Retried drafts keep
+            // their meaning when the reader switches languages between sends.
+            val question = user.content.trim()
+            val wantsPreview = user.clientRoundId?.startsWith("acp-organize:") == true || question == message(R.string.acp_library_preview_request) ||
+                listOf(java.util.Locale.SIMPLIFIED_CHINESE, java.util.Locale.ENGLISH).any { locale ->
+                    runCatching {
+                        val config = android.content.res.Configuration(context.resources.configuration).apply { setLocale(locale) }
+                        context.createConfigurationContext(config).getString(R.string.acp_library_preview_request) == question
+                    }.getOrDefault(false)
+                }
+            if (wantsPreview && focus.isEmpty()) throw issue(R.string.acp_library_pick_books)
+            val action = if (wantsPreview) AcpHostAction(tools.organizationPreview()) { args ->
+                LibraryOrganizationPlans.requests(args).all { it.bookId in focus }
+            } else null
+            val scopedPrompt = libraryAcpTurnPrompt(systemPrompt, rows, conversationId, user, focus)
+            val localTools = (hostTools.filterNot { it.spec.name == "propose_library_organization" } + listOfNotNull(action?.tool)).distinctBy { it.spec.name }
             val captured = snapshot(route)
             val client = client(captured)
             var remoteId: String? = null
@@ -223,7 +252,7 @@ class AcpLibraryRunner @Inject constructor(
                                     client.respondError(frame.id, -32602, "Invalid request")
                                 } else {
                                     val request = parsePermissionRequest(frame.id, params)
-                                    if (request.sessionId != activeId.value) {
+                                    if (request.sessionId != activeId.value || pending != null) {
                                         client.respond(frame.id, permissionOutcomeJson(AcpPermissionOutcome.Cancelled))
                                     } else {
                                         askPermission(client, conversationId, captured.profile.name, request, ::validateTurn)
@@ -243,10 +272,44 @@ class AcpLibraryRunner @Inject constructor(
                             editConfig(route) { it.copy(options = options) }
                         }
                         client.notificationHandler = remoteConfig::accept
-                        remoteConfig.applySaved(overrides(route)) { validateRoute(route) }
+                        val local = overrides(route)
+                        remoteConfig.applySaved(local, { issue(R.string.acp_saved_config_unavailable) }) { validateRoute(route) }
+                        val effort = if (repository.state.value.libraryCompanionProfileId == null)
+                            com.mozhi.reader.ai.client.AiTask.LIBRARY.effort(context) else null
+                        remoteConfig.applyTaskEffort(effort, local) { issue(R.string.acp_task_effort_unavailable) }
                         config.update { state -> if (state?.route == route) state.copy(options = remoteConfig.options, errorRes = null)
                             else AcpLibraryConfigState(route, remoteConfig.options) }
 
+                        val grants = mutableSetOf<Pair<Int,String?>>()
+                        val coordinator = AcpCompanionTools(localTools,action,::validateTurn,
+                            permit = { tool,args ->
+                                val group = bookHostPermission(tool.spec.name)
+                                val bookRef = args["book_id"]?.toString()?.toLongOrNull()
+                                val scopeKey = group?.let { it to bookRef?.toString() }
+                                when {
+                                    action?.tool?.spec?.name == tool.spec.name || group == null -> true
+                                    group == R.string.acp_task_action_unavailable || pending != null -> false
+                                    !captured.connection.canDiscloseExtraContent() -> throw issue(R.string.acp_local_secure)
+                                    scopeKey != null && scopeKey in grants -> true
+                                    else -> {
+                                        val detail = listOfNotNull(message(group),scopes.firstOrNull { it.bookId == bookRef }?.title,
+                                            com.mozhi.reader.ai.agent.ToolCallSummary.summarize(tool.spec.name,args.toString()))
+                                            .filter(String::isNotBlank).joinToString("\n")
+                                        val req = localPermission(tool.displayName,detail,
+                                            message(R.string.acp_local_allow),message(R.string.acp_local_deny),id)
+                                        val view = AcpLibraryPermission(conversationId,captured.profile.name,req)
+                                        val holder = Pending(view,CompletableDeferred())
+                                        pending = holder; requests.value = view
+                                        try {
+                                            val granted = (holder.answer.await() as? AcpPermissionOutcome.Selected)?.optionId == "allow"
+                                            if (granted && scopeKey != null && repeatableReaderGrant(group)) grants += scopeKey
+                                            granted
+                                        } finally { if (pending === holder) { pending = null; requests.value = null } }
+                                    }
+                                }
+                            }, report = { _,_,_-> }, mediaReceipt=message(R.string.acp_local_media_ready),
+                            unavailable=message(R.string.acp_task_action_unavailable),invalid={ issue(R.string.acp_task_bad_reply) })
+                        var sentChars = 0
                         val reply = StringBuilder()
                         val round = UUID.randomUUID().toString()
                         val notificationFailure = CompletableDeferred<Throwable>()
@@ -260,8 +323,11 @@ class AcpLibraryRunner @Inject constructor(
                                         remoteConfig.accept(notification)
                                         when (val update = params.obj("update")?.let(::parseSessionUpdate)) {
                                             is AcpSessionUpdate.AgentMessageChunk -> {
+                                                if (update.text.length > AcpTaskFormat.MAX_OUTPUT - reply.length) throw issue(R.string.acp_task_output_long)
                                                 reply.append(update.text)
-                                                send(AgentEvent.Text(update.text))
+                                                if (!coordinator.enabled || coordinator.plain(reply)) {
+                                                    send(AgentEvent.Text(reply.substring(sentChars))); sentChars = reply.length
+                                                }
                                             }
                                             else -> Unit
                                         }
@@ -273,15 +339,39 @@ class AcpLibraryRunner @Inject constructor(
                             send(AgentEvent.RoundStarted(round))
                             validateTurn()
                             activeId.value = id
-                            val answer = client.prompt(id, prompt)
+                            var prompt = coordinator.first(scopedPrompt)
+                            val finalText: String
+                            while (true) {
+                            validateTurn()
+                            if (overrides(route) != local) throw issue(R.string.acp_library_route_changed)
+                            remoteConfig.verifySaved(local) { issue(R.string.acp_saved_config_unavailable) }
+                            remoteConfig.applyTaskEffort(effort, local) { issue(R.string.acp_task_effort_unavailable) }
+                            remoteConfig.verifySaved(local) { issue(R.string.acp_saved_config_unavailable) }
+                            validateTurn()
+                            reply.setLength(0); sentChars = 0
+                            val answer = com.mozhi.reader.ai.client.trackedAcpPrompt(context, captured.profile.name, com.mozhi.reader.ai.client.AiTask.LIBRARY) { client.prompt(id, prompt) }
                             client.awaitNotifications()
                             notificationFailure.takeIf { it.isCompleted }?.let { throw it.await() }
                             if (answer.string("stopReason") == "cancelled") throw issue(R.string.acp_book_interrupted)
+                            if (answer.string("stopReason") != "end_turn") throw issue(R.string.acp_task_incomplete)
                             if (reply.isBlank()) throw issue(R.string.acp_book_empty_reply)
                             validateTurn()
-                            val persisted = chats.appendAssistantMessageGuarded(conversationId, reply.toString(), round, null) {
+                            val next = coordinator.advance(reply.toString())
+                            if (next.answer != null) { finalText = next.answer; break }
+                            prompt = requireNotNull(next.followup)
+                            }
+                            val persisted = if (action != null) {
+                                val output = coordinator.receipts.singleOrNull { it.ok && it.call.name == action.tool.spec.name }
+                                    ?: throw issue(R.string.acp_task_bad_reply)
+                                validateTurn()
+                                chats.appendLibraryPreview(conversationId, user.id, scopes, output.result,
+                                    message(R.string.acp_library_preview_ready)) { validateRoute(route) }
+                            } else if (coordinator.receipts.isNotEmpty()) chats.appendCompanionTools(
+                                conversationId,user.id,finalText,round,null,coordinator.receipts) { validateRoute(route) }
+                            else chats.appendAssistantMessageGuarded(conversationId, finalText, round, null) {
                                 validateRoute(route)
                             } ?: throw issue(R.string.acp_book_empty_reply)
+                            if (sentChars == 0) send(AgentEvent.Text(persisted.content))
                             send(AgentEvent.RoundCommitted(persisted))
                             completed = true
                         } finally {
@@ -329,10 +419,10 @@ class AcpLibraryRunner @Inject constructor(
         }
     }
 
-    suspend fun send(route: AcpBookRouteKey, conversationId: Long, text: String, focus: List<Long>) = editHistory {
+    suspend fun send(route: AcpBookRouteKey, conversationId: Long, text: String, focus: List<Long>, organize: Boolean = false) = editHistory {
         require(text.isNotBlank() && text.length <= 8_000)
         val turn = prepare(route, conversationId, focus)
-        val round = UUID.randomUUID().toString()
+        val round = (if (organize) "acp-organize:" else "") + UUID.randomUUID().toString()
         chats.appendUserMessage(conversationId, text, clientRoundId = round, maskId = turn.mask?.id ?: 0L)
         start(turn, round)
     }
@@ -426,8 +516,9 @@ class AcpLibraryRunner @Inject constructor(
                 val evidence = withContext(Dispatchers.IO) { prefetchedEvidence(turn, sources, user.content) }
                 val focused = turn.scopes.filter { it.bookId in turn.focus }
                 val prompt = buildLibraryAcpContext(turn.persona, turn.mask, focused, evidence)
+                val host = tools.forConversation(sources,turn.persona?.id,focused)
                 run(turn.route.profileId, turn.route.profileRevision, turn.route.connectionRevision, id,
-                    turn.scopes, prompt, user.id) {
+                    turn.scopes, prompt, user.id, host) {
                     val current = chats.getConversation(id)?.bookScopesJson ?: throw issue(R.string.acp_library_scope_changed)
                     if (LibraryBookScopes.decode(current) != turn.scopes) throw issue(R.string.acp_library_scope_changed)
                 }.collect { event ->

@@ -173,6 +173,7 @@ internal fun taskRoutingHelper(state: SettingsUiState): TaskRoutingHelper {
 }
 
 internal fun SettingsUiState.resolvedStoryMapModelName(mapId: Long?): String? {
+    taskSources.effective(ModelRole.CHEAP, AiTask.MAP, assignments)?.let { return taskSources.profiles[it] }
     val helper = taskRoutingHelper(this)
     return helper.model(mapId ?: assignments[ModelRole.CHEAP])?.modelName
 }
@@ -192,15 +193,15 @@ private fun mapPresetName(preset: MapPreset): String = stringResource(when (pres
 })
 
 @Composable
-private fun EffortField(value: String?, inherit: String, responses: Boolean, change: (String?) -> Unit) {
+private fun EffortField(value: String?, inherit: String, responses: Boolean, agent: Boolean = false, change: (String?) -> Unit) {
     val choices = buildList {
         add(SettingChoice("", inherit, ""))
-        add(SettingChoice("default", stringResource(R.string.ai_default), ""))
+        if (!agent) add(SettingChoice("default", stringResource(R.string.ai_default), ""))
         if (responses) add(SettingChoice("none", stringResource(R.string.ai_none), stringResource(R.string.ai_none_hint)))
         ReasoningEffort.entries.forEach { add(SettingChoice(it.wire, it.label(), "")) }
     }
-    SettingChoiceField(stringResource(R.string.ai_effort), if (value == null) inherit else effortName(value),
-        value.orEmpty(), choices, { change(it.ifEmpty { null }) }, icon = Icons.Outlined.Psychology)
+    SettingChoiceField(stringResource(R.string.ai_effort), if (value == null || (agent && value == "default")) inherit else effortName(value),
+        value.takeUnless { agent && it == "default" }.orEmpty(), choices, { change(it.ifEmpty { null }) }, icon = Icons.Outlined.Psychology)
 }
 
 @Composable
@@ -233,15 +234,14 @@ internal fun StoryMapFollowSwitchRow(
 ) {
     val context = LocalContext.current
     val snapshot = rememberMapTaskSnapshot()
-    val helper = remember(state.providers, state.models) { taskRoutingHelper(state) }
-    val model = helper.model(snapshot.mapModelId ?: state.assignments[ModelRole.CHEAP])
+    val model = state.resolvedStoryMapModelName(snapshot.mapModelId)
     MoReadSwitchRow(
         title = stringResource(R.string.reading_setup_map),
         checked = snapshot.follow,
         onCheckedChange = { AiTask.setFollowReading(context, it) },
         modifier = modifier,
         subtitle = if (model == null) stringResource(R.string.reading_setup_missing)
-            else stringResource(R.string.reading_setup_map_hint, model.modelName),
+            else stringResource(R.string.reading_setup_map_hint, model),
         enabled = model != null || snapshot.follow,
         subtitleMaxLines = 4
     )
@@ -288,8 +288,7 @@ internal fun StoryMapSettingsContent(
 ) {
     val context = LocalContext.current
     val snapshot = rememberMapTaskSnapshot()
-    val helper = remember(state.providers, state.models) { taskRoutingHelper(state) }
-    val model = helper.model(snapshot.mapModelId ?: state.assignments[ModelRole.CHEAP])
+    val model = state.resolvedStoryMapModelName(snapshot.mapModelId)
     val effective = snapshot.preset.policy(snapshot.batch, snapshot.limit)
     var advanced by rememberSaveable { mutableStateOf(false) }
 
@@ -299,7 +298,7 @@ internal fun StoryMapSettingsContent(
             checked = follow,
             onCheckedChange = onFollowChange,
             subtitle = if (model == null) stringResource(R.string.reading_setup_missing)
-                else stringResource(R.string.reading_setup_map_hint, model.modelName),
+                else stringResource(R.string.reading_setup_map_hint, model),
             enabled = model != null || follow,
             subtitleMaxLines = 4
         )
@@ -417,7 +416,11 @@ internal fun TaskOverrideRow(
     val (modelId, effort) = rememberTaskRoutingSnapshot(task)
     val effectiveModel = helper.model(modelId ?: helper.fallback(context, state, task))
     val missing = stringResource(R.string.ai_missing)
-    val subtitle = if (effectiveModel == null) {
+    val selectedRoute = state.taskSources.effective(task.role, task, state.assignments)
+    val subtitle = if (selectedRoute != null) {
+        state.taskSources.profiles[selectedRoute]?.let { stringResource(R.string.acp_task_profile_label, it) }
+            ?: stringResource(R.string.ai_routing_invalid)
+    } else if (effectiveModel == null) {
         missing
     } else {
         effectiveModel.modelName + " · " +
@@ -446,7 +449,8 @@ internal data class RoutingDialogAssignment(
     val inheritedId: Long?,
     val followLabel: String,
     val modelImpact: String?,
-    val onAssign: ((Long?, () -> Unit) -> Unit)?
+    val onAssign: ((Long?, () -> Unit) -> Unit)?,
+    val role: ModelRole? = null
 )
 
 @Composable
@@ -460,23 +464,27 @@ internal fun TaskOverrideDialog(
     val context = LocalContext.current
     val helper = remember(state.providers, state.models) { taskRoutingHelper(state) }
     val missing = stringResource(R.string.ai_missing)
-    var id by remember(task) { mutableStateOf(if (assignment == null) task?.modelId(context) else assignment.selectedId) }
+    val role = assignment?.role ?: requireNotNull(task).role
+    val sourceKey = AcpTaskRoutes.key(role, task)
+    val bound = state.taskSources.bound[sourceKey]
+    var acp by remember(sourceKey, bound) { mutableStateOf(bound) }
+    var id by remember(sourceKey) { mutableStateOf(if (assignment == null) task?.modelId(context) else assignment.selectedId) }
+    val parentRoute = state.taskSources.effective(role, task, state.assignments, exclude = sourceKey)
+    val selectedRoute = acp ?: parentRoute.takeIf { id == null }
     var effort by remember(task) { mutableStateOf(task?.effort(context)) }
     var limit by remember(task) { mutableIntStateOf(AiTask.mapLimit(context)) }
     var batch by remember(task) { mutableStateOf(AiTask.mapBatch(context)) }
     var preset by remember(task) { mutableStateOf(MapPreset.from(AiTask.mapPreset(context))) }
     var parameters by remember(task) { mutableStateOf(false) }
+    var effortOpen by remember(task) { mutableStateOf(effort != null && effort != "default") }
     val inheritedId = if (assignment != null) assignment.inheritedId else task?.let { helper.fallback(context, state, it) }
     val m = helper.model(id ?: inheritedId)
     val responses = helper.isResponses(m)
-    fun save(modelId: Long?, reasoning: String?) {
-        if (assignment?.onAssign != null) {
-            val saveEffort: () -> Unit = {
-                if (task != null && reasoning != task.effort(context)) task.save(context, null, reasoning)
-            }
-            if (modelId == assignment.selectedId) saveEffort() else assignment.onAssign.invoke(modelId, saveEffort)
-        } else {
-            task?.save(context, modelId, reasoning)
+    fun save(modelId: Long?, reasoning: String?, source: com.mozhi.reader.core.acp.AcpBookRouteKey? = acp) {
+        fun saved() {
+            val changed = task?.takeIf { assignment?.onAssign == null || reasoning != it.effort(context) }
+            AcpTaskRoutes.save(context, sourceKey, source, changed, if (source != null) changed?.modelId(context) else modelId, reasoning)
+            onDismiss()
         }
         if (includeMapPreset && task == AiTask.MAP) {
             if (preset == MapPreset.CUSTOM) {
@@ -485,38 +493,53 @@ internal fun TaskOverrideDialog(
             }
             AiTask.setMapPreset(context, preset.value)
         }
-        onDismiss()
+        if (source == null && assignment?.onAssign != null && modelId != assignment.selectedId)
+            assignment.onAssign.invoke(modelId, ::saved)
+        else saved()
     }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(assignment?.title ?: stringResource(requireNotNull(task).title)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                val follow = assignment?.followLabel ?: stringResource(
+                val follow = parentRoute?.let {
+                    stringResource(R.string.ai_routing_follow, state.taskSources.profiles[it] ?: missing)
+                } ?: assignment?.followLabel ?: stringResource(
                     R.string.ai_task_inherit,
                     helper.model(inheritedId)?.modelName ?: missing
                 )
                 SettingChoiceField(
                     stringResource(R.string.ai_task_model),
-                    if (id == null) follow else m?.modelName ?: if (assignment == null) missing
+                    if (acp != null) acp?.let { state.taskSources.profiles[it] }?.let { stringResource(R.string.acp_task_profile_label, it) }
+                        ?: stringResource(R.string.ai_routing_invalid)
+                    else if (id == null) follow else m?.modelName ?: if (assignment == null) missing
                     else stringResource(R.string.ai_routing_invalid),
-                    id?.toString().orEmpty(),
-                    listOf(SettingChoice("", follow, "")) + helper.models.map {
+                    acp?.let { "acp:" + it.profileId }.orEmpty().ifEmpty { id?.toString().orEmpty() },
+                    listOf(SettingChoice("", follow, "")) + state.taskSources.profiles.map { (route, name) ->
+                        SettingChoice("acp:" + route.profileId, name, listOfNotNull(state.taskSources.connectionNames[route.connectionId], "ACP").joinToString(" · "))
+                    } + helper.models.map {
                         val provider = helper.providers[it.providerId]?.name.orEmpty()
                         if (assignment == null) SettingChoice(it.id.toString(), it.modelName, provider)
                         else SettingChoice(it.id.toString(), it.modelName, provider, it.type.icon(), modelBrand(it.modelName))
                     },
-                    { id = it.toLongOrNull() }
+                    { choice ->
+                        acp = if (choice.startsWith("acp:")) state.taskSources.profiles.keys.firstOrNull { it.profileId == choice.removePrefix("acp:") } else null
+                        id = choice.toLongOrNull()
+                        if (acp != null && bound != acp) effort = null
+                    }
                 )
+                if (selectedRoute != null) Text(stringResource(R.string.acp_task_scope_hint), style = MaterialTheme.typography.bodySmall)
                 if (task != null) {
-                    EffortField(effort, stringResource(R.string.ai_follow, effortName(helper.inheritedEffort(m))), responses) {
+                    if (selectedRoute != null && !effortOpen) TextButton(onClick = { effortOpen = true }) { Text(stringResource(R.string.ai_effort)) }
+                    else EffortField(effort, if (selectedRoute != null) stringResource(R.string.acp_task_agent_default)
+                        else stringResource(R.string.ai_follow, effortName(helper.inheritedEffort(m))), responses && selectedRoute == null, agent = selectedRoute != null) {
                         effort = it
                     }
                 } else {
                     Text(stringResource(R.string.ai_routing_batch_effort), style = MaterialTheme.typography.bodySmall)
                 }
-                if (assignment != null && task != null && task != AiTask.CHAT && (id != null || effort != null)) {
-                    TextButton(onClick = { save(null, null) }) {
+                if (assignment != null && task != null && task != AiTask.CHAT && (id != null || effort != null || acp != null)) {
+                    TextButton(onClick = { save(null, null, null) }) {
                         Text(stringResource(R.string.ai_routing_reset))
                     }
                 }
@@ -545,7 +568,9 @@ internal fun TaskOverrideDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = (id == null || m != null) && (effort != "none" || responses), onClick = { save(id, effort) }) {
+            TextButton(enabled = (acp?.let { it in state.taskSources.profiles } != false) &&
+                (acp != null || id == null || m != null) && (effort != "none" || (responses && selectedRoute == null)),
+                onClick = { save(id, effort) }) {
                 Text(stringResource(android.R.string.ok))
             }
         },

@@ -195,7 +195,8 @@ class ReaderToolset @Inject constructor(
                         conversationId = conversationId,
                         getBook = { libraryRepository.getBook(bookId) },
                         notes = noteRepository,
-                        readingScope = readingScope
+                        readingScope = readingScope,
+                        protectPriorCoverage = localRetrievalOnly
                     )
                 )
                 add(

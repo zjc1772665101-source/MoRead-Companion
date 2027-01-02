@@ -5,10 +5,10 @@
     <string name="acp_book_lookup_detail">Let this agent look up passages you have read and prepared recaps. Lookups exclude notes, other books and unread text.</string>
     <string name="acp_book_lookup_pending">Lookups allowed. The next question will check bridge support.</string>
     <string name="acp_book_lookup_supported">Book lookup tools are available on this connection.</string>
-    <string name="acp_book_lookup_unsupported">This connection uses the context sent with your question; on-demand lookup is unavailable.</string>
+    <string name="acp_book_lookup_unsupported">MoRead can look up the content you allow.</string>
     <string name="acp_companion_remote_config">Remote model and settings</string>
     <string name="acp_companion_boolean_summary">%1$s (%2$s)</string>
-    <string name="acp_library_context_mode">Library ACP sends evidence from the read ranges of your focused books. Shelf organization is unavailable.</string>
+    <string name="acp_library_context_mode">Uses only the read portions of the selected books. Shelf changes require a separate confirmation after preview.</string>
     <string name="acp_library_route_changed">The ACP connection or library reading engine changed. This turn was stopped.</string>
     <string name="acp_library_scope_changed">A book source or read range changed. This turn was stopped.</string>
     <string name="acp_library_no_question">There is no eligible question in this library conversation.</string>
@@ -20,4 +20,21 @@
     <string name="acp_test_handshake_ready">Protocol handshake succeeded (version %1$d)</string>
     <string name="acp_test_session_ready">Session ready: %1$s</string>
     <string name="acp_test_book_lookup">On-demand book lookup: %1$s</string>
+    <string name="ai_services_connection_hint">Manage model providers and ACP agents, and choose models for reading tasks.</string>
+    <string name="companion_engine_title">Companion engine</string>
+    <string name="companion_engine_acp_badge">ACP</string>
+    <string name="acp_saved_config_unavailable">The agent did not confirm your chosen model or reasoning level. Further requests were stopped. Choose again in the model settings above, or clear your local overrides and retry.</string>
+    <string name="acp_reset_local_config">Clear local overrides and follow defaults</string>
+    <string name="acp_book_chat_only">Only this book’s chat changes; annotations and recaps keep their own AI service settings.</string>
+    <string name="acp_book_api_unavailable">This book’s selected API model is unavailable. Choose again above.</string>
+    <string name="acp_choose_api_model">Use an API model directly</string>
+    <string name="ai_add_service">Add AI service</string>
+    <string name="ai_add_api_title">Use an API model</string>
+    <string name="ai_add_api_body">Configure a model provider and let MoRead manage requests.</string>
+    <string name="ai_add_agent_title">Connect an existing agent</string>
+    <string name="ai_add_agent_body">Use an existing ACP-compatible agent such as Codex.</string>
+    <string name="ai_companion_adopt_hint">Main chat will use this agent’s default model and reasoning level. Tasks inheriting main chat will also switch; independent assignments stay unchanged. No new automatic tasks are enabled and no book content is sent.</string>
+    <string name="ai_companion_adopt">Use for everyday reading</string>
+    <string name="ai_companion_keep">Keep connection only</string>
+    <string name="acp_config_local_hint">These are your preferences for the next request. The agent must confirm the model and reasoning level before sending.</string>
 </resources>

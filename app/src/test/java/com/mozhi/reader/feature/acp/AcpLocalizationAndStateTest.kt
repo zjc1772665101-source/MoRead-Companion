@@ -170,25 +170,33 @@ class AcpLocalizationAndStateTest {
         val profile = AcpAgentProfile("p", "c", "Synthetic reader", "fixture")
         val route = AcpBookLookupGrant("p", "c", 2, 3)
         val engine = mutableStateOf(ReaderCompanionViewModel.BookEngine(
-            profiles = listOf(profile), ready = true, book = 42
+            profiles = listOf(profile), ready = true, book = 42,
+            apiModels = mapOf(21L to "Fixture API")
         ))
         val support = mutableStateOf<Boolean?>(null)
         val decisions = mutableListOf<Triple<Long?, AcpBookLookupGrant?, Boolean>>()
         val choices = mutableListOf<String?>()
+        val apiChoices = mutableListOf<Long>()
         fun title(current: String) = RuntimeEnvironment.getApplication().getString(R.string.acp_book_engine_label, current)
         val standard = title(label(R.string.acp_book_standard))
-        val agent = RuntimeEnvironment.getApplication().getString(R.string.acp_book_agent_name, profile.name)
+        val agent = profile.name
         val selected = title(agent)
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, 1.5f)) {
                 MoReadTheme(AppearanceSettings(themeMode = ThemeMode.DARK)) {
                     CompanionBookEngineSelector(
                         engine = engine.value, spoilerProtection = true, enabled = true,
-                        palette = companionChatPalette(), pendingAttachments = false,
+                        palette = companionChatPalette(),
                         onSelect = { id ->
                             choices.add(id)
                             engine.value = engine.value.copy(profileId = id, lookupRoute = route.takeIf { id == profile.id },
-                                lookupAllowed = false)
+                                configRoute = AcpBookRouteKey(profile.id, profile.connectionId, 2, 3).takeIf { id == profile.id },
+                                lookupAllowed = false, apiModelId = null)
+                        },
+                        onSelectApi = { id ->
+                            apiChoices.add(id)
+                            engine.value = engine.value.copy(apiModelId = id, profileId = null, lookupRoute = null,
+                                configRoute = null, lookupAllowed = false, followsGlobal = false)
                         },
                         lookupSupported = support.value,
                         onLookup = { scope, allowed ->
@@ -199,27 +207,35 @@ class AcpLocalizationAndStateTest {
                 }
             }
         }
-        compose.onNodeWithText(standard).assertIsDisplayed().performClick()
+        fun clickText(text: String) = compose.onNodeWithText(text).performScrollTo().performClick()
+        compose.onNodeWithContentDescription(standard).assertIsDisplayed().performClick()
         compose.onNodeWithText(label(R.string.acp_book_lookup_allow)).assertDoesNotExist()
-        compose.onNodeWithText(agent).performClick()
-        compose.onNodeWithText(label(R.string.acp_book_context_mode)).assertIsDisplayed()
-        compose.onNodeWithText(selected).performClick()
-        compose.onNodeWithText(label(R.string.acp_book_lookup_allow)).assertIsDisplayed().performClick()
-        compose.onNodeWithText(label(R.string.acp_book_lookup_pending)).assertIsDisplayed()
+        clickText(agent)
+        compose.onNodeWithText(label(R.string.acp_book_context_mode)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(selected).assertIsDisplayed().performClick()
+        compose.onNodeWithText(label(R.string.acp_book_context_mode)).performScrollTo().assertIsDisplayed()
+        clickText(label(R.string.acp_book_lookup_allow))
+        compose.onNodeWithText(label(R.string.acp_book_lookup_pending)).performScrollTo().assertIsDisplayed()
         compose.runOnIdle { support.value = false }
-        compose.onNodeWithText(label(R.string.acp_book_lookup_unsupported)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.acp_book_lookup_unsupported)).performScrollTo().assertIsDisplayed()
         compose.runOnIdle { support.value = true }
-        compose.onNodeWithText(label(R.string.acp_book_lookup_supported)).assertIsDisplayed()
-        compose.onNodeWithText(selected).performClick()
-        compose.onNodeWithText(label(R.string.acp_book_lookup_revoke)).assertIsDisplayed().performClick()
-        compose.onNodeWithText(label(R.string.acp_book_context_mode)).assertIsDisplayed()
-        compose.onNodeWithText(selected).performClick()
-        compose.onNodeWithText(label(R.string.acp_book_standard)).performClick()
-        compose.onNodeWithText(standard).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.acp_book_lookup_supported)).performScrollTo().assertIsDisplayed()
+        clickText(label(R.string.acp_book_lookup_revoke))
+        compose.onNodeWithText(label(R.string.acp_book_context_mode)).performScrollTo().assertIsDisplayed()
+        clickText(label(R.string.acp_book_standard))
+        compose.onNodeWithContentDescription(standard).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.acp_book_context_mode)).assertDoesNotExist()
         compose.runOnIdle {
             assertEquals(listOf("p", null), choices)
             assertEquals(listOf(Triple(42L, route, true), Triple(42L, route, false)), decisions)
         }
+        compose.onNodeWithContentDescription(standard).performClick()
+        compose.onNodeWithText(label(R.string.acp_book_chat_only)).performScrollTo().assertIsDisplayed()
+        clickText("Fixture API")
+        compose.onNodeWithContentDescription(title("Fixture API")).performClick()
+        clickText(label(R.string.acp_book_standard))
+        compose.onNodeWithContentDescription(standard).assertIsDisplayed()
+        compose.runOnIdle { assertEquals(listOf(21L), apiChoices); assertEquals(listOf("p", null, null), choices) }
     }
 
     @Test
@@ -261,7 +277,9 @@ class AcpLocalizationAndStateTest {
         compose.onNodeWithText(application.getString(R.string.acp_test_handshake_ready, 1)).assertIsDisplayed()
         compose.onNodeWithText(application.getString(R.string.acp_test_session_ready, label(R.string.acp_yes))).assertIsDisplayed()
         compose.onNodeWithText(application.getString(R.string.acp_test_book_lookup, label(R.string.acp_yes))).assertIsDisplayed()
-        compose.onNodeWithText(label(R.string.acp_ok)).performClick()
+        compose.onNodeWithText(label(R.string.ai_companion_adopt)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.ai_companion_keep)).performClick()
+        verify(exactly = 0) { vm.useTestedAsCompanion(any()) }
         compose.runOnIdle { failure.value = true }
         compose.onNodeWithText(label(R.string.acp_access_denied)).assertIsDisplayed()
         compose.onNodeWithText(label(R.string.acp_ok)).performClick()

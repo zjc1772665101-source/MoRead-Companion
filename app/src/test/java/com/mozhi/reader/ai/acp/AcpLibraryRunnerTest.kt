@@ -68,6 +68,7 @@ class AcpLibraryRunnerTest {
         val chats = mockk<AiChatRepository>()
         val guard = mockk<LibraryScopeGuard>()
         val tools = mockk<LibraryCompanionToolset>()
+        val readerTools = mockk<ReaderToolset>()
         val created = Channel<Transport>(Channel.UNLIMITED)
         val tracker = CompanionGenerationTracker()
         var guardValid = true
@@ -78,6 +79,12 @@ class AcpLibraryRunnerTest {
             val library = mockk<LibraryRepository>()
             val masks = mockk<UserMaskStore>()
             every { context.getString(any()) } answers { "res:${firstArg<Int>()}" }
+            val prefs = mockk<android.content.SharedPreferences>(relaxed = true) {
+                every { getString(any(), any()) } returns null
+            }
+            every { context.getSharedPreferences(any(), any()) } returns prefs
+            every { context.resources } returns mockk(relaxed = true)
+            every { readerTools.forBook(any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns emptyList()
             every { library.observeBooks() } returns changes
             coEvery { masks.activeMask() } returns null
             every { repo.state } returns saved
@@ -111,7 +118,7 @@ class AcpLibraryRunnerTest {
                 row(99, "assistant", secondArg()).also { rows.value = rows.value + it }
             }
             runner = AcpLibraryRunner(context, scope, OkHttpClient(), repo, chats, library, guard, tools,
-                mockk<ReaderToolset>(), mockk<PersonaRepository>(), masks, tracker)
+                readerTools, mockk<PersonaRepository>(), masks, tracker)
             runner.transportFactory = { _, _ -> Transport().also { created.trySend(it) } }
         }
 
@@ -128,7 +135,7 @@ class AcpLibraryRunnerTest {
         }
 
         fun run(validate: suspend () -> Unit = {}) =
-            runner.run(profile.id, 0, 0, 7, scopes, "LOCAL_SCOPED_EVIDENCE", 5, validate)
+            runner.run(profile.id, 0, 0, 7, scopes, "LOCAL_SCOPED_EVIDENCE", 5, validateScope = validate)
     }
 
     @Test fun zeroPromptProbePersistsOverrideAndNextTurnKeepsItsSessionOutsideFreeChat() = runTest {
@@ -148,7 +155,7 @@ class AcpLibraryRunnerTest {
         val config = socket.sent.receive()
         assertEquals(JsonPrimitive("session/set_config_option"), config["method"])
         assertEquals(JsonPrimitive(true), config["params"]!!.jsonObject["value"])
-        socket.response(config, "{}")
+        socket.response(config, """{"configOptions":[{"id":"effort","type":"boolean","currentValue":true}]}""")
         val prompt = socket.sent.receive()
         assertEquals(JsonPrimitive("session/prompt"), prompt["method"])
         assertEquals(listOf("library-probe", "library-turn"), f.saved.value.readerSessions.map { it.remoteSessionId })
@@ -201,7 +208,7 @@ class AcpLibraryRunnerTest {
             val organizer = mockk<AgentTool>()
             every { read.spec } returns ToolSpec("read_book_section", "", JsonObject(emptyMap()))
             every { organizer.spec } returns ToolSpec("propose_library_organization", "", JsonObject(emptyMap()))
-            coEvery { f.tools.forConversation(any(), null) } returns listOf(organizer, read)
+            coEvery { f.tools.forConversation(any(), null, any()) } returns listOf(organizer, read)
             val bookIds = mutableListOf<Long>()
             coEvery { read.execute(any()) } answers {
                 val id = firstArg<JsonObject>()["book_id"]!!.jsonPrimitive.long

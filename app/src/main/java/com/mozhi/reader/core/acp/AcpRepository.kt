@@ -1,6 +1,11 @@
 package com.mozhi.reader.core.acp
 
 import android.content.Context
+import android.content.SharedPreferences
+import com.mozhi.reader.ai.client.AcpTaskRoutes
+import com.mozhi.reader.ai.client.AiTask
+import com.mozhi.reader.core.database.entity.ModelRole
+import kotlinx.coroutines.flow.update
 import com.mozhi.reader.core.security.ApiKeyStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -16,7 +21,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 @Singleton
-class AcpRepository @Inject constructor(@ApplicationContext context: Context, private val apiKeyStore: ApiKeyStore) {
+class AcpRepository @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val apiKeyStore: ApiKeyStore
+) : SharedPreferences.OnSharedPreferenceChangeListener {
     private val file = File(context.noBackupFilesDir, "acp/acp_state.json")
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Mutex()
@@ -24,10 +32,27 @@ class AcpRepository @Inject constructor(@ApplicationContext context: Context, pr
     private val mutableState = MutableStateFlow(AcpPersistedState())
     val state: StateFlow<AcpPersistedState> = mutableState
 
+    private fun AcpPersistedState.withDefaults(): AcpPersistedState {
+        val bindings = AcpTaskRoutes.bindings(context)
+        fun selected(task: AiTask) = AcpTaskRoutes.effective(ModelRole.CHAT, task, bindings, emptyMap()) { it.modelId(context) }
+        return copy(globalBook = selected(AiTask.CHAT), globalLibrary = selected(AiTask.LIBRARY),
+            globalChatSelection = AcpTaskRoutes.prefs(context).getString(AcpTaskRoutes.CHAT_SELECTION, null))
+    }
+    // Implement the listener on this @Singleton so R8 full mode cannot drop the strong reference.
+    override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
+        if (key == null || key == AcpTaskRoutes.CHAT_SELECTION || key == AcpTaskRoutes.key(ModelRole.CHAT) ||
+            key == AcpTaskRoutes.key(ModelRole.CHAT, AiTask.LIBRARY) || key == "LIBRARY.model" || key == "CHAT.model") {
+            mutableState.update { it.withDefaults() }
+        }
+    }
+    init { AcpTaskRoutes.prefs(context).registerOnSharedPreferenceChangeListener(this) }
+
     private fun readLocked() {
         if (!loaded) {
-            if (file.exists()) mutableState.value = json.decodeFromString<AcpPersistedState>(file.readText())
+            mutableState.value = (if (file.exists()) json.decodeFromString<AcpPersistedState>(file.readText()) else AcpPersistedState()).withDefaults()
             loaded = true
+        } else {
+            mutableState.update { it.withDefaults() }
         }
     }
     suspend fun load() = withContext(Dispatchers.IO) { lock.withLock { readLocked(); mutableState.value } }
@@ -40,7 +65,7 @@ class AcpRepository @Inject constructor(@ApplicationContext context: Context, pr
         } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
             java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         }
-        mutableState.value = state
+        mutableState.value = state.withDefaults()
     }
     private suspend fun <T> mutate(block: (AcpPersistedState) -> Pair<AcpPersistedState, T>): T = withContext(Dispatchers.IO) {
         lock.withLock { readLocked(); val (next, result) = block(mutableState.value); persist(next); result }
@@ -76,8 +101,7 @@ class AcpRepository @Inject constructor(@ApplicationContext context: Context, pr
     suspend fun deleteConnection(connectionId: String) { withContext(Dispatchers.IO) { lock.withLock {
         readLocked(); val s = mutableState.value; val removedIds = s.profiles.filter { it.connectionId == connectionId }.map { it.id }.toSet()
         persist(s.copy(connections = s.connections.filterNot { it.id == connectionId }, profiles = s.profiles.filterNot { it.connectionId == connectionId }, recentSessions = s.recentSessions.filterNot { it.connectionId == connectionId }, lastActiveProfileId = s.lastActiveProfileId?.takeUnless { it in removedIds },
-            bookLookupGrants = s.bookLookupGrants.filterValues { it.connectionId != connectionId },
-            libraryCompanionProfileId = s.libraryCompanionProfileId?.takeUnless { it in removedIds }).pruneConfigOverrides())
+            bookLookupGrants = s.bookLookupGrants.filterValues { it.connectionId != connectionId }).pruneConfigOverrides())
         apiKeyStore.removeDurably(credentialAlias(connectionId))
     } } }
     suspend fun saveProfile(profile: AcpAgentProfile): AcpAgentProfile = mutate { s ->
@@ -90,8 +114,7 @@ class AcpRepository @Inject constructor(@ApplicationContext context: Context, pr
             bookLookupGrants = if (changed) s.bookLookupGrants.filterValues { it.profileId != profile.id } else s.bookLookupGrants).pruneConfigOverrides() to routed
     }
     suspend fun deleteProfile(profileId: String) { mutate { s -> s.copy(profiles = s.profiles.filterNot { it.id == profileId }, recentSessions = s.recentSessions.filterNot { it.profileId == profileId }, lastActiveProfileId = s.lastActiveProfileId?.takeUnless { it == profileId },
-        bookLookupGrants = s.bookLookupGrants.filterValues { it.profileId != profileId },
-        libraryCompanionProfileId = s.libraryCompanionProfileId?.takeUnless { it == profileId }).pruneConfigOverrides() to Unit } }
+        bookLookupGrants = s.bookLookupGrants.filterValues { it.profileId != profileId }).pruneConfigOverrides() to Unit } }
     suspend fun upsertDiscoveredProfiles(connectionId: String, discovered: List<AcpDiscoveredAgent>): List<AcpAgentProfile> = mutate { s ->
         require(s.connections.any { it.id == connectionId })
         val now = System.currentTimeMillis()
@@ -110,12 +133,42 @@ class AcpRepository @Inject constructor(@ApplicationContext context: Context, pr
         require(route == AcpBookRouteKey(marker.profileId, marker.connectionId, marker.profileRevision, marker.connectionRevision))
         s.copy(readerSessions = (s.readerSessions + marker).distinct()) to Unit
     }
+    // Directory entries are keyed by a digest, so each task adds O(1) metadata instead of
+    // rewriting every historic session or publishing a state change for every chapter.
+    private val taskMarkerRoot = File(context.noBackupFilesDir, "acp/private-tasks")
+    private fun taskMarker(id: String): File {
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(id.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        return File(File(taskMarkerRoot, hash.take(2)), hash.drop(2))
+    }
+    internal suspend fun markTaskSession(route: AcpBookRouteKey, sessionId: String) = withContext(Dispatchers.IO) {
+        require(load().routeKey(route.profileId) == route && sessionId.isNotBlank())
+        val f = taskMarker(sessionId)
+        check(f.parentFile?.mkdirs() == true || f.parentFile?.isDirectory == true)
+        check(f.createNewFile() || f.isFile)
+    }
+    internal suspend fun privateTaskIds(ids: List<String>): Set<String> = withContext(Dispatchers.IO) {
+        ids.filterTo(mutableSetOf()) { taskMarker(it).isFile }
+    }
     /** An explicit per-book conversation engine. Missing profiles stay selected until the user chooses another engine. */
-    suspend fun setBookCompanionProfile(bookId: Long, profileId: String?) = mutate { s ->
+    suspend fun setBookCompanionProfile(bookId: Long, profileId: String?, apiModelId: Long? = null) = mutate { s ->
         require(bookId > 0 && (profileId == null || s.profiles.any { it.id == profileId }))
+        require(apiModelId == null || (profileId == null && apiModelId > 0))
+        val changed = s.bookCompanionProfiles[bookId] != profileId || s.bookApiModels[bookId] != apiModelId
         s.copy(bookCompanionProfiles = if (profileId == null) s.bookCompanionProfiles - bookId
             else s.bookCompanionProfiles + (bookId to profileId),
-            bookLookupGrants = if (s.bookCompanionProfiles[bookId] == profileId) s.bookLookupGrants else s.bookLookupGrants - bookId).pruneConfigOverrides() to Unit
+            bookApiModels = if (apiModelId == null) s.bookApiModels - bookId else s.bookApiModels + (bookId to apiModelId),
+            bookLookupGrants = if (!changed) s.bookLookupGrants else s.bookLookupGrants - bookId).pruneConfigOverrides() to Unit
+    }
+
+    suspend fun clearBookConfigOverrides(bookId: Long, expectedRoute: AcpBookRouteKey) = mutate { s ->
+        require(s.bookRouteKey(bookId) == expectedRoute)
+        s.copy(bookConfigOverrides = s.bookConfigOverrides - bookId) to Unit
+    }
+
+    suspend fun clearLibraryConfigOverrides(expectedRoute: AcpBookRouteKey) = mutate { s ->
+        require(s.libraryRouteKey() == expectedRoute)
+        s.copy(libraryConfigOverrides = null) to Unit
     }
     suspend fun setBookConfigOverride(bookId: Long, expectedRoute: AcpBookRouteKey, override: AcpBookConfigOverride) =
         mutate { s ->

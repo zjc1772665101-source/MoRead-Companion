@@ -128,9 +128,16 @@ fun AcpConnectionsScreen(onBack: () -> Unit, onChat: (String) -> Unit, vm: AcpCo
                     Text(stringResource(R.string.acp_capabilities, label(init.capabilities.supportsListSessions),
                         label(init.capabilities.loadSession), label(init.capabilities.supportsResumeSession)))
                     Text(stringResource(R.string.acp_test_book_lookup, label(result.bookLookupSupported)))
+                    if (result.sessionReady && !result.authRequired) Text(stringResource(R.string.ai_companion_adopt_hint), style = MaterialTheme.typography.bodySmall)
                 }
             },
-            confirmButton = { TextButton(onClick = vm::dismissTest) { Text(stringResource(R.string.acp_ok)) } })
+            confirmButton = {
+                if (result.sessionReady && !result.authRequired)
+                    TextButton(enabled = !busy, onClick = { vm.useTestedAsCompanion(onBack) }) { Text(stringResource(R.string.ai_companion_adopt)) }
+                else TextButton(onClick = vm::dismissTest) { Text(stringResource(R.string.acp_ok)) }
+            }, dismissButton = {
+                if (result.sessionReady && !result.authRequired) TextButton(onClick = vm::dismissTest) { Text(stringResource(R.string.ai_companion_keep)) }
+            })
     }
     if (failed) AlertDialog(onDismissRequest = vm::dismissError, text = { Text(stringResource(when {
             errorKind == com.mozhi.reader.ai.acp.AcpErrorKind.ACCESS_DENIED -> R.string.acp_access_denied

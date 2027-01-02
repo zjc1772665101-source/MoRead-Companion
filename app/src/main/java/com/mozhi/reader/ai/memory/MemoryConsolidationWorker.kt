@@ -10,6 +10,9 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.mozhi.reader.core.acp.bookProfile
+import com.mozhi.reader.core.acp.bookRouteKey
+import com.mozhi.reader.core.acp.memoryRequiresApi
 import com.mozhi.reader.ai.client.AiClientException
 import com.mozhi.reader.core.retrieval.ReadingScope
 import com.mozhi.reader.core.retrieval.ReadingScopeResolver
@@ -29,11 +32,13 @@ import javax.inject.Singleton
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface MemoryConsolidationEntryPoint {
+    fun acpRepository(): com.mozhi.reader.core.acp.AcpRepository
     fun memoryConsolidator(): MemoryConsolidator
     fun rollingSummarizer(): RollingSummarizer
     fun chatDao(): ChatDao
     fun libraryRepository(): LibraryRepository
     fun readerSettingsRepository(): ReaderSettingsRepository
+    fun bookEmbeddingSettings(): com.mozhi.reader.core.datastore.BookEmbeddingSettingsStore
 }
 
 class MemoryConsolidationWorker(
@@ -53,8 +58,18 @@ class MemoryConsolidationWorker(
         // A background summary is not a fresh user authorization to resend later chapters
         // during a reread. Defer to a later turn/close at the original reading frontier.
         val conversation = entryPoint.chatDao().getConversation(conversationId) ?: return Result.success()
+        val marker = inputData.getString(KEY_ACP)
+        val receiver = marker?.let { runCatching { kotlinx.serialization.json.Json.decodeFromString(com.mozhi.reader.core.acp.AcpBookRouteKey.serializer(),it) }.getOrNull() }
+        if (marker != null && receiver == null) return Result.success()
         val book = conversation.bookId?.let { entryPoint.libraryRepository().getBook(it) }
-        if (book != null && entryPoint.readerSettingsRepository().companionSpoilerProtectionEnabled.first()) {
+        var requireApi = inputData.getBoolean(KEY_REQUIRE_API, false)
+        if (book != null) {
+            val current = entryPoint.acpRepository().load()
+            requireApi = current.memoryRequiresApi(book.id, requireApi)
+            if ((requireApi && receiver != null) || (receiver == null && current.bookProfile(book.id) != null) ||
+                (receiver != null && current.bookRouteKey(book.id) != receiver)) return Result.success()
+        }
+        if (book != null && (receiver != null || entryPoint.readerSettingsRepository().companionSpoilerProtectionEnabled.first())) {
             val scope = ReadingScopeResolver.forLiveReader(true, book)
             val users = entryPoint.chatDao().getMessages(conversationId).filter { it.role == "user" }
             val outside = users.any { user ->
@@ -66,12 +81,13 @@ class MemoryConsolidationWorker(
         }
         // 固化在前、提要在后：固化推进的水位会让提要把已成为长期记忆的那段丢掉，
         // 否则同一段内容会既在记忆里又在提要里重复占用上下文。
-        val outcome = entryPoint.memoryConsolidator().consolidateAvailable(
+        val embeddingAllowed = receiver == null || (book != null && entryPoint.bookEmbeddingSettings().isEnabled(book.id))
+        val outcome = if (!embeddingAllowed) MemoryConsolidationOutcome.NotReady else entryPoint.memoryConsolidator().consolidateAvailable(
             conversationId = conversationId,
-            forceOnClose = inputData.getBoolean(KEY_FORCE_ON_CLOSE, false)
+            forceOnClose = inputData.getBoolean(KEY_FORCE_ON_CLOSE, false), expectedAcp = receiver, requireApi = requireApi
         )
         // 提要是纯增益：它失败不该让固化的成功结果变成 retry。
-        runCatching { entryPoint.rollingSummarizer().refresh(conversationId) }
+        runCatching { entryPoint.rollingSummarizer().refresh(conversationId,receiver,requireApi) }
         return when (outcome) {
             is MemoryConsolidationOutcome.Completed,
             MemoryConsolidationOutcome.NotReady,
@@ -89,7 +105,11 @@ class MemoryConsolidationWorker(
         private const val KEY_CONVERSATION_ID = "conversation_id"
         private const val KEY_FORCE_ON_CLOSE = "force_on_close"
 
-        fun enqueue(context: Context, conversationId: Long, forceOnClose: Boolean) {
+        private const val KEY_ACP = "expected_acp_receiver"
+        private const val KEY_REQUIRE_API = "require_api_receiver"
+
+        fun enqueue(context: Context, conversationId: Long, forceOnClose: Boolean,
+            receiver: com.mozhi.reader.core.acp.AcpBookRouteKey? = null, requireApi: Boolean = false) {
             WorkManager.getInstance(context).enqueueUniqueWork(
                 "memory-consolidation-$conversationId",
                 ExistingWorkPolicy.APPEND_OR_REPLACE,
@@ -97,7 +117,9 @@ class MemoryConsolidationWorker(
                     .setInputData(
                         workDataOf(
                             KEY_CONVERSATION_ID to conversationId,
-                            KEY_FORCE_ON_CLOSE to forceOnClose
+                            KEY_FORCE_ON_CLOSE to forceOnClose,
+                            KEY_REQUIRE_API to requireApi,
+                            KEY_ACP to receiver?.let { kotlinx.serialization.json.Json.encodeToString(com.mozhi.reader.core.acp.AcpBookRouteKey.serializer(),it) }
                         )
                     )
                     .setConstraints(
@@ -116,11 +138,11 @@ class MemoryConsolidationWorker(
 class MemoryConsolidationScheduler @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
-    fun afterTurn(conversationId: Long) {
-        MemoryConsolidationWorker.enqueue(context, conversationId, forceOnClose = false)
+    fun afterTurn(conversationId: Long, receiver: com.mozhi.reader.core.acp.AcpBookRouteKey? = null, requireApi: Boolean = false) {
+        MemoryConsolidationWorker.enqueue(context,conversationId,false,receiver,requireApi)
     }
 
-    fun onConversationClosed(conversationId: Long) {
-        MemoryConsolidationWorker.enqueue(context, conversationId, forceOnClose = true)
+    fun onConversationClosed(conversationId: Long, receiver: com.mozhi.reader.core.acp.AcpBookRouteKey? = null, requireApi: Boolean = false) {
+        MemoryConsolidationWorker.enqueue(context,conversationId,true,receiver,requireApi)
     }
 }

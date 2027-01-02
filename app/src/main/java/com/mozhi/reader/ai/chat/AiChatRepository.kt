@@ -199,6 +199,50 @@ class AiChatRepository @Inject constructor(
         }
     }
 
+    /** Native tools and human reply are committed together. Only the local tool rows contain media paths. */
+    internal suspend fun appendCompanionTools(conversation: Long, userId: Long, reply: String, round: String,
+        reasoning: String?, receipts: List<com.mozhi.reader.ai.acp.AcpHostReceipt>, validate: () -> Unit): MessageEntity =
+        database.withTransaction {
+            validate()
+            val history = chatDao.getMessages(conversation)
+            val user = history.lastOrNull { it.role == "user" }
+            require(user?.id == userId)
+            history.firstOrNull { it.clientRoundId == round }?.let { return@withTransaction it }
+            val now = System.currentTimeMillis()
+            val calls = com.mozhi.reader.ai.client.AiJson.encodeToString(
+                kotlinx.serialization.builtins.ListSerializer(com.mozhi.reader.ai.client.ToolCall.serializer()), receipts.map { it.call })
+            val shown = MessageEntity(conversationId = conversation, role = "assistant", clientRoundId = round,
+                content = reply, reasoningContent = reasoning?.takeIf(String::isNotBlank), toolCallsJson = calls, createdAt = now)
+            val id = chatDao.insertMessage(shown)
+            for (item in receipts) chatDao.insertMessage(MessageEntity(conversationId = conversation,
+                role = "tool", toolCallId = item.call.id, content = item.result, createdAt = now))
+            chatDao.touchConversation(conversation, now)
+            validate()
+            shown.copy(id = id)
+        }
+
+    /** Persist a host-validated ACP shelf preview and its visible reply atomically.
+     * This never applies the proposal; the existing local confirmation owns that transition. */
+    internal suspend fun appendLibraryPreview(conversation: Long, userId: Long,
+        scopes: List<com.mozhi.reader.ai.companion.LibraryBookScope>, encoded: String, reply: String, validate: () -> Unit): MessageEntity = database.withTransaction {
+        validate()
+        require(LibraryBookScopes.decode(requireNotNull(chatDao.getConversation(conversation)?.bookScopesJson)) == scopes)
+        val history = chatDao.getMessages(conversation)
+        require(history.lastOrNull { it.role == "user" }?.id == userId)
+        val marker = "acp-shelf-preview:" + userId
+        val previous = history.firstOrNull { it.clientRoundId == marker && it.role == "assistant" }
+        if (previous != null) return@withTransaction previous
+        require(com.mozhi.reader.ai.companion.LibraryOrganizationPlans.decode(encoded)?.status == "PENDING")
+        val now = System.currentTimeMillis()
+        chatDao.insertMessage(MessageEntity(conversationId = conversation, role = "tool", content = encoded, createdAt = now))
+        val shown = MessageEntity(conversationId = conversation, role = "assistant", clientRoundId = marker,
+            content = reply, createdAt = now)
+        val id = chatDao.insertMessage(shown)
+        chatDao.touchConversation(conversation, now)
+        validate()
+        shown.copy(id = id)
+    }
+
     /**
      * 编辑用户消息等价于 AI 客户端常见的「编辑并重发」：保留该条、删除其后全部管道，
      * 调用方随后重新跑 Agent。编辑 assistant 只替换正文，不擅自改动后续对话。

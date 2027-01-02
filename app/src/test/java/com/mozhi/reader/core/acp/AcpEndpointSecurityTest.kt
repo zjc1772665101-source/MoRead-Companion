@@ -8,6 +8,7 @@ class AcpEndpointSecurityTest {
         val directory = java.nio.file.Files.createTempDirectory("acp-route-test").toFile()
         val context = io.mockk.mockk<android.content.Context>()
         io.mockk.every { context.noBackupFilesDir } returns directory
+        io.mockk.every { context.getSharedPreferences(any(), any()) } returns io.mockk.mockk(relaxed = true)
         val repo = AcpRepository(context, io.mockk.mockk(relaxed = true))
         val connection = AcpConnectionConfig("c", "First", "https://example.com/old")
         val a = AcpAgentProfile("p", "c", "Reader", "reader")

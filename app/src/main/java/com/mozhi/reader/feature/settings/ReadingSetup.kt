@@ -33,7 +33,7 @@ internal fun SettingsUiState.firstReadingModel() = models.singleOrNull { model -
         provider.id == model.providerId && ProviderProtocolPolicy.isSupported(provider, model)
     }
 }?.takeIf {
-    isLoaded && !autonomy.anyAnnotationEnabled &&
+    isLoaded && taskSources.bound.isEmpty() && !autonomy.anyAnnotationEnabled &&
         listOf(ModelRole.CHAT, ModelRole.CHEAP, ModelRole.PROACTIVE_ANNOTATION).none { role -> role in assignments }
 }
 

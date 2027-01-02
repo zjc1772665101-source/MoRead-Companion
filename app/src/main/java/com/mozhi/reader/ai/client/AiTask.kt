@@ -70,7 +70,10 @@ enum class AiTask(val role: ModelRole, val title: Int) {
         }
 
         internal fun restoreSettings(context: Context, data: JsonObject?) {
-            val edit = MAP.preferences(context).edit()
+            val preferences = MAP.preferences(context)
+            val edit = preferences.edit()
+            // A restored library is not consent to send any task to this device’s ACP endpoint.
+            preferences.all.keys.filter { it.startsWith(AcpTaskRoutes.PREFIX) }.forEach { edit.remove(it) }
             entries.forEach { task ->
                 val key = "${task.name}.model"
                 val model = data?.primitiveOrNull(key)?.long

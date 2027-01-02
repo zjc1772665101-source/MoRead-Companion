@@ -124,7 +124,7 @@ class ImageConsistencyRepository @Inject constructor(
                 require(tags.isNotBlank() && tags.none { it in '\u3400'..'\u9FFF' })
                 return look.copy(tags = tags)
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { }
+            catch (_: com.mozhi.reader.ai.client.AiClientException.NotConfigured) { /* only try an unassigned role */ }
         }
         error("无法生成英文外貌标签，请配置对话模型或手动填写 NovelAI 标签")
     }
@@ -144,7 +144,7 @@ class ImageConsistencyRepository @Inject constructor(
             if (picked.isNotBlank()) { passages[chapter.chapterIndex] = picked; remaining -= picked.length }
         }
         require(passages.isNotEmpty()) { "已读内容中没有找到这个人物的原文，请手动填写外貌" }
-        val model = try { clients.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.LOOK) } catch (_: Exception) { clients.forRole(ModelRole.CHAT, com.mozhi.reader.ai.client.AiTask.LOOK) }
+        val model = try { clients.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.LOOK) } catch (_: com.mozhi.reader.ai.client.AiClientException.NotConfigured) { clients.forRole(ModelRole.CHAT, com.mozhi.reader.ai.client.AiTask.LOOK) }
         val response = model.client.chat(listOf(ChatMessage(ChatRole.SYSTEM,
             "Extract ONLY explicit physical appearance of the named character. Return JSON {natural: concise description, tags: English comma-separated appearance tags, attributes:[{label,value,chapterIndex,quote}]}. " +
                 "Each quote must be an exact verbatim substring of its supplied chapter. Do not infer ethnicity, age, clothing or colors. Omit unknown facts. Chapter indices are zero based."),
@@ -189,7 +189,7 @@ class ImageConsistencyRepository @Inject constructor(
                 shot = ShotParser.parse(response, allowed)
                 break
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { /* Keep original scene if both chat routes are unavailable. */ }
+            catch (_: com.mozhi.reader.ai.client.AiClientException.NotConfigured) { /* Keep the original only if no model is assigned. */ }
         }
         val selected = (castKeys ?: shot.cast).filter { it in allowed }.distinct()
         val cast = selected.mapNotNull { key ->

@@ -47,12 +47,14 @@ internal fun AcpConfigOptionsSheet(
     updating: Boolean,
     errorText: String?,
     onDismiss: () -> Unit,
-    onSelect: (AcpConfigOption, String) -> Unit
+    onSelect: (AcpConfigOption, String) -> Unit,
+    onReset: (() -> Unit)? = null
 ) {
     MoReadBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val enabled = canChange && !loading && !updating
             Text(title, style = MaterialTheme.typography.titleLarge)
+            if (onReset != null) Text(stringResource(R.string.acp_config_local_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (options.isEmpty() && !loading) Text(stringResource(R.string.acp_no_config))
             if (loading || updating) LinearProgressIndicator(Modifier.fillMaxWidth())
             errorText?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -90,6 +92,9 @@ internal fun AcpConfigOptionsSheet(
                         }
                     }
                 }
+            }
+            if (onReset != null) TextButton(enabled = enabled, onClick = onReset) {
+                Text(stringResource(R.string.acp_reset_local_config))
             }
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.acp_close)) }
         }

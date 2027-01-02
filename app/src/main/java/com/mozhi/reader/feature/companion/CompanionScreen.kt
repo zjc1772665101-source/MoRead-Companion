@@ -92,14 +92,6 @@ fun CompanionScreen(
                     IconButton(onClick = onCreatePersona) { Icon(Icons.Outlined.Add, "新建角色") }
                 }
             }
-            item {
-                Surface(onClick = onOpenAcpChat, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(stringResource(R.string.acp_chat), style = MaterialTheme.typography.titleMedium)
-                        Text(stringResource(R.string.acp_settings_summary), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
             if (!state.longTermMemoryEnabled && state.personas.isNotEmpty()) {
                 item {
                     Text(

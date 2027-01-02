@@ -143,7 +143,8 @@ class MemoryConsolidator @Inject constructor(
 ) {
     suspend fun consolidateAvailable(
         conversationId: Long,
-        forceOnClose: Boolean = false
+        forceOnClose: Boolean = false,
+        expectedAcp: com.mozhi.reader.core.acp.AcpBookRouteKey? = null, requireApi: Boolean = false
     ): MemoryConsolidationOutcome {
         val memorySettings = settingsRepository.companionMemorySettings.first()
         if (!memorySettings.longTermEnabled) {
@@ -165,7 +166,8 @@ class MemoryConsolidator @Inject constructor(
         ) ?: return MemoryConsolidationOutcome.NotReady
 
         val cheap = try {
-            clientFactory.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.MEMORY)
+            if (expectedAcp == null) clientFactory.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.MEMORY, requireApi = requireApi)
+            else clientFactory.forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.MEMORY, expectedAcp)
         } catch (error: Throwable) {
             if (error.isConfigurationIssue()) {
                 return MemoryConsolidationOutcome.Skipped(error.message.orEmpty())

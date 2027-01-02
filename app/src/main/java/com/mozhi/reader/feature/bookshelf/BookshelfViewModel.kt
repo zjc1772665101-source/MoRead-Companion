@@ -54,7 +54,8 @@ data class BookshelfUiState(
     val readSpans: Map<Long, BookReadSpan> = emptyMap(),
     val isImporting: Boolean = false,
     val selectionActive: Boolean = false,
-    val selectedBookIds: Set<Long> = emptySet()
+    val selectedBookIds: Set<Long> = emptySet(),
+    val loadingShelf: Boolean = false
 ) {
     val isSelectionMode: Boolean get() = selectionActive
     val selectedCount: Int get() = selectedBookIds.size
@@ -188,7 +189,7 @@ class BookshelfViewModel @Inject constructor(
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Lazily,
-        initialValue = BookshelfUiState()
+        initialValue = BookshelfUiState(loadingShelf = true)
     )
 
     init {

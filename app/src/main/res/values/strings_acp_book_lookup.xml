@@ -2,13 +2,13 @@
 <resources>
     <string name="acp_book_lookup_allow">允许回查本书</string>
     <string name="acp_book_lookup_revoke">关闭本书回查</string>
-    <string name="acp_book_lookup_detail">此 Agent 可以查已读原文和整理好的前情。回查不含笔记、其他书或未读内容。</string>
+    <string name="acp_book_lookup_detail">开启后，此 Agent 可查已读原文和整理好的前情。回查不含笔记、其他书或未读内容。</string>
     <string name="acp_book_lookup_pending">已允许回查；下次提问时检查连接是否支持。</string>
     <string name="acp_book_lookup_supported">本次连接已提供本书回查工具。</string>
-    <string name="acp_book_lookup_unsupported">当前连接仅支持随提问提供上下文，不支持主动回查。</string>
+    <string name="acp_book_lookup_unsupported">可由墨知代查已授权的内容。</string>
     <string name="acp_companion_remote_config">远端模型与参数</string>
     <string name="acp_companion_boolean_summary">%1$s（%2$s）</string>
-    <string name="acp_library_context_mode">跨书 ACP 仅传递重点书已读范围内的证据，不执行书架整理。</string>
+    <string name="acp_library_context_mode">只用所选书籍已读范围内的内容。书架整理先给预览，确认后才生效。</string>
     <string name="acp_library_route_changed">ACP 连接或书库伴读引擎已变更，本轮已中止。</string>
     <string name="acp_library_scope_changed">书籍来源或已读范围已变更，本轮已中止。</string>
     <string name="acp_library_no_question">当前书库话题没有符合条件的提问。</string>
@@ -20,4 +20,21 @@
     <string name="acp_test_handshake_ready">协议握手成功（版本 %1$d）</string>
     <string name="acp_test_session_ready">会话就绪：%1$s</string>
     <string name="acp_test_book_lookup">支持书内动态回查：%1$s</string>
+    <string name="ai_services_connection_hint">连接模型供应商或 ACP 智能体，选择阅读时使用的模型。</string>
+    <string name="companion_engine_title">共读引擎</string>
+    <string name="companion_engine_acp_badge">ACP</string>
+    <string name="acp_saved_config_unavailable">指定的模型或思考强度未获远端确认，已停止继续发送内容。请在顶部模型设置中重选，或清除本地覆盖后重试。</string>
+    <string name="acp_reset_local_config">清除本地参数覆盖，跟随默认</string>
+    <string name="acp_book_chat_only">仅改变本书对话；段评、前情整理等仍按各自的 AI 服务设置。</string>
+    <string name="acp_book_api_unavailable">本书指定的 API 模型已不可用，请从顶部重选。</string>
+    <string name="acp_choose_api_model">直接使用 API 模型</string>
+    <string name="ai_add_service">添加 AI 服务</string>
+    <string name="ai_add_api_title">使用 API 模型</string>
+    <string name="ai_add_api_body">配置模型供应商，由墨知管理请求。</string>
+    <string name="ai_add_agent_title">连接已有智能体</string>
+    <string name="ai_add_agent_body">使用你已有的 Codex 等支持 ACP 的智能体。</string>
+    <string name="ai_companion_adopt_hint">设为日常伴读后，主对话使用此智能体的默认模型与强度；跟随主对话的任务也会随之切换，独立分工不变。不会开启新的自动任务或发送书籍内容。</string>
+    <string name="ai_companion_adopt">设为日常伴读</string>
+    <string name="ai_companion_keep">仅保存连接</string>
+    <string name="acp_config_local_hint">此处保存下次请求使用的参数，发送前会由当前智能体确认模型与思考强度。</string>
 </resources>

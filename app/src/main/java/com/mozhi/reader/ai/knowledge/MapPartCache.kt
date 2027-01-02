@@ -10,7 +10,7 @@ internal class MapPartCache(root: File, plan: KnowledgeGenerationPlan) {
     private val source = plan.source
     private val folder = File(root, "story-parts/${source.bookId}/${source.chapterIndex}")
     private val identity = ChapterKnowledgeCodec.hash(listOf(source.revision, source.chapterTitle,
-        source.bookTitle, ChapterKnowledgeCodec.PROMPT_VERSION, plan.model?.provider?.id,
+        source.bookTitle, ChapterKnowledgeCodec.PROMPT_VERSION, plan.model?.let { it.provider?.id ?: it.sourceIdentity },
         plan.model?.provider?.baseUrl, plan.modelLabel, plan.model?.options).joinToString("|"))
     private fun file(part: KnowledgePart) = File(folder, "${part.start}.json")
     private fun key(part: KnowledgePart) = ChapterKnowledgeCodec.hash("$identity|${part.start}|${part.text}")

@@ -61,7 +61,8 @@ class ReplySuggestionService @Inject constructor(
         personaName: String,
         bookTitle: String,
         history: List<MessageEntity>,
-        readingGuard: ReadingTurnGuard? = null
+        readingGuard: ReadingTurnGuard? = null,
+        expectedAcp: com.mozhi.reader.core.acp.AcpBookRouteKey? = null, requireApi: Boolean = false
     ): List<String> {
         readingGuard?.validate()
         val recent = (readingGuard?.let { ReadingTurnHistory.filter(history, it.frozen) } ?: history)
@@ -70,7 +71,8 @@ class ReplySuggestionService @Inject constructor(
             .takeLast(HISTORY_WINDOW)
         if (recent.isEmpty() || recent.last().role != ChatRole.ASSISTANT.wire) return emptyList()
 
-        val resolved = resolveClient() ?: return emptyList()
+        val resolved = if (expectedAcp == null) resolveClient(requireApi) ?: return emptyList()
+            else clientFactory.forRole(ModelRole.SUGGESTION, com.mozhi.reader.ai.client.AiTask.SUGGEST, expectedAcp)
         val transcript = buildString {
             recent.forEach { message ->
                 append(if (message.role == ChatRole.USER.wire) "用户" else personaName.ifBlank { "AI" })
@@ -108,9 +110,9 @@ class ReplySuggestionService @Inject constructor(
     }
 
     /** SUGGESTION → CHEAP → CHAT 逐级回落；仅在「未配置」时继续尝试下一级。 */
-    private suspend fun resolveClient() = FALLBACK_ROLES.firstNotNullOfOrNull { role ->
+    private suspend fun resolveClient(requireApi: Boolean) = FALLBACK_ROLES.firstNotNullOfOrNull { role ->
         try {
-            clientFactory.forRole(role, com.mozhi.reader.ai.client.AiTask.SUGGEST)
+            clientFactory.forRole(role, com.mozhi.reader.ai.client.AiTask.SUGGEST, requireApi = requireApi)
         } catch (error: AiClientException.NotConfigured) {
             null
         } catch (error: AiClientException.MissingKey) {

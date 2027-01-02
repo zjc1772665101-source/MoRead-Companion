@@ -12,6 +12,7 @@ import com.mozhi.reader.core.importer.ScannedBookFile
 import com.mozhi.reader.core.library.LibraryRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -26,7 +27,8 @@ data class ImportPickerState(
     val selected: Set<Uri> = emptySet(),
     val createGroupsFromFolders: Boolean = true,
     val searchQuery: String = "",
-    val error: UiText? = null
+    val error: UiText? = null,
+    val queueFailed: Boolean = false
 ) {
     val visibleFiles: List<ScannedBookFile>
         get() = files.filter { file ->
@@ -61,17 +63,17 @@ class ImportPickerViewModel @Inject constructor(
 
     private fun scan(treeUri: Uri) {
         viewModelScope.launch {
-            val existingTitles = libraryRepository.observeBooks().first()
-                .map { it.title.trim() }
-                .toSet()
-            val files = runCatching { folderScanner.scan(treeUri) }
-                .getOrElse { error ->
-                    _uiState.value = ImportPickerState(
-                        scanning = false,
-                        error = error.message?.let(UiText::raw) ?: UiText.of(R.string.import_folder_failed)
-                    )
-                    return@launch
-                }
+            val existingTitles: Set<String>
+            val files: List<ScannedBookFile>
+            try {
+                existingTitles = libraryRepository.observeBooks().first().map { it.title.trim() }.toSet()
+                files = folderScanner.scan(treeUri)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _uiState.value = ImportPickerState(scanning = false, error = UiText.of(R.string.import_folder_failed))
+                return@launch
+            }
             val imported = files
                 .filter { FolderScanner.looksImported(it.name, existingTitles) }
                 .map(ScannedBookFile::uri)
@@ -116,6 +118,12 @@ class ImportPickerViewModel @Inject constructor(
         )
     }
 
+    fun keepVisibleSelection() {
+        val current = _uiState.value
+        val visible = current.visibleFiles.mapTo(mutableSetOf(), ScannedBookFile::uri)
+        _uiState.value = current.copy(selected = current.selected.intersect(visible))
+    }
+
     fun setSearchQuery(query: String) {
         _uiState.value = _uiState.value.copy(searchQuery = query)
     }
@@ -136,8 +144,17 @@ class ImportPickerViewModel @Inject constructor(
         } else {
             emptyMap()
         }
-        batchImportScheduler.enqueue(selected, groupPathsByUri = groupPaths)
-        return selected.size
+        if (selected.isEmpty()) return 0
+        return try {
+            batchImportScheduler.enqueue(selected, groupPathsByUri = groupPaths)
+            _uiState.value = _uiState.value.copy(queueFailed = false)
+            selected.size
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            _uiState.value = _uiState.value.copy(queueFailed = true)
+            0
+        }
     }
 
     companion object {

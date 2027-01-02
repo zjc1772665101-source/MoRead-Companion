@@ -23,7 +23,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.ui.res.stringResource
+import com.mozhi.reader.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.SpanStyle
@@ -42,7 +46,7 @@ fun ReaderSearchSheet(
     onQueryChange: (String) -> Unit,
     onHitClick: (BookSearchHit) -> Unit
 ) {
-    val listState = rememberLazyListState()
+    val listState = key(state.query.trim()) { rememberLazyListState() }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -54,7 +58,7 @@ fun ReaderSearchSheet(
         OutlinedTextField(
             value = state.query,
             onValueChange = onQueryChange,
-            placeholder = { Text("搜索本书内容…") },
+            placeholder = { Text(stringResource(R.string.readux_search_hint)) },
             singleLine = true,
             leadingIcon = {
                 Icon(Icons.Outlined.Search, contentDescription = null, tint = palette.muted)
@@ -64,7 +68,7 @@ fun ReaderSearchSheet(
                     IconButton(onClick = { onQueryChange("") }) {
                         Icon(
                             Icons.Outlined.Close,
-                            contentDescription = "清空",
+                            contentDescription = stringResource(R.string.readux_clear_search),
                             tint = palette.muted,
                             modifier = Modifier.size(18.dp)
                         )
@@ -91,15 +95,21 @@ fun ReaderSearchSheet(
             }
             Text(
                 text = when {
-                    state.isSearching -> "正在搜索…已找到 ${state.hits.size} 处"
-                    state.completed && state.hits.isEmpty() -> "没有找到「${state.query.trim()}」"
-                    state.completed -> "共 ${state.hits.size} 处结果"
-                    else -> "输入关键词开始搜索"
+                    state.isSearching -> stringResource(R.string.readux_search_running, state.hits.size)
+                    state.incomplete && state.hits.isEmpty() -> stringResource(R.string.readux_search_failed)
+                    state.incomplete -> stringResource(R.string.readux_search_partial, state.hits.size)
+                    state.limited -> stringResource(R.string.readux_search_limited, state.hits.size)
+                    state.completed && state.hits.isEmpty() -> stringResource(R.string.readux_search_none, state.query.trim())
+                    state.completed -> stringResource(R.string.readux_search_count, state.hits.size)
+                    else -> stringResource(R.string.readux_search_prompt)
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.muted,
-                modifier = Modifier.padding(start = if (state.isSearching) 6.dp else 0.dp)
+                modifier = Modifier.weight(1f).padding(start = if (state.isSearching) 6.dp else 0.dp)
             )
+            if (state.incomplete && !state.isSearching) {
+                TextButton(onClick = { onQueryChange(state.query) }) { Text(stringResource(R.string.readux_search_retry)) }
+            }
         }
 
         LazyColumn(
@@ -119,8 +129,8 @@ fun ReaderSearchSheet(
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                         Text(
-                            text = "第 ${hit.chapterIndex + 1} 章" +
-                                hit.chapterTitle.takeIf(String::isNotBlank)?.let { "「$it」" }.orEmpty(),
+                            text = if (hit.chapterTitle.isBlank()) stringResource(R.string.readux_chapter_number, hit.chapterIndex + 1)
+                                else stringResource(R.string.readux_chapter_title, hit.chapterIndex + 1, hit.chapterTitle),
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.accent,
                             maxLines = 1,

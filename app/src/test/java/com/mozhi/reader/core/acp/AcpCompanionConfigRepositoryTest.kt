@@ -19,6 +19,7 @@ class AcpCompanionConfigRepositoryTest {
     private fun repository(): AcpRepository {
         val context = mockk<Context>()
         every { context.noBackupFilesDir } returns folder.root
+        every { context.getSharedPreferences(any(), any()) } returns mockk(relaxed = true)
         return AcpRepository(context, mockk<ApiKeyStore>(relaxed = true))
     }
 
@@ -85,13 +86,15 @@ class AcpCompanionConfigRepositoryTest {
         assertNull(repo.load().bookConfigOverrides[1])
         assertNotNull(repo.load().bookConfigOverrides[2])
         repo.deleteProfile(one.id)
-        assertNull(repo.load().libraryCompanionProfileId)
+        assertEquals(one.id, repo.load().libraryCompanionProfileId)
+        assertNull(repo.load().libraryRouteKey())
         assertNull(repo.load().libraryConfigOverrides)
         assertNotNull(repo.load().bookConfigOverrides[2])
         repo.setLibraryCompanionProfile(two.id)
         repo.setLibraryConfigOverride(repo.load().libraryRouteKey()!!, toggle)
         repo.deleteConnection(bridge.id)
-        assertNull(repo.load().libraryCompanionProfileId)
+        assertEquals(two.id, repo.load().libraryCompanionProfileId)
+        assertNull(repo.load().libraryRouteKey())
         assertNull(repo.load().libraryConfigOverrides)
         assertTrue(repo.load().bookConfigOverrides.isEmpty())
         assertEquals(two.id, repo.load().bookCompanionProfiles[2])

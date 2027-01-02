@@ -26,12 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.ui.text.style.TextOverflow
 import com.mozhi.reader.feature.acp.AcpPermissionDialog
 import com.mozhi.reader.feature.acp.AcpConfigOptionsSheet
 import com.mozhi.reader.feature.acp.selectedSummary
@@ -87,7 +81,8 @@ fun CompanionChatScreen(
         sourceAnchorJson: String
     ) -> Unit = { _, _, _, _ -> },
     companionViewModel: ReaderCompanionViewModel = hiltViewModel(),
-    mediaViewModel: ReaderSelectionMediaViewModel = hiltViewModel()
+    mediaViewModel: ReaderSelectionMediaViewModel = hiltViewModel(),
+    onManageServices: (() -> Unit)? = null
 ) {
     CompanionChatPane(
         bookId = bookId,
@@ -95,7 +90,7 @@ fun CompanionChatScreen(
         companionViewModel = companionViewModel,
         mediaViewModel = mediaViewModel,
         onLocateInBook = onLocateInBook,
-        embedded = false
+        embedded = false, onManageServices = onManageServices
     )
 }
 
@@ -108,7 +103,7 @@ fun CompanionChatPane(
     companionViewModel: ReaderCompanionViewModel,
     mediaViewModel: ReaderSelectionMediaViewModel,
     onLocateInBook: (Int, Int, Int, String) -> Unit = { _, _, _, _ -> },
-    embedded: Boolean = true
+    embedded: Boolean = true, onManageServices: (() -> Unit)? = null
 ) {
     val onBack = onClose
     val state by companionViewModel.uiState.collectAsStateWithLifecycle()
@@ -125,7 +120,8 @@ fun CompanionChatPane(
             updating = !bookConfig?.updatingOptionIds.isNullOrEmpty(),
             errorText = bookConfig?.errorRes?.let { stringResource(it) },
             onDismiss = { showRemoteConfig = false },
-            onSelect = companionViewModel::updateBookAcpConfig
+            onSelect = companionViewModel::updateBookAcpConfig,
+            onReset = companionViewModel::resetBookAcpConfig
         )
     }
     val lookup by companionViewModel.bookLookupStatus.collectAsStateWithLifecycle()
@@ -333,8 +329,7 @@ fun CompanionChatPane(
     fun send() {
         val clean = input.trim()
         if ((clean.isEmpty() && pendingAttachments.isEmpty()) || state.isStreaming || state.isLoadingMessages ||
-            state.stoppedReply != null || !engine.ready || engine.changing || !engine.available ||
-            (acpSelected && pendingAttachments.isNotEmpty())) return
+            state.stoppedReply != null || !engine.ready || engine.changing || !engine.available) return
         scrollState.requestFollowLatest()
         companionViewModel.sendComposer(bookId, persona?.id, state.conversationId, sceneQuote)
     }
@@ -352,7 +347,7 @@ fun CompanionChatPane(
         isStreaming = state.isStreaming,
         spoilerProtectionEnabled = state.spoilerProtectionEnabled,
         multiBubbleEnabled = state.multiBubbleEnabled,
-        acpTextOnly = acpSelected,
+        limitToReadProgress = acpSelected,
         onPickImage = {
             pickerOwner = attachmentOwner
             imagePicker.launch(
@@ -567,7 +562,26 @@ fun CompanionChatPane(
                         companionViewModel.selectPersona(personaId)
                     },
                     onNewConversation = companionViewModel::newConversation,
-                    onShowConversations = { showConversations = true }
+                    onShowConversations = { showConversations = true },
+                    engineAction = {
+                        if (engine.profiles.isNotEmpty() || acpSelected || engine.apiModels.isNotEmpty() || engine.apiModelId != null || onManageServices != null) {
+                            CompanionBookEngineSelector(
+                                engine = engine, spoilerProtection = state.spoilerProtectionEnabled,
+                                enabled = !state.isStreaming && !state.preparingMessage && state.stoppedReply == null,
+                                palette = palette,
+                                onSelect = { companionViewModel.selectBookEngine(it) },
+                                onSelectApi = { companionViewModel.selectBookEngine(null, it) },
+                                onManageServices = onManageServices,
+                                lookupSupported = lookup?.takeIf { it.bookId == engine.book && it.route == engine.lookupRoute }?.available,
+                                onLookup = companionViewModel::setBookLookup,
+                                remoteConfigSummary = bookConfig?.options?.selectedSummary().orEmpty(),
+                                onOpenConfig = {
+                                    showRemoteConfig = true
+                                    companionViewModel.openBookAcpConfig()
+                                }
+                            )
+                        }
+                    }
                 )
                 }
 
@@ -643,20 +657,14 @@ fun CompanionChatPane(
                     companionViewModel.resumeSavedMessage(waiting, sceneQuote)
                 }) { Text(stringResource(R.string.chat_resume_saved)) }
             }
-            if (engine.profiles.isNotEmpty() || acpSelected) {
-                CompanionBookEngineSelector(
-                    engine = engine, spoilerProtection = state.spoilerProtectionEnabled,
-                    enabled = !state.isStreaming && !state.preparingMessage && state.stoppedReply == null,
-                    palette = palette, pendingAttachments = pendingAttachments.isNotEmpty(),
-                    onSelect = companionViewModel::selectBookEngine,
-                    lookupSupported = lookup?.takeIf { it.bookId == engine.book && it.route == engine.lookupRoute }?.available,
-                    onLookup = companionViewModel::setBookLookup,
-                    remoteConfigSummary = bookConfig?.options?.selectedSummary().orEmpty(),
-                    onOpenConfig = {
-                        showRemoteConfig = true
-                        companionViewModel.openBookAcpConfig()
-                    }
-                )
+            val composerIssue = when {
+                engine.ready && engine.apiModelId != null && !engine.available -> R.string.acp_book_api_unavailable
+                acpSelected && engine.ready && engine.configRoute == null -> R.string.acp_book_profile_unavailable
+                else -> null
+            }
+            if (composerIssue != null) {
+                Text(stringResource(composerIssue), style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
             }
             CompanionComposer(
                 input = input,
@@ -674,7 +682,7 @@ fun CompanionChatPane(
                 onStop = companionViewModel::stop,
                 enabled = persona != null && !state.preparingMessage && !state.isLoadingMessages &&
                     state.stoppedReply == null && engine.ready && !engine.changing && engine.available &&
-                    (!acpSelected || pendingAttachments.isEmpty())
+                    (!acpSelected || engine.configRoute != null)
             )
         }
         }
@@ -746,8 +754,8 @@ fun CompanionChatPane(
     }
 }
 
-/** 浮动顶部按钮行的高度（44dp 按钮 + 上下 8dp），列表据此留出顶部空间。 */
-private val CHAT_FLOATING_HEADER_HEIGHT = 60.dp
+/** 浮动顶部按钮行的高度（最大 48dp 按钮 + 上下 8dp），列表据此留出顶部空间。 */
+private val CHAT_FLOATING_HEADER_HEIGHT = 64.dp
 
 /** A per-book choice in the existing conversation; the configured ACP endpoint receives only
  * the context assembled for this turn. No secondary chat or silent fallback is created. */
@@ -757,75 +765,29 @@ internal fun CompanionBookEngineSelector(
     spoilerProtection: Boolean,
     enabled: Boolean,
     palette: ReaderPalette,
-    pendingAttachments: Boolean,
     onSelect: (String?) -> Unit,
+    onSelectApi: (Long) -> Unit,
+    onManageServices: (() -> Unit)? = null,
     lookupSupported: Boolean? = null,
     onLookup: (ReaderCompanionViewModel.BookEngine, Boolean) -> Unit,
     remoteConfigSummary: String = "",
     onOpenConfig: () -> Unit = {}
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    val current = when {
-        engine.profileId == null -> stringResource(R.string.acp_book_standard)
-        engine.selected != null -> stringResource(R.string.acp_book_agent_name, engine.selected!!.name)
-        else -> stringResource(R.string.acp_book_profile_unavailable)
-    }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
-        Box {
-            TextButton(
-                onClick = { expanded = true },
-                enabled = enabled && engine.ready && !engine.changing
-            ) {
-                Text(stringResource(R.string.acp_book_engine_label, current),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 236.dp))
-                Icon(Icons.Outlined.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
-            }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.widthIn(max = 304.dp)) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.acp_book_standard)) },
-                    leadingIcon = { if (engine.profileId == null) Icon(Icons.Outlined.Check, null) },
-                    onClick = { expanded = false; if (engine.profileId != null) onSelect(null) }
-                )
-                engine.profiles.forEach { profile ->
-                    DropdownMenuItem(
-                        text = {
-                            Column {
-                                Text(stringResource(R.string.acp_book_agent_name, profile.name), style = MaterialTheme.typography.bodyMedium)
-                                Text(stringResource(R.string.acp_book_context_mode), style = MaterialTheme.typography.bodySmall)
-                            }
-                        },
-                        leadingIcon = { if (profile.id == engine.profileId) Icon(Icons.Outlined.Check, null) },
-                        onClick = { expanded = false; if (profile.id != engine.profileId) onSelect(profile.id) }
-                    )
-                }
-                if (engine.profileId != null && engine.selected != null) DropdownMenuItem(
-                    text = { Text(stringResource(R.string.acp_companion_remote_config)) },
-                    onClick = { expanded = false; onOpenConfig() }
-                )
-                if (engine.lookupRoute != null) DropdownMenuItem(
-                    text = { Column {
-                        Text(stringResource(if (engine.lookupAllowed) R.string.acp_book_lookup_revoke else R.string.acp_book_lookup_allow))
-                        Text(stringResource(R.string.acp_book_lookup_detail), style = MaterialTheme.typography.bodySmall)
-                    } },
-                    onClick = { expanded = false; onLookup(engine, !engine.lookupAllowed) }
-                )
-            }
-        }
-        if (engine.profileId != null) {
-            Text(stringResource(when {
-                !engine.lookupAllowed -> if (spoilerProtection) R.string.acp_book_context_mode else R.string.acp_book_whole_scope
-                lookupSupported == true -> R.string.acp_book_lookup_supported
-                lookupSupported == false -> R.string.acp_book_lookup_unsupported
-                else -> R.string.acp_book_lookup_pending
-            }),
-                style = MaterialTheme.typography.labelSmall, color = palette.muted,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
-            Text(remoteConfigSummary.ifBlank { stringResource(R.string.acp_book_model_default) }, style = MaterialTheme.typography.labelSmall,
-                color = palette.muted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
-            if (pendingAttachments) Text(stringResource(R.string.acp_book_remove_attachments),
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
-        }
-    }
+    CompanionEnginePicker(
+        profileId = engine.profileId, profiles = engine.profiles, connectionNames = engine.connectionNames, followsGlobal = engine.followsGlobal, routeAvailable = engine.configRoute != null, enabled = enabled && engine.ready && !engine.changing,
+        palette = palette, onSelect = onSelect, configSummary = remoteConfigSummary,
+        apiModelId = engine.apiModelId, apiModels = engine.apiModels, globalSourceName = engine.globalSourceName,
+        onSelectApi = onSelectApi, bookChatOnly = true, onManageServices = onManageServices,
+        onOpenConfig = onOpenConfig.takeIf { engine.configRoute != null },
+        scopeHint = stringResource(if (spoilerProtection) R.string.acp_book_context_mode else R.string.acp_book_whole_scope),
+        lookupStatus = if (engine.lookupAllowed) stringResource(when (lookupSupported) {
+            true -> R.string.acp_book_lookup_supported
+            false -> R.string.acp_book_lookup_unsupported
+            null -> R.string.acp_book_lookup_pending
+        }) else null,
+        lookupAction = engine.lookupRoute?.let {
+            stringResource(if (engine.lookupAllowed) R.string.acp_book_lookup_revoke else R.string.acp_book_lookup_allow)
+        },
+        onLookup = { onLookup(engine, !engine.lookupAllowed) }
+    )
 }

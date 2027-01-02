@@ -98,7 +98,8 @@ internal class SavePlotSummaryTool(
     private val conversationId: Long?,
     private val getBook: suspend () -> BookEntity?,
     private val notes: NoteRepository,
-    private val readingScope: ReadingScope
+    private val readingScope: ReadingScope,
+    private val protectPriorCoverage: Boolean = false
 ) : AgentTool {
     override val displayName: String = "保存剧情梗概"
 
@@ -161,6 +162,9 @@ internal class SavePlotSummaryTool(
                 ToolResult.Success("第 $fromChapter-$toChapter 章剧情梗概已保存（编号 $noteId），可在书籍详情的「剧情梗概与笔记」中回顾。")
             }
             is NoteWriteTarget.Update -> {
+                if (protectPriorCoverage && (target.note.sourceScopeChapterIndex ?: target.note.relatedChapterIndex)?.let { chapter ->
+                    !readingScope.allowsPosition(chapter,target.note.sourceScopeCharOffset ?: target.note.relatedCharOffset ?: Int.MAX_VALUE)
+                } == true) return ToolResult.Failure("PREVIOUS_SCOPE_AHEAD","The existing recap covers a later reading position and was not replaced.")
                 val previousTo = target.note.relatedChapterIndex?.plus(1)
                 val before = target.note.contentMarkdown.length
                 notes.updateContentAndPosition(

@@ -344,6 +344,9 @@ class ReaderLiveAnnotationUiTest {
         current.assertTextEquals("再补 8 条")
         next.assertTextEquals("本章＋下章").performClick()
         openPanel()
+        compose.onNodeWithText("完整夹批").assertDoesNotExist()
+        compose.onNodeWithText("自定义（提前 3 章）").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("reader-annotation-global").performScrollTo().performClick()
         compose.onNodeWithText("完整夹批").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("自定义（提前 3 章）").performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("本章＋下章") and isSelectable())
@@ -364,7 +367,7 @@ class ReaderLiveAnnotationUiTest {
         compose.onNodeWithText("整章一次").performScrollTo().assertIsSelected()
         compose.onNodeWithText("缓存逐段").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("经典逐段").performScrollTo().performClick().assertIsSelected()
-        compose.onNodeWithText("更多设置").performScrollTo().performClick()
+        compose.onNodeWithText("本书共读设置").performScrollTo().performClick()
         current.assertDoesNotExist()
         compose.runOnIdle {
             assertEquals(listOf(false to false, false to true, true to false), requests)

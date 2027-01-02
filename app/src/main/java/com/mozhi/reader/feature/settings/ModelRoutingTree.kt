@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.mozhi.reader.R
 import com.mozhi.reader.ai.client.AiTask
+import com.mozhi.reader.ai.client.AcpTaskRoutes
 import com.mozhi.reader.core.database.entity.ModelRole
 import com.mozhi.reader.ui.theme.sectionCardColor
 import com.mozhi.reader.ui.theme.sectionHairline
@@ -127,12 +128,21 @@ private data class RoutingImpact(val following: Int, val independent: Int)
 private class RoutingState(
     private val assignments: Map<ModelRole, Long?>,
     private val overrides: Map<AiTask, TaskRoutingOverride>,
-    val catalog: TaskRoutingHelper
+    val catalog: TaskRoutingHelper,
+    val sources: TaskSourceCatalog
 ) {
+    fun explicitAcp(node: RoutingNode) = (node.role ?: node.task?.role)?.let {
+        sources.bound[AcpTaskRoutes.key(it, node.task)]
+    }
+    fun effectiveAcp(node: RoutingNode) = (node.role ?: node.task?.role)?.let {
+        sources.effective(it, node.task, assignments)
+    }
+    fun independent(node: RoutingNode) = explicitAcp(node) != null || explicitId(node) != null
     fun explicitId(node: RoutingNode) = if (node.role != null) assignments[node.role] else overrides[node.task]?.modelId
     fun effort(node: RoutingNode) = overrides[node.task]?.effort
-    fun invalid(node: RoutingNode) = explicitId(node)?.let { catalog.model(it) == null } == true
-    fun suggestionUsesChat() = assignments[ModelRole.CHEAP] == null
+    fun invalid(node: RoutingNode) = effectiveAcp(node)?.let { it !in sources.profiles }
+        ?: (explicitId(node)?.let { catalog.model(it) == null } == true)
+    fun suggestionUsesChat() = assignments[ModelRole.CHEAP] == null && AcpTaskRoutes.key(ModelRole.CHEAP) !in sources.bound
 
     fun inheritedId(node: RoutingNode, parentId: Long?): Long? =
         if (node.role == ModelRole.SUGGESTION && suggestionUsesChat()) assignments[ModelRole.CHAT] else parentId
@@ -140,7 +150,7 @@ private class RoutingState(
     fun visible(node: RoutingNode, filter: RoutingFilter): Boolean = when (filter) {
         RoutingFilter.ALL -> true
         RoutingFilter.INDEPENDENT -> invalid(node) ||
-            (node.role != ModelRole.CHAT && node.role != ModelRole.CHEAP && explicitId(node) != null) ||
+            (node.role != ModelRole.CHAT && node.role != ModelRole.CHEAP && independent(node)) ||
             effort(node) != null || node.children.any { visible(it, filter) }
         else -> node.task in filter.tasks || node.children.any { visible(it, filter) }
     }
@@ -149,10 +159,11 @@ private class RoutingState(
         // A model override cuts the path through that node, including descendants following it.
         // Task effort is scoped to one request type and does not cut model inheritance.
         fun following(parent: RoutingNode): Int = parent.children.sumOf { child ->
-            if (explicitId(child) != null) 0 else following(child) + if (child.isGroup) 0 else 1
+            if (independent(child)) 0 else following(child) + if (child.isGroup) 0 else 1
         }
         val count = following(node)
-        val extra = if (node.role == ModelRole.CHAT && suggestionUsesChat() && assignments[ModelRole.SUGGESTION] == null) 1 else 0
+        val extra = if (node.role == ModelRole.CHAT && suggestionUsesChat() && assignments[ModelRole.SUGGESTION] == null &&
+            AcpTaskRoutes.key(ModelRole.SUGGESTION) !in sources.bound) 1 else 0
         return RoutingImpact(count + extra, node.descendants.count { !it.isGroup } - count)
     }
 }
@@ -162,7 +173,7 @@ private class RoutingState(
 internal fun ModelRoutingTree(state: SettingsUiState, onAssign: (ModelRole, Long?, () -> Unit) -> Unit) {
     val overrides = rememberRoutingOverrides()
     val catalog = remember(state.providers, state.models) { taskRoutingHelper(state) }
-    val routes = remember(state.assignments, overrides, catalog) { RoutingState(state.assignments, overrides, catalog) }
+    val routes = remember(state.assignments, overrides, catalog, state.taskSources) { RoutingState(state.assignments, overrides, catalog, state.taskSources) }
     var filter by rememberSaveable { mutableStateOf(RoutingFilter.ALL) }
     var editing by remember { mutableStateOf<RoutingNode?>(null) }
     val roots = routingRoots.filter { routes.visible(it, filter) }
@@ -193,6 +204,7 @@ internal fun ModelRoutingTree(state: SettingsUiState, onAssign: (ModelRole, Long
             includeMapPreset = node.task == AiTask.MAP,
             assignment = RoutingDialogAssignment(
                 title = stringResource(node.title),
+                role = node.role,
                 selectedId = routes.explicitId(node),
                 inheritedId = inheritedIdFor(node, routes),
                 followLabel = routingFollowLabel(node, routes),
@@ -249,7 +261,7 @@ private fun RoutingBranch(
     val inheritedId = routes.inheritedId(node, parentId)
     val explicitId = routes.explicitId(node)
     val effectiveId = explicitId ?: inheritedId
-    val independent = !root && explicitId != null
+    val independent = !root && routes.independent(node)
     val invalid = routes.invalid(node)
     val colors = MaterialTheme.colorScheme
     val rail = colors.primary.copy(alpha = 0.55f)
@@ -313,7 +325,8 @@ private fun RoutingNodeCard(
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val title = stringResource(node.title)
-    val model = routes.catalog.model(effectiveId)
+    val acp = routes.effectiveAcp(node)
+    val model = if (acp == null) routes.catalog.model(effectiveId) else null
     val effort = routes.effort(node)
     val corner = if (root) 20.dp else 12.dp
     val shape = RoundedCornerShape(corner)
@@ -340,6 +353,7 @@ private fun RoutingNodeCard(
                 Text(
                     when {
                         invalid -> stringResource(R.string.ai_routing_invalid)
+                        acp != null -> stringResource(R.string.acp_task_profile_label, routes.sources.profiles[acp].orEmpty())
                         model != null -> model.modelName
                         else -> stringResource(R.string.ai_missing)
                     },

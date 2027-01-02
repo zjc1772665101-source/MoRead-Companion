@@ -49,7 +49,7 @@ class BookCharactersPlan internal constructor(
     }
     val sourceCharacters: Long = chapters.sumOf { scannedChars(it).toLong() }
     val modelLabel: String get() = model.modelName
-    internal val modelKey = ChapterKnowledgeCodec.hash("${model.provider.id}|${model.provider.baseUrl}|${model.modelName}|${model.options}")
+    internal val modelKey = ChapterKnowledgeCodec.hash(model.sourceIdentity)
     val webSearch: Boolean get() = webModel != null
     val webModelLabel: String? get() = webModel?.modelName
     // A paragraph-aware part is at least half PART_CHARS, except for the final part.
@@ -115,7 +115,7 @@ class BookCharactersRepository @Inject constructor(
                 if (progressBounded) "还没有读过的正文可以提取" else "这本书没有可提取的正文"
             }
             val revision = library.bookTextRevision(bookId)
-            val key = ChapterKnowledgeCodec.hash("${model.provider.id}|${model.provider.baseUrl}|${model.modelName}|${model.options}")
+            val key = ChapterKnowledgeCodec.hash(model.sourceIdentity)
             val published = dao.getGuide(bookId)
             val checkpoint = dao.getCheckpoint(bookId)?.takeIf { it.generationId != published?.generationId &&
                 it.sourceRevision == revision && it.modelKey == key && it.promptVersion == BookCharactersCodec.PROMPT_VERSION }

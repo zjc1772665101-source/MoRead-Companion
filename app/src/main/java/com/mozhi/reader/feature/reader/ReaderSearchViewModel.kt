@@ -22,7 +22,9 @@ data class ReaderSearchUiState(
     val isSearching: Boolean = false,
     val hits: List<BookSearchHit> = emptyList(),
     /** 已完成一轮完整扫描（区分「没搜到」与「还没搜」）。 */
-    val completed: Boolean = false
+    val completed: Boolean = false,
+    val incomplete: Boolean = false,
+    val limited: Boolean = false
 )
 
 internal typealias ReaderSearchScan = suspend (
@@ -30,9 +32,9 @@ internal typealias ReaderSearchScan = suspend (
     mode: ChineseConversionMode,
     query: String,
     publish: (List<BookSearchHit>) -> Boolean
-) -> Unit
+) -> Int // number of unreadable chapters
 
-private data class ReaderSearchIdentity(
+private class ReaderSearchIdentity(
     val bookId: Long,
     val mode: ChineseConversionMode,
     val query: String
@@ -53,10 +55,17 @@ class ReaderSearchViewModel internal constructor(
     ) : this(
         scanBook = { bookId, mode, query, publish ->
             val chapters = libraryRepository.getChapters(bookId)
+            var unreadable = 0
             for (chapter in chapters) {
                 val raw = searchChapterOrNull {
                     libraryRepository.readChapterText(bookId, chapter)
-                } ?: continue
+                }
+                // The display reader returns an empty placeholder for missing ranges.
+                // Keep its cache and large-chapter support, but never count a placeholder as searched.
+                if (raw == null || raw.length != chapter.charCount) {
+                    unreadable++
+                    continue
+                }
                 val layout = readSearchLayout(mode) {
                     layoutStore.readChapter(bookId, chapter.chapterIndex)
                 }
@@ -76,6 +85,7 @@ class ReaderSearchViewModel internal constructor(
                 }
                 if (hits.isNotEmpty() && !publish(hits)) break
             }
+            unreadable
         }
     )
 
@@ -106,16 +116,25 @@ class ReaderSearchViewModel internal constructor(
         activeScan = identity
         _uiState.value = _uiState.value.copy(isSearching = true)
         searchJob = viewModelScope.launch {
-            scanBook(identity.bookId, identity.mode, identity.query) { hits ->
-                if (activeScan != identity) {
-                    false
-                } else {
-                    _uiState.value = _uiState.value.copy(hits = _uiState.value.hits + hits)
-                    _uiState.value.hits.size < MAX_TOTAL_HITS
-                }
+            val incomplete = try {
+                scanBook(identity.bookId, identity.mode, identity.query) { hits ->
+                    if (activeScan !== identity) {
+                        false
+                    } else {
+                        val current = _uiState.value
+                        val batch = hits.take(MAX_TOTAL_HITS - current.hits.size)
+                        val limited = current.hits.size + batch.size >= MAX_TOTAL_HITS
+                        _uiState.value = current.copy(hits = current.hits + batch, limited = limited)
+                        !limited
+                    }
+                } > 0
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                true
             }
-            if (activeScan == identity) {
-                _uiState.value = _uiState.value.copy(isSearching = false, completed = true)
+            if (activeScan === identity) {
+                _uiState.value = _uiState.value.copy(isSearching = false, completed = true, incomplete = incomplete)
             }
         }
     }
@@ -140,6 +159,6 @@ internal suspend fun <T> searchChapterOrNull(block: suspend () -> T): T? = try {
     block()
 } catch (cancelled: CancellationException) {
     throw cancelled
-} catch (_: Throwable) {
+} catch (_: Exception) {
     null
 }

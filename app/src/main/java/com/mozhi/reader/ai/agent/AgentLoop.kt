@@ -101,13 +101,18 @@ class AgentLoop @Inject constructor(
         validateContext: suspend () -> Unit = {},
         readingGuard: ReadingTurnGuard? = null,
         allowVerifiedSummary: Boolean = false,
-        task: com.mozhi.reader.ai.client.AiTask = com.mozhi.reader.ai.client.AiTask.CHAT
+        task: com.mozhi.reader.ai.client.AiTask = com.mozhi.reader.ai.client.AiTask.CHAT,
+        pinnedBookApi: Long? = null
     ): Flow<AgentEvent> = runWith(conversationId, tools, systemPrompt, maxRounds, validateContext, readingGuard, allowVerifiedSummary) {
-        val resolved = clientFactory.get().forRole(modelRole, task)
+        val resolved = clientFactory.get().forRole(modelRole, task, pinnedBookApi = pinnedBookApi)
         Streamer { messages, specs ->
             com.mozhi.reader.ai.client.ChatPriority.interactive(resolved.client.chatStream(messages, specs, resolved.options))
         }
     }
+
+    internal suspend fun pinnedBookApiIdentity(modelId: Long) = clientFactory.get().pinnedBookApiIdentity(modelId)
+
+    internal suspend fun selectedAcp(task: com.mozhi.reader.ai.client.AiTask) = clientFactory.get().selectedAcp(task)
 
     /** One resolved model turn; injectable for tests. */
     fun interface Streamer {
@@ -125,9 +130,11 @@ class AgentLoop @Inject constructor(
         maxRounds: Int = DETACHED_MAX_ROUNDS,
         modelRole: ModelRole = ModelRole.CHAT,
         readingGuard: ReadingTurnGuard? = null,
-        task: com.mozhi.reader.ai.client.AiTask = com.mozhi.reader.ai.client.AiTask.DISCUSS
+        task: com.mozhi.reader.ai.client.AiTask = com.mozhi.reader.ai.client.AiTask.DISCUSS,
+        expectedExternal: Boolean? = null
     ): Flow<AgentEvent> = runDetachedWith(history, tools, maxRounds, readingGuard) {
         val resolved = clientFactory.get().forRole(modelRole, task)
+        if (expectedExternal != null && (resolved.provider == null) != expectedExternal) throw ReadingPositionChangedException()
         Streamer { messages, specs ->
             val stream = resolved.client.chatStream(messages, specs, resolved.options)
             if (task == com.mozhi.reader.ai.client.AiTask.DISCUSS)

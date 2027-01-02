@@ -2,7 +2,11 @@ package com.mozhi.reader.feature.importer
 
 import com.mozhi.reader.ui.components.asString
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.layout.heightIn
+import com.mozhi.reader.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +64,7 @@ fun ImportPickerScreen(
     val selectedFiles = state.files.filter { it.uri in state.selected }
     val visibleFiles = state.visibleFiles
     val visibleSelectedCount = visibleFiles.count { it.uri in state.selected }
+    val hiddenSelected = selectedFiles.size - visibleSelectedCount
     val allVisibleSelected = visibleFiles.isNotEmpty() && visibleSelectedCount == visibleFiles.size
 
     MoReadBackdrop {
@@ -134,10 +139,27 @@ fun ImportPickerScreen(
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (state.files.any { it.relativeDirectory.isNotBlank() }) item(key = "group-options") {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .toggleable(state.createGroupsFromFolders, role = Role.Checkbox,
+                                onValueChange = viewModel::setCreateGroupsFromFolders),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = state.createGroupsFromFolders, onCheckedChange = null)
+                            Column(Modifier.padding(start = 8.dp)) {
+                                Text(stringResource(R.string.readux_group_folders))
+                                Text(stringResource(R.string.readux_group_folders_hint),
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    if (state.searchQuery.isBlank() && state.files.any { it.extension == "txt" }) item(key = "txt-hint") {
+                        Text(stringResource(R.string.readux_txt_hint), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     if (state.truncated) {
                         item {
                             Text(
-                                "文件很多，只列出前 ${state.files.size} 本；导完这批再扫一次即可继续。",
+                                stringResource(R.string.readux_import_limit, state.files.size),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -174,7 +196,8 @@ fun ImportPickerScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 TextButton(onClick = { viewModel.toggleGroup(directory) }) {
-                                    Text("整组切换", style = MaterialTheme.typography.labelMedium)
+                                    Text(stringResource(if (files.all { it.uri in state.selected }) R.string.readux_unselect_group
+                                        else R.string.readux_select_group), style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
@@ -201,36 +224,25 @@ fun ImportPickerScreen(
                                 .padding(horizontal = 20.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        viewModel.setCreateGroupsFromFolders(
-                                            !state.createGroupsFromFolders
-                                        )
-                                    },
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = state.createGroupsFromFolders,
-                                    onCheckedChange = viewModel::setCreateGroupsFromFolders
-                                )
-                                Column(Modifier.padding(start = 6.dp)) {
-                                    Text("按文件夹建立分组")
-                                    Text(
-                                        "最多保留两级目录，根目录文件保持未分组。",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                            if (hiddenSelected > 0) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(stringResource(R.string.readux_import_hidden, hiddenSelected),
+                                        Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                    if (visibleSelectedCount > 0) {
+                                        TextButton(onClick = viewModel::keepVisibleSelection) {
+                                            Text(stringResource(R.string.readux_keep_visible))
+                                        }
+                                    } else {
+                                        TextButton(onClick = { viewModel.setSearchQuery("") }) {
+                                            Text(stringResource(R.string.readux_clear_search))
+                                        }
+                                    }
                                 }
                             }
-                            Text(
-                                "TXT 会自动套用识别度最高的分章规则；导入后可在阅读页的「重新分章」里调整。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (state.queueFailed) Text(stringResource(R.string.readux_import_failed),
+                                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                             Button(
-                                onClick = { onImported(viewModel.importSelected()) },
+                                onClick = { val count = viewModel.importSelected(); if (count > 0) onImported(count) },
                                 enabled = selectedFiles.isNotEmpty(),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -262,7 +274,8 @@ private fun ScannedFileRow(
     onToggle: () -> Unit
 ) {
     FrostedSurface(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(checked, role = Role.Checkbox, onValueChange = { onToggle() }),
         shape = RoundedCornerShape(18.dp),
         shadowElevation = 3.dp
     ) {
@@ -270,7 +283,7 @@ private fun ScannedFileRow(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Checkbox(checked = checked, onCheckedChange = { onToggle() })
+            Checkbox(checked = checked, onCheckedChange = null)
             Icon(
                 Icons.Outlined.MenuBook,
                 contentDescription = null,

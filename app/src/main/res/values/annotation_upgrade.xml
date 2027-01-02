@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="annotation_upgrade_annotations">批注</string>
-    <string name="annotation_upgrade_more_settings">更多设置</string>
+    <string name="annotation_upgrade_more_settings">本书共读设置</string>
     <string name="annotation_upgrade_preparation">提前准备</string>
     <string name="annotation_upgrade_prepare_follow">跟着读</string>
     <string name="annotation_upgrade_prepare_current">本章</string>

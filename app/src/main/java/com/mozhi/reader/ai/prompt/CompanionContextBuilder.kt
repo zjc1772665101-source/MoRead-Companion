@@ -72,6 +72,9 @@ class CompanionContextBuilder @Inject constructor(
      * @param scene 调用方备好的场景原文（选段及其邻域，或章节开头），可空
      * @param memoryQuery 用于主动记忆检索的文本（通常是用户最新一条输入），可空
      */
+    internal suspend fun completeAcpRecap(book: Long, scope: com.mozhi.reader.core.retrieval.ReadingScope, revision: String, allowRaw: Boolean) =
+        storyMemoryShelf.completeRecap(book,scope,revision,allowRaw)
+
     suspend fun build(
         persona: PersonaEntity?,
         bookId: Long?,

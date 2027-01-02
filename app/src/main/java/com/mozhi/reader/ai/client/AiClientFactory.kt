@@ -1,5 +1,10 @@
 package com.mozhi.reader.ai.client
 
+import com.mozhi.reader.ai.acp.AcpTaskClient
+import com.mozhi.reader.core.acp.*
+import com.mozhi.reader.R
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import com.mozhi.reader.ai.provider.AiProviderRepository
 import com.mozhi.reader.ai.provider.ModelProtocolRoute
 import com.mozhi.reader.ai.provider.ProviderProtocolPolicy
@@ -27,9 +32,14 @@ import kotlinx.serialization.json.buildJsonObject
 data class ResolvedChatClient(
     val client: ChatApiClient,
     val options: ChatOptions,
-    val provider: AiProviderEntity,
-    val modelName: String
-)
+    val provider: AiProviderEntity?,
+    val modelName: String,
+    private val acpIdentity: String? = null
+) {
+    val sourceIdentity: String get() = acpIdentity ?: requireNotNull(provider).let {
+        "${it.id}|${it.baseUrl}|$modelName|$options"
+    }
+}
 
 data class ResolvedMediaClient(
     val client: OpenAiMediaClient,
@@ -52,13 +62,39 @@ class AiClientFactory @Inject constructor(
     private val apiKeyStore: ApiKeyStore,
     private val httpClient: OkHttpClient,
     private val globalPromptPresetStore: GlobalPromptPresetStore,
-    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context
+    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
+    private val acpRepository: AcpRepository,
+    @com.mozhi.reader.core.di.AcpHttpClient private val acpHttpClient: OkHttpClient
 ) {
     private suspend fun taskRoute(role: ModelRole, task: AiTask?) = resolve(role, task?.modelId(context)
         ?: if (task == AiTask.BAND) AiTask.MAP.modelId(context) else null)
 
+    private suspend fun acpRoute(role: ModelRole, task: AiTask?): AcpBookRouteKey? {
+        if (role !in AcpTaskRoutes.textRoles) return null
+        val routes = AcpTaskRoutes.bindings(context)
+        if (routes.isEmpty()) return null
+        val assigned = providerDao.observeAssignments().first().associate { it.role to it.modelId }
+        return AcpTaskRoutes.effective(role, task, routes, assigned) { it.modelId(context) }
+    }
+
+    internal suspend fun selectedAcp(task: AiTask) = acpRoute(task.role,task)
+
+    private suspend fun routeName(route: AcpBookRouteKey): String {
+        val state = acpRepository.load()
+        if (state.routeKey(route.profileId) != route) throw AiClientException.Unsupported(context.getString(R.string.acp_task_reselect))
+        return state.profiles.first { it.id == route.profileId }.name
+    }
+
+    private fun acpIdentity(route: AcpBookRouteKey, effort: String?) =
+        com.mozhi.reader.ai.knowledge.ChapterKnowledgeCodec.hash(listOf("ACP", route.profileId, route.connectionId,
+            route.profileRevision, route.connectionRevision, effort).joinToString("|"))
+
     /** No key lookup or client construction while previewing a background job. */
     internal suspend fun mapBudget(): Pair<Int?, Boolean> {
+        acpRoute(AiTask.MAP.role, AiTask.MAP)?.let { route ->
+            routeName(route)
+            return null to (ReasoningEffort.fromWire(AiTask.MAP.effort(context)) != null)
+        }
         val (provider, model) = taskRoute(AiTask.MAP.role, AiTask.MAP)
         val options = ChatOptions.fromExtraJson(mergeExtraJson(provider.extraJson, model.extraJson))
         val effort = AiTask.MAP.effort(context) ?: configuredEffort(model.extraJson) ?: configuredEffort(provider.extraJson)
@@ -66,6 +102,7 @@ class AiClientFactory @Inject constructor(
     }
 
     internal suspend fun routeInfo(task: AiTask): Pair<String, String> {
+        acpRoute(task.role, task)?.let { return routeName(it) to acpIdentity(it, task.effort(context)) }
         val (provider, model) = taskRoute(task.role, task)
         return "${provider.name} · ${model.modelName}" to routeKey(provider, model, task.effort(context))
     }
@@ -75,16 +112,41 @@ class AiClientFactory @Inject constructor(
             provider.apiFormat, provider.extraJson, model.id, model.modelName, model.chatApiFormat,
             model.endpointPath, model.extraJson, effort).joinToString("|"))
 
+    /** A pinned API model never inherits the ACP overlay or a different API assignment. */
+    internal suspend fun pinnedBookApiIdentity(modelId: Long): String {
+        val (provider, model) = resolve(ModelRole.CHAT, modelId)
+        if (!ProviderProtocolPolicy.isSupported(provider, model)) throw AiClientException.NotConfigured(ModelRole.CHAT.label())
+        return routeKey(provider, model, null)
+    }
+
     /** Resolves the model assigned to [role] or throws a guided [AiClientException]. */
-    suspend fun forRole(role: ModelRole, task: AiTask? = null): ResolvedChatClient {
-        val (provider, model) = taskRoute(role, task)
-        val effort = task?.effort(context)
-        val base = forModel(provider, model, effort)
-        val resolved = if (task == null) base else base.copy(client =
-            MeteredClient(base.client, context, UsageModel(provider.id, model.modelName), task))
+    suspend fun forRole(role: ModelRole, task: AiTask? = null, expectedAcp: AcpBookRouteKey? = null,
+        pinnedBookApi: Long? = null, requireApi: Boolean = false): ResolvedChatClient {
+        require(pinnedBookApi == null || (role == ModelRole.CHAT && task == AiTask.CHAT && expectedAcp == null))
+        val effort = if (pinnedBookApi != null) null else task?.effort(context)
+        val bound = if (pinnedBookApi == null) acpRoute(role, task) else null
+        if (requireApi && bound != null) throw AiClientException.Unsupported(context.getString(R.string.acp_task_reselect))
+        if (expectedAcp != null && bound != expectedAcp) throw AiClientException.Unsupported(context.getString(R.string.acp_task_reselect))
+        val (resolved, identity) = if (bound != null) {
+            val name = routeName(bound)
+            val changes = combine(AcpTaskRoutes.changes(context), providerDao.observeAssignments()) { _, rows ->
+                AcpTaskRoutes.effective(role, task, AcpTaskRoutes.bindings(context),
+                    rows.associate { it.role to it.modelId }) { it.modelId(context) } == bound && task?.effort(context) == effort
+            }
+            val client = AcpTaskClient(context, acpRepository, acpHttpClient, bound, effort, task,
+                { acpRoute(role, task) == bound && task?.effort(context) == effort }, changes)
+            val source = acpIdentity(bound, effort)
+            ResolvedChatClient(client, ChatOptions(reasoning = ReasoningEffort.fromWire(effort)),
+                null, name, source) to source
+        } else {
+            val (provider, model) = if (pinnedBookApi != null) resolve(role, pinnedBookApi) else taskRoute(role, task)
+            val base = forModel(provider, model, effort)
+            val metered = if (task == null) base else base.copy(client =
+                MeteredClient(base.client, context, UsageModel(provider.id, model.modelName), task))
+            metered to routeKey(provider, model, effort)
+        }
         if (task == AiTask.MAP || task == AiTask.BAND) {
-            kotlinx.coroutines.currentCoroutineContext()[com.mozhi.reader.ai.knowledge.MapRun]
-                ?.verifyRoute(task, routeKey(provider, model, effort))
+            kotlinx.coroutines.currentCoroutineContext()[com.mozhi.reader.ai.knowledge.MapRun]?.verifyRoute(task, identity)
         }
         if (role != ModelRole.CHAT) return resolved
         val presets = globalPromptPresetStore.current().filter { it.enabled }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,7 @@ import com.mozhi.reader.ui.theme.sectionHairline
 fun AiServiceScreen(
     onBack: () -> Unit,
     onOpenProvider: (Long) -> Unit,
+    onOpenAcpConnections: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -71,7 +73,7 @@ fun AiServiceScreen(
     }
     Box(Modifier.fillMaxSize()) {
         AiServiceContent(state, onBack, onOpenProvider, viewModel::assignModel,
-            viewModel::retryEmbedding, viewModel::rebuildEmbedding)
+            viewModel::retryEmbedding, viewModel::rebuildEmbedding, onOpenAcpConnections)
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(20.dp))
     }
 }
@@ -79,17 +81,26 @@ fun AiServiceScreen(
 @Composable
 internal fun AiServiceContent(
     state: SettingsUiState, onBack: () -> Unit, onOpenProvider: (Long) -> Unit,
-    onAssign: (ModelRole, Long?, () -> Unit) -> Unit, onRetry: () -> Unit = {}, onRebuild: () -> Unit = {}
+    onAssign: (ModelRole, Long?, () -> Unit) -> Unit, onRetry: () -> Unit = {}, onRebuild: () -> Unit = {},
+    onOpenAcpConnections: () -> Unit = {}
 ) {
     val modelsByProvider = remember(state.models) { state.models.groupBy(AiModelEntity::providerId) }
     var usage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var addService by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     if (usage) {
         androidx.activity.compose.BackHandler { usage = false }
         UsageScreen(state) { usage = false }
         return
     }
-    MoReadSecondaryPage(title = "AI 服务", subtitle = "连接模型供应商，为不同阅读任务选择合适的模型。", onBack = onBack,
-        actions = { IconButton(onClick = { onOpenProvider(0) }) { Icon(Icons.Outlined.Add, "添加供应商") } }) {
+    MoReadSecondaryPage(title = stringResource(R.string.settings_ai_services), subtitle = stringResource(R.string.ai_services_connection_hint), onBack = onBack,
+        actions = { IconButton(onClick = { addService = true }) { Icon(Icons.Outlined.Add, stringResource(R.string.ai_add_service)) } }) {
+        item {
+            com.mozhi.reader.ui.components.MoReadRow(
+                title = stringResource(R.string.acp_settings_title),
+                subtitle = stringResource(R.string.acp_settings_summary),
+                icon = Icons.Outlined.AutoAwesome, onClick = onOpenAcpConnections
+            )
+        }
         if (!state.isLoaded) return@MoReadSecondaryPage
         item {
             com.mozhi.reader.ui.components.MoReadRow(title = stringResource(R.string.usage_open),
@@ -105,7 +116,7 @@ internal fun AiServiceContent(
         items(state.providers, key = { "provider-${it.id}" }) { provider ->
             ProviderRow(provider, modelsByProvider[provider.id].orEmpty()) { onOpenProvider(provider.id) }
         }
-        item { DashedAddRow(label = "添加供应商", onClick = { onOpenProvider(0) }) }
+        item { DashedAddRow(label = stringResource(R.string.ai_add_service), onClick = { addService = true }) }
         item { ModelAssignmentCard(state, onAssign) }
         item {
             Text(stringResource(R.string.ai_hint),
@@ -113,6 +124,19 @@ internal fun AiServiceContent(
         }
         item { EmbeddingLibraryStatusCard(state.embeddingProgress, onRetry, onRebuild) }
     }
+    if (addService) AlertDialog(
+        onDismissRequest = { addService = false }, title = { Text(stringResource(R.string.ai_add_service)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                com.mozhi.reader.ui.components.MoReadRow(title = stringResource(R.string.ai_add_api_title),
+                    subtitle = stringResource(R.string.ai_add_api_body), icon = Icons.Outlined.Api,
+                    onClick = { addService = false; onOpenProvider(0) })
+                com.mozhi.reader.ui.components.MoReadRow(title = stringResource(R.string.ai_add_agent_title),
+                    subtitle = stringResource(R.string.ai_add_agent_body), icon = Icons.Outlined.AutoAwesome,
+                    onClick = { addService = false; onOpenAcpConnections() })
+            }
+        }, confirmButton = { TextButton(onClick = { addService = false }) { Text(stringResource(R.string.acp_cancel)) } }
+    )
 }
 
 @Composable
@@ -140,6 +164,9 @@ internal fun ModelAssignmentCard(state: SettingsUiState, onAssign: (ModelRole, L
     Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
         ModelRoutingTree(state, onAssign)
         MoReadSection(title = stringResource(R.string.ai_routing_media)) {
+            if (state.taskSources.profiles.isNotEmpty()) Text(stringResource(R.string.acp_task_special),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             listOf(ModelRole.EMBEDDING, ModelRole.RERANK, ModelRole.TTS, ModelRole.IMAGE).forEachIndexed { index, role ->
                 if (index > 0) MoReadRowDivider()
                 val eligible = state.models.filter { model -> model.type == role.requiredModelType() &&

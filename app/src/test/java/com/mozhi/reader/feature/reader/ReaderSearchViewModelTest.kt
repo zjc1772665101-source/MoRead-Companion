@@ -20,6 +20,52 @@ import kotlin.coroutines.ContinuationInterceptor
 class ReaderSearchViewModelTest {
 
     @Test
+    fun repeatedQueryRejectsOldCallbackAndHardCapsLateBatch() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            lateinit var oldPublish: (List<BookSearchHit>) -> Boolean
+            var attempts = 0
+            val vm = ReaderSearchViewModel { _, _, q, publish ->
+                if (q == "A" && attempts++ == 0) oldPublish = publish
+                else if (q == "A") {
+                    val hits = List(350) { BookSearchHit(1, "fixture", it, "A", 0, 1) }
+                    assertTrue(publish(hits.take(281)))
+                    assertTrue(!publish(hits.drop(281)))
+                }
+                0
+            }
+            vm.bind(7, ChineseConversionMode.OFF)
+            for (query in listOf("A", "B", "A")) { vm.search(query); runCurrent() }
+            assertTrue(!oldPublish(listOf(BookSearchHit(99, "stale", 0, "A", 0, 1))))
+            assertEquals((0 until 300).toList(), vm.uiState.value.hits.map { it.charOffset })
+            assertTrue(vm.uiState.value.limited)
+        } finally { Dispatchers.resetMain() }
+    }
+
+    @Test
+    fun unreadableOrFailedSearchRetainsHitsAndExplicitRetryCanRecover() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            var attempt = 0
+            val hit = BookSearchHit(0, "fixture", 0, "A", 0, 1)
+            val vm = ReaderSearchViewModel { _, _, _, publish ->
+                attempt++
+                publish(listOf(hit))
+                if (attempt == 1) throw java.io.IOException("synthetic")
+                if (attempt == 2) 1 else 0
+            }
+            vm.bind(7, ChineseConversionMode.OFF)
+            repeat(3) {
+                vm.search("A"); runCurrent()
+                val state = vm.uiState.value
+                assertEquals(it < 2, state.incomplete)
+                assertTrue(state.completed && !state.isSearching)
+                assertEquals(listOf(hit), state.hits)
+            }
+        } finally { Dispatchers.resetMain() }
+    }
+
+    @Test
     fun `canceled scan cannot complete a replacement or cleared query`() = runTest {
         val main = StandardTestDispatcher(testScheduler, "main")
         val worker = StandardTestDispatcher(testScheduler, "worker")
@@ -46,6 +92,7 @@ class ReaderSearchViewModelTest {
                     publicationDispatcher = currentCoroutineContext()[ContinuationInterceptor]
                     publish(listOf(newHit))
                 }
+                0
             }
 
             viewModel.bind(1, ChineseConversionMode.OFF)

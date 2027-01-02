@@ -52,7 +52,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.work.WorkInfo
@@ -120,7 +119,7 @@ internal fun BookMapControls(
         }
     }
     val progress = when {
-        active != null && total > 0 -> count.toFloat() / total
+        active != null -> if (total > 0) count.toFloat() / total else null
         currentCoverage != null && currentCoverage.total > 0 -> currentCoverage.complete.toFloat() / currentCoverage.total
         else -> null
     }
@@ -173,7 +172,7 @@ internal fun BookMapControls(
         book = book,
         chapters = chapters,
         palette = palette,
-        status = if (active != null || currentCoverage == null) runtime ?: durable else durable,
+        status = listOfNotNull(runtime, durable.takeIf { currentCoverage != null || runtime == null }).joinToString(" · "),
         active = active != null,
         available = manager != null && modelConfigured && !submitting,
         failure = notice,
@@ -336,8 +335,7 @@ internal fun BookMapPanel(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 ) { Text(stringResource(if (active) R.string.story_map_action_pause else R.string.map_fill_backstory)) }
             }
-            if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, color = muted)
+            if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall, color = muted)
             if (progress != null) {
                 LinearProgressIndicator(
                     progress = { progress.coerceIn(0f, 1f) },
@@ -345,6 +343,9 @@ internal fun BookMapPanel(
                     color = accent,
                     trackColor = border
                 )
+            }
+            if (active && progress == null) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp), color = accent, trackColor = border)
             }
             if (failure.isNotBlank()) Text(failure, style = MaterialTheme.typography.bodySmall, color = colors.error)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -385,10 +386,11 @@ internal fun BookMapPanel(
         val end = if (whole) Int.MAX_VALUE else if (selectedLast != null && limit != null)
             minOf(selectedLast.charCount,if (last < limit.maxChapterIndex) Int.MAX_VALUE else limit.maxCharOffset)
         else 0
-        val target = remember(confirmed, whole, last, end) {
-            BookMapSelection.targets(confirmed?.chapters.orEmpty(), whole, last, end).filter {
-                it.chapterIndex !in confirmed?.cachedCompleteChapters.orEmpty()
-            }
+        val eligible = remember(confirmed, whole, last, end) {
+            BookMapSelection.targets(confirmed?.chapters.orEmpty(), whole, last, end)
+        }
+        val target = remember(eligible, confirmed) {
+            eligible.filter { it.chapterIndex !in confirmed?.cachedCompleteChapters.orEmpty() }
         }
         val chosen = remember(target, selected, ignored) { target.filter { it.chapterIndex in selected && it.chapterIndex !in ignored } }
         val policy = confirmed?.policy ?: MapBatchPolicy()
@@ -473,6 +475,7 @@ internal fun BookMapPanel(
                             val detailText = when {
                                 confirmed == null && sourceFailed -> stringResource(R.string.story_map_dialog_source_error)
                                 confirmed == null -> stringResource(R.string.story_map_dialog_checking)
+                                !whole && eligible.isEmpty() -> stringResource(R.string.readux_map_read_first)
                                 target.isEmpty() -> stringResource(R.string.map_no_missing_chapters)
                                 chosen.isEmpty() -> stringResource(R.string.map_choose_missing)
                                 estimate != null -> stringResource(

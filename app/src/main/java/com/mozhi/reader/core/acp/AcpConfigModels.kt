@@ -29,7 +29,8 @@ data class AcpBookConfigOverride(
     val optionId: String,
     val value: String,
     val source: AcpConfigOptionSource = AcpConfigOptionSource.CONFIG_OPTION,
-    val valueType: AcpConfigValueType = AcpConfigValueType.SELECT
+    val valueType: AcpConfigValueType = AcpConfigValueType.SELECT,
+    val category: String? = null
 )
 
 @Serializable
@@ -50,13 +51,32 @@ data class AcpPersistedState(
     val bookLookupGrants: Map<Long, AcpBookLookupGrant> = emptyMap(),
     val bookConfigOverrides: Map<Long, AcpBookRouteConfig> = emptyMap(),
     val libraryCompanionProfileId: String? = null,
-    val libraryConfigOverrides: AcpBookRouteConfig? = null
+    val libraryConfigOverrides: AcpBookRouteConfig? = null,
+    // Explicit API choices are local-device references; absent means inherit unless an ACP profile is pinned.
+    val bookApiModels: Map<Long, Long> = emptyMap(),
+    // Derived from this device's task picker; never duplicated in ACP JSON or a backup.
+    @kotlinx.serialization.Transient val globalBook: AcpBookRouteKey? = null,
+    @kotlinx.serialization.Transient val globalLibrary: AcpBookRouteKey? = null,
+    @kotlinx.serialization.Transient val globalChatSelection: String? = null
 )
 
-fun AcpPersistedState.bookRouteKey(book: Long): AcpBookRouteKey? = routeKey(bookCompanionProfiles[book])
-fun AcpPersistedState.libraryRouteKey(): AcpBookRouteKey? = routeKey(libraryCompanionProfileId)
+internal fun AcpPersistedState.bookProfile(book: Long) = if (book in bookApiModels) null
+    else bookCompanionProfiles[book] ?: globalBook?.profileId
+internal fun AcpPersistedState.bookFollowsGlobal(book: Long) =
+    book !in bookApiModels && book !in bookCompanionProfiles
+/** Retain the API-only scope captured when a derived task was scheduled, even after a route change. */
+internal fun AcpPersistedState.memoryRequiresApi(book: Long, capturedApiOnly: Boolean): Boolean =
+    capturedApiOnly || book in bookApiModels
+internal fun AcpPersistedState.libraryProfile() = libraryCompanionProfileId ?: globalLibrary?.profileId
+fun AcpPersistedState.bookRouteKey(book: Long): AcpBookRouteKey? =
+    if (book in bookApiModels) null
+    else if (book in bookCompanionProfiles) routeKey(bookCompanionProfiles[book])
+    else globalBook?.takeIf { routeKey(it.profileId) == it }
+fun AcpPersistedState.libraryRouteKey(): AcpBookRouteKey? =
+    if (libraryCompanionProfileId != null) routeKey(libraryCompanionProfileId)
+    else globalLibrary?.takeIf { routeKey(it.profileId) == it }
 
-private fun AcpPersistedState.routeKey(profileId: String?): AcpBookRouteKey? {
+internal fun AcpPersistedState.routeKey(profileId: String?): AcpBookRouteKey? {
     val profile = profiles.find { it.id == profileId } ?: return null
     val connection = connections.find { it.id == profile.connectionId } ?: return null
     return AcpBookRouteKey(profile.id, connection.id, profile.routeRevision, connection.routeRevision)

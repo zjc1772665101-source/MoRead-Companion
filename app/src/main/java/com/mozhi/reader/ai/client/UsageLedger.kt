@@ -13,6 +13,18 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
+// Ledger-only identity: never a model or provider ID in the routing database.
+internal const val ACP_USAGE_PROVIDER = 0L
+internal suspend fun <T> trackedAcpPrompt(context: Context, profile: String, task: AiTask?, send: suspend () -> T): T {
+    if (task == null) return send()
+    return try { send() } finally {
+        withContext(NonCancellable + Dispatchers.IO) {
+            try { UsageLedger.get(context).record(UsageModel(ACP_USAGE_PROVIDER, profile), task, ChatUsageAccumulator()) }
+            catch (_: Exception) { runCatching { android.util.Log.w("AIUsage", "ACP usage record unavailable") }; Unit }
+        }
+    }
+}
+
 internal data class UsageModel(val provider: Long, val name: String)
 internal data class ModelPrice(val currency: String, val input: BigDecimal, val output: BigDecimal,
     val cached: BigDecimal? = null) {

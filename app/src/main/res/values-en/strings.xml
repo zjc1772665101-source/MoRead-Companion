@@ -77,7 +77,7 @@
     <string name="settings_vocabulary_summary">Saved words, definitions and reading context</string>
     <string name="settings_section_ai">AI</string>
     <string name="settings_ai_services">AI services</string>
-    <string name="settings_ai_services_empty">No providers yet. Tap to add one.</string>
+    <string name="settings_ai_services_empty">Connect a model provider or an ACP agent.</string>
     <string name="settings_ai_services_counts">Providers: %1$d · Models: %2$d</string>
     <string name="settings_companion">Companion &amp; web</string>
     <string name="settings_companion_summary">Memory, multi-bubble replies, proactive behavior and web search</string>
@@ -1256,7 +1256,7 @@
     <string name="acp_discover">Discover agents</string>
     <string name="acp_import">Import selected</string>
     <string name="acp_test">Test handshake</string>
-    <string name="acp_start">Start chat</string>
+    <string name="acp_start">Debug chat (no book)</string>
     <string name="acp_restore_failed">Could not restore the last session. Start a new chat or choose another session.</string>
     <string name="acp_access_denied">The server denied this connection. Check the access token in connection settings and your server permissions.</string>
     <string name="acp_service_busy">The service is busy. Try again later.</string>
@@ -1307,7 +1307,7 @@
     <string name="acp_connection_working">Working on your request…</string>
     <string name="acp_edit_agent">Edit agent</string>
     <string name="acp_token_optional">Enter an access token if your server requires one.</string>
-    <string name="acp_book_standard">Standard companion model</string>
+    <string name="acp_book_standard">Follow model in AI services</string>
     <string name="acp_book_agent_name">ACP · %1$s</string>
     <string name="acp_book_engine_label">Reading engine: %1$s</string>
     <string name="acp_book_context_mode">Sends this book’s read context and locally retrieved evidence. The agent has no direct access to your phone’s books.</string>
@@ -1315,8 +1315,6 @@
     <string name="acp_book_profile_unavailable">The selected ACP agent is unavailable. Choose a reading engine.</string>
     <string name="acp_book_route_changed">The ACP connection or reading engine changed. This turn was interrupted; send again.</string>
     <string name="acp_book_no_question">No eligible message from this book to send.</string>
-    <string name="acp_book_text_only">ACP reading supports text and prefetched book context. Switch to the standard model for attachments or tools that write to the library.</string>
-    <string name="acp_book_remove_attachments">Remove pending attachments or switch back to the standard model.</string>
     <string name="acp_book_interrupted">The remote agent cancelled the turn without a complete reply.</string>
     <string name="acp_book_empty_reply">ACP returned no text. Retry or check the remote agent.</string>
     <string name="acp_book_settings_unavailable">Unable to read ACP settings. No other model was selected automatically.</string>

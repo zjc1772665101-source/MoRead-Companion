@@ -24,6 +24,7 @@ import com.mozhi.reader.core.acp.AcpAgentProfile
 import com.mozhi.reader.core.acp.AcpBookRouteKey
 import com.mozhi.reader.core.acp.AcpRepository
 import com.mozhi.reader.core.acp.libraryRouteKey
+import com.mozhi.reader.core.acp.libraryProfile
 import com.mozhi.reader.core.database.dao.ChatDao
 import com.mozhi.reader.core.database.entity.BookEntity
 import com.mozhi.reader.core.database.entity.ConversationEntity
@@ -124,13 +125,15 @@ class LibraryCompanionViewModel @Inject constructor(
         val profiles: List<AcpAgentProfile> = emptyList(),
         val route: AcpBookRouteKey? = null,
         val ready: Boolean = false,
-        val changing: Boolean = false
+        val changing: Boolean = false, val followsGlobal: Boolean = false,
+        val connectionNames: Map<String,String> = emptyMap()
     ) {
         val selected: AcpAgentProfile? get() = profiles.find { it.id == profileId }
     }
 
     internal val libraryEngine = combine(acpRepository.state, acpLoaded, selectingEngine) { state, ready, changing ->
-        LibraryEngine(state.libraryCompanionProfileId, state.profiles, state.libraryRouteKey(), ready, changing)
+        LibraryEngine(state.libraryProfile(), state.profiles, state.libraryRouteKey(), ready, changing,
+            state.libraryCompanionProfileId == null && state.globalLibrary != null, state.connections.associate { it.id to it.name })
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryEngine())
     val libraryAcpConfig = acpLibraryRunner.libraryConfig
     val libraryAcpPermission = acpLibraryRunner.permission
@@ -193,6 +196,7 @@ class LibraryCompanionViewModel @Inject constructor(
     }
 
     fun openLibraryAcpConfig() { viewModelScope.launch { acpLibraryRunner.loadLibraryConfig() } }
+    fun resetLibraryAcpConfig() { viewModelScope.launch { acpLibraryRunner.resetLibraryConfig() } }
     fun updateLibraryAcpConfig(option: AcpConfigOption, value: String) {
         viewModelScope.launch { acpLibraryRunner.updateLibraryConfig(option, value) }
     }
@@ -204,12 +208,18 @@ class LibraryCompanionViewModel @Inject constructor(
 
     private fun engineForTurn(): AcpBookRouteKey? {
         val saved = acpRepository.state.value
-        if (saved.libraryCompanionProfileId == null) return null
+        if (saved.libraryProfile() == null) return null
         return saved.libraryRouteKey()
             ?: error(acpLibraryRunner.message(R.string.acp_library_route_changed))
     }
 
+    fun organizeDraft(text: String) {
+        savedState["draftOrganization"] = true
+        setDraft(text)
+    }
+
     fun setDraft(value: String) {
+        if (value.isBlank()) savedState["draftOrganization"] = false
         val bounded = value.take(8_000)
         mutable.update { it.copy(draft = bounded) }
         savedState["draft"] = bounded
@@ -243,6 +253,7 @@ class LibraryCompanionViewModel @Inject constructor(
         conversationId.value = null
         savedState["conversationId"] = null
         savedState["draft"] = ""
+        savedState["draftOrganization"] = false
         savedState["selectedBooks"] = longArrayOf()
         savedState["selectedPersonaId"] = null
         mutable.value = LibraryChatSession()
@@ -265,6 +276,7 @@ class LibraryCompanionViewModel @Inject constructor(
         require(conversation.type == LibraryBookScopes.CONVERSATION_TYPE && conversation.bookId == null)
         val scopes = LibraryBookScopes.decode(conversation.bookScopesJson)
         val draft = if (keepDraft) mutable.value.draft else ""
+        if (!keepDraft) savedState["draftOrganization"] = false
         val focused = if (keepDraft) mutable.value.selectedBooks else scopes.take(4).map { it.bookId }.toSet()
         mutable.value = LibraryChatSession(conversation, scopes, focused, conversation.personaId, draft, busy = true)
         conversationId.value = id
@@ -279,6 +291,7 @@ class LibraryCompanionViewModel @Inject constructor(
         if (snapshot.busy || snapshot.draft.isBlank() || isReplyRunning(conversationId.value) ||
             !acpLoaded.value || selectingEngine.value) return
         val engine = runCatching(::engineForTurn)
+        val organize = savedState.get<Boolean>("draftOrganization") == true
         mutable.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             try {
@@ -299,7 +312,7 @@ class LibraryCompanionViewModel @Inject constructor(
                 if (acp == null) {
                     acpLibraryRunner.clear(conversation.id)
                     runner.send(conversation, snapshot.draft.trim(), snapshot.selectedBooks.toList())
-                } else acpLibraryRunner.send(acp, conversation.id, snapshot.draft.trim(), snapshot.selectedBooks.toList())
+                } else acpLibraryRunner.send(acp, conversation.id, snapshot.draft.trim(), snapshot.selectedBooks.toList(), organize)
                 // The composer stays editable during preparation; do not erase a newer draft.
                 if (mutable.value.draft == snapshot.draft) setDraft("")
             } catch (cancelled: CancellationException) { throw cancelled }

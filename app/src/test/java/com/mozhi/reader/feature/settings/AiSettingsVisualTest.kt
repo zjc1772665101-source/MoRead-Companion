@@ -76,6 +76,15 @@ class AiSettingsVisualTest {
         capture("usage-prices-narrow.png")
     }
 
+    @Test @Config(qualifiers = "zh-rCN-w320dp-h640dp-mdpi")
+    fun acpManagementIsReachableWithoutProvidersOrModelAssignments() {
+        var opened = 0
+        show { AiServiceContent(SettingsUiState(), {}, {}, { _, _, _ -> }, onOpenAcpConnections = { opened++ }) }
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        compose.onNodeWithText(context.getString(R.string.acp_settings_title)).performClick()
+        compose.runOnIdle { assertEquals(1, opened) }
+    }
+
     @Test fun readingSetupOnlyOffersOneCompatibleUnassignedModel() {
         val first = state.copy(models = models.take(1), assignments = emptyMap())
         assertEquals(1L, first.firstReadingModel()?.id)

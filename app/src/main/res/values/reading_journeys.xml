@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="readux_global_options">所有书的批注偏好</string>
+    <string name="readux_global_options_hint">显示样式、打开方式和生成方式</string>
+    <string name="readux_expanded">已展开</string>
+    <string name="readux_collapsed">已收起</string>
+    <string name="readux_shelf_query_filtered">当前筛选下没有匹配「%1$s」的书</string>
+    <string name="readux_shelf_query_empty">没有匹配「%1$s」的书</string>
+    <string name="readux_shelf_filters_empty">没有符合当前筛选的书</string>
+    <string name="readux_clear_filters">清除筛选</string>
+    <string name="readux_clear_search">清除搜索</string>
+    <string name="readux_map_read_first">还没有可整理的已读正文。读一段后，再回来生成前情。</string>
+    <string name="readux_group_folders">按文件夹建立分组</string>
+    <string name="readux_group_folders_hint">最多保留两级目录，根目录的书不分组。</string>
+    <string name="readux_txt_hint">TXT 会自动分章，读书时可以重新调整。</string>
+    <string name="readux_import_hidden">已选书中有 %1$d 本不在搜索结果里。</string>
+    <string name="readux_keep_visible">仅保留匹配项</string>
+    <string name="readux_import_failed">未能加入导入队列。你的选择还在，可以重试。</string>
+    <string name="readux_import_limit">每次最多列出 %1$d 本。要找未列出的书，请返回选择更小的子文件夹。</string>
+    <string name="readux_unselect_group">取消选中本组</string>
+    <string name="readux_select_group">选中本组</string>
+    <string name="readux_search_hint">搜索本书内容…</string>
+    <string name="readux_search_running">正在搜索，已找到 %1$d 处</string>
+    <string name="readux_search_failed">搜索未完成，暂时无法判断有没有结果。</string>
+    <string name="readux_search_partial">有些内容未能搜索，已找到 %1$d 处。</string>
+    <string name="readux_search_limited">已显示 %1$d 处，试试更具体的关键词。</string>
+    <string name="readux_search_none">没有找到「%1$s」</string>
+    <string name="readux_search_count">显示 %1$d 处结果</string>
+    <string name="readux_search_prompt">输入关键词查找原文</string>
+    <string name="readux_search_retry">重新搜索</string>
+    <string name="readux_chapter_number">第 %1$d 章</string>
+    <string name="readux_chapter_title">第 %1$d 章 · %2$s</string>
+</resources>

@@ -116,6 +116,38 @@ class StoryMemoryShelf @Inject constructor(private val library: LibraryRepositor
             }
         }
 
+    /** Build a bounded, contiguous account for an explicit "save plot recap" request.
+     * A ranked snippet is never promoted to whole-chapter coverage. No generation or embedding here. */
+    internal suspend fun completeRecap(book: Long, scope: ReadingScope, revision: String, allowRaw: Boolean): String? =
+        withContext(Dispatchers.IO) {
+            if (scope.isWholeBook || scope.maxChapterIndex !in 0..10000) return@withContext null
+            val last = scope.maxChapterIndex
+            val index = index(book,revision,last)
+            val ends = index.coveredEnds(scope)
+            val leaves = index.leaves(scope).associateBy { it.chapter }
+            val chapters = library.getChapters(book).associateBy { it.chapterIndex }
+            val out = StringBuilder()
+            val per = (32_000 / (last + 1)).coerceIn(80,1000)
+            for (i in 0..last) {
+                currentCoroutineContext().ensureActive()
+                val ch = chapters[i] ?: return@withContext null
+                val end = if (i == last) minOf(ch.charCount,scope.maxCharOffset) else ch.charCount
+                if (end <= 0) continue
+                val leaf = leaves[i]
+                val evidence = if (leaf != null && (ends[i] ?: -1) >= end && leaf.outline.isNotBlank())
+                    StoryMap.clip(leaf.outline,per)
+                else {
+                    // Ordinary book access covers the current scene, not raw earlier chapters.
+                    if ((!allowRaw && (i != last || end > 8000)) || end > 32_000 - out.length) return@withContext null
+                    scope.readableText(i,library.readChapterTextStrict(book,ch)).takeIf { it.length == end ||
+                        (i == last && it.length == end - 1) } ?: return@withContext null
+                }
+                if (out.length + evidence.length + 32 > 36_000) return@withContext null
+                out.append("[chapter ").append(i+1).append(" through ").append(end).append("] ").appendLine(evidence)
+            }
+            out.toString().takeIf { it.isNotBlank() && isIndexCurrent(book,index) }
+        }
+
     /** Level 3: exact text from the source, not from generated interpretations. */
     internal suspend fun sourcePassages(bookId: Long, scope: ReadingScope, leaves: List<StoryLeaf>, query: String): StorySourcePassages =
         withContext(Dispatchers.IO) {

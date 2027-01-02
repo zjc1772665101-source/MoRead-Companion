@@ -45,10 +45,10 @@ class AnnotationDiscussionService @Inject constructor(
         data class Failed(val message: String) : Event
     }
 
-    private suspend fun liveScope(bookId: Long): ReadingScope {
+    private suspend fun liveScope(bookId: Long, external: Boolean = false): ReadingScope {
         val book = libraryRepository.getBook(bookId) ?: error("书籍不存在")
         return ReadingScopeResolver.forLiveReader(
-            settingsRepository.companionSpoilerProtectionEnabled.first(), book)
+            external || settingsRepository.companionSpoilerProtectionEnabled.first(), book)
     }
 
     suspend fun addUserReply(bookId: Long, annotationId: Long, content: String): Long {
@@ -72,8 +72,9 @@ class AnnotationDiscussionService @Inject constructor(
                 ?: run { emit(Event.Failed("这条批注已被删除")); return@flow }
             val book = libraryRepository.getBook(bookId)
                 ?: run { emit(Event.Failed("书籍不存在")); return@flow }
-            val scope = liveScope(bookId)
-            val guard = ReadingTurnGuard(scope, { liveScope(bookId) }) {
+            val external = agentLoop.selectedAcp(com.mozhi.reader.ai.client.AiTask.DISCUSS) != null
+            val scope = liveScope(bookId,external)
+            val guard = ReadingTurnGuard(scope, { liveScope(bookId,external) }) {
                 if (scope.isWholeBook) null else LiveReadingCursor.snapshot(bookId)
             }
             if (annotation.bookId != bookId) {
@@ -137,7 +138,7 @@ class AnnotationDiscussionService @Inject constructor(
             )
             val text = StringBuilder()
             guard.validate()
-            agentLoop.runDetached(history, tools, maxRounds = 5, readingGuard = guard).collect { event ->
+            agentLoop.runDetached(history, tools, maxRounds = 5, readingGuard = guard, expectedExternal = external).collect { event ->
                 guard.validateStream()
                 when (event) {
                     is AgentEvent.Text -> {

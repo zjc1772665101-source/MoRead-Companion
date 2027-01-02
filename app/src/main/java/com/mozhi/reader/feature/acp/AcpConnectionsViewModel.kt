@@ -1,6 +1,13 @@
 package com.mozhi.reader.feature.acp
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import com.mozhi.reader.ai.client.AcpTaskRoutes
+import com.mozhi.reader.ai.client.AiTask
+import com.mozhi.reader.core.acp.AcpBookRouteKey
+import com.mozhi.reader.core.acp.routeKey
+import com.mozhi.reader.core.database.entity.ModelRole
 import androidx.lifecycle.viewModelScope
 import com.mozhi.reader.ai.acp.AcpBridgeDiscoveryClient
 import com.mozhi.reader.ai.acp.AcpSessionManager
@@ -26,7 +33,8 @@ data class DiscoveredAgents(val connection: AcpConnectionConfig, val agents: Lis
 class AcpConnectionsViewModel @Inject constructor(
     private val repository: AcpRepository,
     private val discovery: AcpBridgeDiscoveryClient,
-    private val manager: AcpSessionManager
+    private val manager: AcpSessionManager,
+    @ApplicationContext private val context: Context
 ) : ViewModel() {
     val state = repository.state
     private val _busy = MutableStateFlow(false)
@@ -43,6 +51,7 @@ class AcpConnectionsViewModel @Inject constructor(
     val testResult = _testResult.asStateFlow()
     private val _testedProfileName = MutableStateFlow("")
     val testedProfileName = _testedProfileName.asStateFlow()
+    private var testedRoute: AcpBookRouteKey? = null
 
     init { run { repository.load() } }
 
@@ -83,7 +92,26 @@ class AcpConnectionsViewModel @Inject constructor(
         _discovered.value = null
     }
     fun dismissDiscovery() { _discovered.value = null }
-    fun test(id: String) = run { _testedProfileName.value = repository.state.value.profiles.find { it.id == id }?.name.orEmpty(); _testResult.value = manager.testProfileConnection(id).getOrThrow() }
-    fun dismissTest() { _testResult.value = null }
+    fun test(id: String) = run {
+        testedRoute = null
+        val route = requireNotNull(repository.load().routeKey(id))
+        _testedProfileName.value = repository.state.value.profiles.find { it.id == id }?.name.orEmpty()
+        val result = manager.testProfileConnection(id).getOrThrow()
+        require(repository.load().routeKey(id) == route)
+        testedRoute = route
+        _testResult.value = result
+    }
+    fun useTestedAsCompanion(done: () -> Unit) = run {
+        val result = requireNotNull(_testResult.value)
+        require(result.sessionReady && !result.authRequired)
+        val route = requireNotNull(testedRoute)
+        require(repository.load().routeKey(route.profileId) == route)
+        // No prompt, no role-wide activation of background jobs, no replacement of the saved API model.
+        AcpTaskRoutes.save(context, AcpTaskRoutes.key(ModelRole.CHAT), route,
+            AiTask.CHAT, AiTask.CHAT.modelId(context), null)
+        dismissTest()
+        done()
+    }
+    fun dismissTest() { testedRoute = null; _testResult.value = null }
     fun dismissError() { _failed.value = false }
 }

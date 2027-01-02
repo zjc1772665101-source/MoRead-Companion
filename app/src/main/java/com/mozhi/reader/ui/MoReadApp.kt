@@ -359,8 +359,7 @@ fun MoReadApp(
                         viewModel = hiltViewModel<SettingsViewModel>(settingsEntry),
                         onOpenChatDisplay = { navController.navigate("settings-chat-display") },
                         onOpenProactive = { navController.navigate("settings-proactive") },
-                        onOpenMemory = { navController.navigate("settings-memory") },
-                        onOpenAcpConnections = { navController.navigate("acp-connections") }
+                        onOpenMemory = { navController.navigate("settings-memory") }
                     )
                 }
                 settingsComposable("settings-chat-display", navController) { entry ->
@@ -431,10 +430,11 @@ fun MoReadApp(
                     // AI 服务与设置页共用同一个热状态，避免推入二级页时重新订阅数据库，
                     // 先画一帧空列表再补内容造成的闪烁。
                     val settingsEntry = remember(entry) {
-                        navController.getBackStackEntry(RootDestination.Settings.route)
+                        runCatching { navController.getBackStackEntry(RootDestination.Settings.route) }.getOrElse { entry }
                     }
                     AiServiceScreen(
                         onBack = navController::popBackStack,
+                        onOpenAcpConnections = { navController.navigate("acp-connections") },
                         onOpenProvider = { providerId ->
                             navController.navigate("provider/$providerId")
                         },
@@ -565,6 +565,7 @@ fun MoReadApp(
                                 navController.navigate("companion-chat/$bookId")
                             },
                             onOpenBookCompanion = { bookId -> navController.navigate("annotation-limits/$bookId") },
+                            onManageAiServices = { navController.navigate("ai-services") },
                             onOpenListenPlayer = { bookId -> navController.navigate("listen/$bookId") },
                             onOpenStage = { bookId, chapterIndex, offset ->
                                 navController.navigate("stage/$bookId?chapter=$chapterIndex&offset=$offset")
@@ -685,6 +686,7 @@ fun MoReadApp(
                             bookId = bookId,
                             companionViewModel = companionViewModel,
                             onBack = navController::popBackStack,
+                            onManageServices = { navController.navigate("ai-services") },
                             onLocateInBook = { chapterIndex, start, end, sourceAnchorJson ->
                                 navController.previousBackStackEntry?.savedStateHandle?.let { handle ->
                                     handle.requestReaderLocate(ReaderLocateRequest(chapterIndex, start, end, sourceAnchorJson))

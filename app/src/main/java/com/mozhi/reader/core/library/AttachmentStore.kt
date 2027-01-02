@@ -134,11 +134,35 @@ class AttachmentStore @Inject constructor(
             runCatching { resolve(attachment).readText() }.getOrNull()
         }
 
+    /** Read only a user-selected file belonging to this conversation, never an arbitrary path restored from metadata. */
+    internal suspend fun acpParts(conversationId: Long, metadata: String): List<com.mozhi.reader.ai.client.ChatPart> =
+        withContext(Dispatchers.IO) {
+            val directory = conversationDir(conversationId).canonicalFile
+            val items = MessageAttachment.decode(metadata)
+            require(items.size in 1..8) { context.getString(com.mozhi.reader.R.string.acp_task_attachment) }
+            items.map { item ->
+                val file = resolve(item).canonicalFile
+                require(file.parentFile == directory && file.isFile) { context.getString(com.mozhi.reader.R.string.acp_task_attachment) }
+                when (item.type) {
+                    MessageAttachment.TYPE_TEXT_FILE -> {
+                        require(file.length() <= MAX_TEXT_FILE_BYTES) { context.getString(com.mozhi.reader.R.string.acp_task_attachment) }
+                        com.mozhi.reader.ai.client.ChatPart.Text(file.readText())
+                    }
+                    MessageAttachment.TYPE_IMAGE -> {
+                        require(file.length() in 1..(4L * 1024 * 1024) && item.mime == "image/jpeg") { context.getString(com.mozhi.reader.R.string.acp_task_attachment) }
+                        com.mozhi.reader.ai.client.ChatPart.Image(Base64.encodeToString(file.readBytes(), Base64.NO_WRAP), item.mime)
+                    }
+                    else -> throw IllegalArgumentException(context.getString(com.mozhi.reader.R.string.acp_task_attachment))
+                }
+            }
+        }
+
     fun resolve(attachment: MessageAttachment): File = File(context.filesDir, attachment.path)
 
     suspend fun deleteFor(conversationId: Long) {
         withContext(Dispatchers.IO) {
             runCatching { conversationDir(conversationId).deleteRecursively() }
+            com.mozhi.reader.ai.acp.AcpActionReceipts.clear(context,conversationId)
         }
     }
 

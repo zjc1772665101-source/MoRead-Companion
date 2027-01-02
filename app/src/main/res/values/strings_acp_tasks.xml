@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="acp_task_profile_label">ACP · %1$s</string>
+    <string name="acp_task_agent_default">跟随 Agent</string>
+    <string name="acp_task_scope_hint">运行这项任务时，会把它所需的内容交给所选 Agent；已开启的后台任务也会使用它。不会因此开启自动任务或查书权限。</string>
+    <string name="acp_task_reselect">这个 ACP 连接已更改或移除。请在「AI 服务」重新选择任务模型；本次未改用其他服务。</string>
+    <string name="acp_task_special">向量检索、重排、语音合成和生成图片需要相应的专用服务。ACP 仍可写朗读脚本、封面提示词等文字。</string>
+    <string name="acp_task_image">这个 Agent 没有声明能读取图片；可移除图片或改用支持图片的模型。</string>
+    <string name="acp_task_incomplete">Agent 没有完整结束本次任务，未采用不完整的结果。</string>
+    <string name="acp_task_permission">这个任务不允许 Agent 在远端调用工具或获得额外权限。请使用只处理所给内容的 Agent。</string>
+    <string name="acp_task_effort_unavailable">这个 Agent 不支持所选思考强度。请改为「跟随 Agent」，或选择它支持的强度。</string>
+    <string name="acp_task_bad_reply">上一步没有完成新的操作。请查看已保存的结果再决定是否重试。</string>
+    <string name="acp_task_add_source">请在「AI 服务」连接一个 ACP Agent，或添加支持对话的 API 模型。</string>
+    <string name="acp_task_chat_retry">当前会话的模型刚刚改变。请在聊天中重试，让它使用正确的阅读范围。</string>
+    <string name="acp_task_usage_unknown">记录已发起的请求次数；Agent 未返回可核对的 Token 或费用。</string>
+    <string name="acp_task_output_long">Agent 输出过长，未采用不完整的结果。</string>
+    <string name="acp_task_attachment">没有发出附件。请重新选择这次会话里的图片或文本文件。</string>
+    <string name="acp_task_action_unavailable">这项操作需要先在「AI 服务」配置对应服务，未改用其他模型。</string>
+    <string name="acp_library_organize">整理书架</string>
+    <string name="acp_library_preview_request">帮我整理书架，先给我看看方案。</string>
+    <string name="acp_library_pick_books">先点「选书」选出这次要整理的书，不会把整个书架发给 Agent。</string>
+    <string name="acp_library_preview_ready">整理方案已准备好。先查看预览，确认后才会更改书架。</string>
+    <string name="acp_local_query">把这本书已读范围内的查询结果发给当前智能体？本次对话轮内的同类查阅不再询问。</string>
+    <string name="acp_local_notes">允许当前智能体查阅本书已读范围内的笔记和批注？仅限本轮。</string>
+    <string name="acp_local_memory">查询会发给已配置的向量服务，可能产生用量；只将这本书的相关记忆发给当前智能体。</string>
+    <string name="acp_local_write">在这本书中保存以下内容？只执行这一次。</string>
+    <string name="acp_local_web">用已配置的搜索服务处理这个请求？查询会发给该服务，可能产生用量。</string>
+    <string name="acp_local_media">用已配置的媒体服务生成这个内容？可能产生用量。</string>
+    <string name="acp_local_catalog">把符合此次搜索的书架信息发给当前智能体？不会发送书的正文。</string>
+    <string name="acp_local_allow">允许此次操作</string>
+    <string name="acp_local_deny">不允许</string>
+    <string name="acp_local_media_ready">已生成，可在这条消息里查看。</string>
+    <string name="acp_recap_incomplete">已读内容的证据还不完整，旧梗概没有改动。可先在「故事地图」整理已读章节，再重试。</string>
+    <string name="acp_action_uncertain">上次操作可能已执行，为避免重复保存或扣费没有再做。请先查看笔记或媒体；确需重做时，请发起一条新请求。</string>
+    <string name="acp_local_progress">把这本书的阅读进度和笔记、批注数量发给当前智能体？</string>
+    <string name="acp_local_secure">只能通过安全连接查阅更多内容。请在「AI 服务」换用 HTTPS、WSS 或本机连接。</string>
+    <string name="acp_recap_ahead">原有梗概覆盖到更靠后的章节。这次回读不会覆盖它。</string>
+</resources>

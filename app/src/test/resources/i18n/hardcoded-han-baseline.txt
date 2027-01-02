@@ -10,7 +10,7 @@ feature/bookdetail/BookDetailViewModel.kt	35
 feature/bookshelf/BookCollectionComponents.kt	18
 feature/bookshelf/BookCovers.kt	1
 feature/bookshelf/BookshelfHeader.kt	36
-feature/bookshelf/BookshelfLayouts.kt	21
+feature/bookshelf/BookshelfLayouts.kt	13
 feature/bookshelf/BookshelfScreen.kt	15
 feature/bookshelf/BookshelfViewModel.kt	31
 feature/bookshelf/ShelfCollectionDrag.kt	3
@@ -23,7 +23,7 @@ feature/companion/CompanionScreen.kt	20
 feature/companion/CompanionStatistics.kt	9
 feature/companion/CompanionStatsScreen.kt	26
 feature/companion/LibraryChatComponents.kt	6
-feature/companion/LibraryChatConversation.kt	20
+feature/companion/LibraryChatConversation.kt	18
 feature/companion/LibraryChatHistory.kt	4
 feature/companion/LibraryCompanionScreen.kt	15
 feature/companion/LibraryCompanionViewModel.kt	12
@@ -43,7 +43,7 @@ feature/importer/EpubGenerator.kt	7
 feature/importer/EpubMetadataResolver.kt	7
 feature/importer/EpubTocMapper.kt	14
 feature/importer/ImportCoordinator.kt	25
-feature/importer/ImportPickerScreen.kt	30
+feature/importer/ImportPickerScreen.kt	24
 feature/importer/ImportPreviewScreen.kt	28
 feature/importer/ImportPreviewViewModel.kt	16
 feature/importer/ImportSessionStore.kt	1
@@ -105,7 +105,6 @@ feature/reader/ReaderPane.kt	2
 feature/reader/ReaderPhysicalKeysSheet.kt	35
 feature/reader/ReaderScreen.kt	11
 feature/reader/ReaderScrollPane.kt	2
-feature/reader/ReaderSearch.kt	10
 feature/reader/ReaderSelectionMediaViewModel.kt	19
 feature/reader/ReaderSettingsSheet.kt	2
 feature/reader/ReaderStyleEditorComponents.kt	17
@@ -130,7 +129,7 @@ feature/reader/ReaderViewModel.kt	53
 feature/reader/ScrollPaneHolder.kt	1
 feature/reader/TextCleanupPreviewDialog.kt	10
 feature/reader/TextReplacementRuleAgent.kt	11
-feature/reader/TranslationModelSelector.kt	3
+feature/reader/TranslationModelSelector.kt	2
 feature/reader/engine/AndroidTextMeasure.kt	3
 feature/reader/engine/ChapterTypesetter.kt	1
 feature/reader/engine/EpubBoxLayoutBackend.kt	1
@@ -151,7 +150,7 @@ feature/review/ReviewExporter.kt	11
 feature/review/ReviewOptionsMenu.kt	25
 feature/review/ReviewTemplateEditor.kt	24
 feature/review/ReviewTypography.kt	5
-feature/settings/AiServiceScreen.kt	37
+feature/settings/AiServiceScreen.kt	33
 feature/settings/AiSettingsComponents.kt	10
 feature/settings/AnnotationPromptSettingsScreen.kt	9
 feature/settings/ApiLogScreen.kt	31

@@ -31,11 +31,16 @@ class LibraryCompanionToolset @Inject constructor(
     private val shelf: ShelfOrganizationRepository,
     private val organization: LibraryOrganizationCoordinator
 ) {
-    suspend fun forConversation(sources: LibraryConversationSources, personaId: Long?): List<AgentTool> {
+    /** Preview only. The UI still owns the separate, checked confirmation. */
+    internal fun organizationPreview(): AgentTool = LibraryOrganizationTool(organization)
+
+    suspend fun forConversation(sources: LibraryConversationSources, personaId: Long?, focusedAcpScopes: List<LibraryBookScope>? = null): List<AgentTool> {
         val catalog = LibraryCatalogTool(library, shelf)
         val organizer = LibraryOrganizationTool(organization)
         // Schemas come from an actual catalog entry; constructing them does not read its text.
-        val sample = library.getBooks().firstOrNull { it.removedAt == 0L } ?: return listOf(catalog, organizer, CreateChartTool())
+        val sample = if (focusedAcpScopes == null) library.getBooks().firstOrNull { it.removedAt == 0L }
+            else focusedAcpScopes.firstOrNull()?.let { library.getBook(it.bookId) }
+        if (sample == null) return listOf(catalog, organizer, CreateChartTool())
         val names = setOf("list_chapters", "list_notes", "list_annotations", "read_book_section", "read_story_memory", "search_book", "grep_book", "count_mentions")
         val templates = readerTools.forBook(sample.id, personaId, enabledTools = names,
             readingScope = ReadingScope.upto(0, 0), memoryScope = MemoryScope(longTermEnabled = false), buildMissingIndex = false)
@@ -43,14 +48,15 @@ class LibraryCompanionToolset @Inject constructor(
         // 并发的只读调用可能同时解析同一本书的工具；重复构造无害，但映射本身必须线程安全。
         val resolved = java.util.concurrent.ConcurrentHashMap<Pair<Long, String>, AgentTool>()
         return listOf(catalog, organizer, CreateChartTool()) + templates.map { template ->
-            ScopedLibraryTool(template, emptyList(), guard::validate, resolve = sources::authorize) { scope, arguments ->
+            ScopedLibraryTool(template, focusedAcpScopes.orEmpty(), guard::validate,
+                resolve = if (focusedAcpScopes == null) sources::authorize else null) { scope, arguments ->
                 val args = boundedLibraryArguments(template.spec.name, arguments, scope)
                 val tool = resolved.getOrPut(scope.bookId to template.spec.name) {
                     when (template.spec.name) {
                         "list_notes" -> ListNotesTool(notes, scope.bookId, personaId, scope.readingScope, strictSourceScope = true)
                         "list_annotations" -> ListAnnotationsTool(library, annotations, scope.bookId, personaId, scope.readingScope, strictSourceScope = true)
                         else -> readerTools.forBook(scope.bookId, personaId, enabledTools = names, readingScope = scope.readingScope,
-                            memoryScope = MemoryScope(longTermEnabled = false), buildMissingIndex = false).first { it.spec.name == template.spec.name }
+                            memoryScope = MemoryScope(longTermEnabled = false), buildMissingIndex = false, localRetrievalOnly = focusedAcpScopes != null).first { it.spec.name == template.spec.name }
                     }
                 }
                 // Network embedding queries must not hold the book's filesystem mutation lock.

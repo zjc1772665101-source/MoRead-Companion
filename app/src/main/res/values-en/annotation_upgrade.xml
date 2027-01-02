@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="annotation_upgrade_annotations">Annotations</string>
-    <string name="annotation_upgrade_more_settings">More settings</string>
+    <string name="annotation_upgrade_more_settings">Companion settings for this book</string>
     <string name="annotation_upgrade_preparation">Prepare ahead</string>
     <string name="annotation_upgrade_prepare_follow">As you read</string>
     <string name="annotation_upgrade_prepare_current">This chapter</string>

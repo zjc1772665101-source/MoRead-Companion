@@ -27,7 +27,7 @@ class RollingSummarizer @Inject constructor(
     /**
      * 为 [conversationId] 推进一次提要。返回 true 表示提要有更新（调用方可据此决定是否重取）。
      */
-    suspend fun refresh(conversationId: Long): Boolean {
+    suspend fun refresh(conversationId: Long, expectedAcp: com.mozhi.reader.core.acp.AcpBookRouteKey? = null, requireApi: Boolean = false): Boolean {
         val conversation = chatDao.getConversation(conversationId) ?: return false
         // 固化水位之前的消息已是长期记忆；提要水位必须跟上，否则提要会重复讲已固化的内容。
         RollingSummaryPlanner.watermarkAfterConsolidation(
@@ -45,7 +45,8 @@ class RollingSummarizer @Inject constructor(
         ) ?: return false
 
         val resolved = try {
-            clientFactory.get().forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.ROLLING)
+            if (expectedAcp == null) clientFactory.get().forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.ROLLING, requireApi = requireApi)
+            else clientFactory.get().forRole(ModelRole.CHEAP, com.mozhi.reader.ai.client.AiTask.ROLLING, expectedAcp)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {

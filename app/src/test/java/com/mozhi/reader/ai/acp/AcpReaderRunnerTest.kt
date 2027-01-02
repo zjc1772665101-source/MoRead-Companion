@@ -164,13 +164,13 @@ class AcpReaderRunnerTest {
         val model = remote.sent.receive()
         assertEquals(JsonPrimitive("session/set_config_option"), model["method"])
         assertEquals(JsonPrimitive("strong"), model["params"]!!.jsonObject["value"])
-        remote.response(model, "{}")
+        remote.response(model, "{"+configurableSession.removePrefix(",").replace("\"currentValue\":\"default\"", "\"currentValue\":\"strong\"")+"}")
         val mode = remote.sent.receive()
         assertEquals(JsonPrimitive("session/set_mode"), mode["method"])
         remote.response(mode, "{}")
         val effort = remote.sent.receive()
         assertEquals(JsonPrimitive(true), effort["params"]!!.jsonObject["value"])
-        remote.response(effort, "{}")
+        remote.response(effort, "{"+configurableSession.removePrefix(",").replace("\"currentValue\":\"default\"", "\"currentValue\":\"strong\"").replace("\"currentValue\":false", "\"currentValue\":true")+"}")
         val prompt = remote.sent.receive()
         assertEquals(JsonPrimitive("session/prompt"), prompt["method"])
         remote.update("configured", """{"sessionUpdate":"current_mode_update","currentModeId":"plan"}""")
@@ -183,7 +183,7 @@ class AcpReaderRunnerTest {
 
         val update = async { f.runner.updateBookConfig(11, options.first { it.id == "model" }, "default") }
         val change = remote.sent.receive()
-        remote.response(change, "{}")
+        remote.response(change, "{"+configurableSession.removePrefix(",").replace("\"currentValue\":false", "\"currentValue\":true")+"}")
         update.await()
         assertTrue(remote.isOpen)
         assertEquals("default", f.runner.bookConfig.value!!.options.first { it.id == "model" }.currentValue)
@@ -192,22 +192,21 @@ class AcpReaderRunnerTest {
         assertFalse(remote.isOpen)
     }
 
-    @Test fun configIgnoresRemovedAndRejectedOverridesButAuthenticationAborts() = runTest {
+    @Test fun rejectedPinnedModelAndAuthenticationAbortBeforeSendingQuestion() = runTest {
         val f = Fixture(backgroundScope)
         val route = f.saved.value.bookRouteKey(11)!!
         f.repo.setBookConfigOverride(11, route, AcpBookConfigOverride("removed", "obsolete"))
         f.repo.setBookConfigOverride(11, route, AcpBookConfigOverride("model", "strong"))
         f.messages[7] = listOf(message(1, 7, "user", "read scope", 0, 2))
-        val turn = async { f.runner.run("p", 0, 0, identity(), "fixture", guard(0, 2), 1).toList() }
+        val turn = async { runCatching { f.runner.run("p", 0, 0, identity(), "fixture", guard(0, 2), 1).toList() } }
         val remote = f.open("rejected", extraResult = configurableSession)
         val setter = remote.sent.receive()
         assertEquals(JsonPrimitive("model"), setter["params"]!!.jsonObject["configId"])
         remote.reject(setter, -32602, "Invalid option value")
-        val prompt = remote.sent.receive()
-        assertEquals(JsonPrimitive("session/prompt"), prompt["method"])
-        remote.finish(prompt, "rejected", "Fallback")
-        turn.await()
-        assertEquals("default", f.runner.bookConfig.value!!.options.first { it.id == "model" }.currentValue)
+        assertEquals("resource:${R.string.acp_saved_config_unavailable}", turn.await().exceptionOrNull()?.message)
+        assertFalse(remote.isOpen)
+        assertTrue(remote.drain().none { it["method"] == JsonPrimitive("session/prompt") })
+        assertEquals("read scope", f.messages[7]!!.last().content)
         f.runner.invalidate(11)
 
         f.messages[7] = listOf(message(2, 7, "user", "retry", 0, 2))
@@ -217,6 +216,22 @@ class AcpReaderRunnerTest {
         assertEquals("resource:${R.string.acp_authentication_required}", unauthorized.await().exceptionOrNull()?.message)
         assertFalse(inaccessible.isOpen)
         assertTrue(inaccessible.drain().isEmpty())
+    }
+
+    @Test fun legacyModelAckWithoutReadbackDoesNotSendContent() = runTest {
+        val f = Fixture(backgroundScope)
+        val route = f.saved.value.bookRouteKey(11)!!
+        f.repo.setBookConfigOverride(11, route, AcpBookConfigOverride("model", "strong", AcpConfigOptionSource.LEGACY_MODEL))
+        f.messages[7] = listOf(message(1, 7, "user", "read scope", 0, 2))
+        val legacy = ""","models":{"currentModelId":"default","availableModels":[{"modelId":"default"},{"modelId":"strong"}]}"""
+        val turn = async { runCatching { f.runner.run("p", 0, 0, identity(), "fixture", guard(0, 2), 1).toList() } }
+        val remote = f.open("legacy", extraResult = legacy)
+        val setter = remote.sent.receive()
+        assertEquals(JsonPrimitive("session/set_model"), setter["method"])
+        remote.response(setter, "{}")
+        assertEquals("resource:${R.string.acp_saved_config_unavailable}", turn.await().exceptionOrNull()?.message)
+        assertTrue(remote.drain().none { it["method"] == JsonPrimitive("session/prompt") })
+        assertEquals("read scope", f.messages[7]!!.last().content)
     }
 
     @Test fun sendsOnlyFilteredReadHistoryAndReusesOnlyForwardCompatibleSession() = runTest {

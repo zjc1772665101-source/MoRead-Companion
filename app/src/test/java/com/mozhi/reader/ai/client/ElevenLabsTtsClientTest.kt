@@ -37,7 +37,7 @@ class ElevenLabsTtsClientTest {
             assertEquals(1.1f, body["voice_settings"]!!.jsonObject["speed"]!!.jsonPrimitive.float, 0.001f)
             reply(request)
         }.build()
-        val factory = AiClientFactory(mockk(), mockk(), store, mockk(), keys, http, mockk(), mockk(relaxed = true))
+        val factory = AiClientFactory(mockk(), mockk(), store, mockk(), keys, http, mockk(), mockk(relaxed = true), mockk(relaxed = true), OkHttpClient())
         val result = factory.mediaForRole(ModelRole.TTS).client.synthesizeSpeech("你好")
         assertArrayEquals(audio, result.bytes)
         assertEquals("eleven-request", result.generationId)

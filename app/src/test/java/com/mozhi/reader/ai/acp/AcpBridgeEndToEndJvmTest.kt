@@ -65,6 +65,7 @@ class AcpBridgeEndToEndJvmTest {
                 coEvery { repo.getToken("c") } returns "fixture-token"
                 coEvery { repo.setLastActiveProfileId(any()) } just Runs
                 coEvery { repo.recordRecentSession(any()) } just Runs
+                coEvery { repo.privateTaskIds(any()) } returns emptySet()
                 val session = AcpSessionManager(scope, http, repo, discovery); manager = session
                 session.selectProfile("p")
                 assertEquals(AcpConnectionStatus.CONNECTED, session.state.value.connectionStatus)

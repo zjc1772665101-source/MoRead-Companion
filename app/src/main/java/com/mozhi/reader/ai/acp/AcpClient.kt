@@ -135,9 +135,9 @@ class AcpClient(private val transport: AcpTransport, scope: CoroutineScope, priv
     internal suspend fun newBookToolSession() = request("session/new", buildJsonObject {
         put("_meta", buildJsonObject { put("com.mozhi.reader/book-tools", 1) })
     })
-    internal suspend fun promptWithBookTools(id: String, text: String, turn: String) =
+    internal suspend fun promptWithBookTools(id: String, text: String, turn: String, blocks: JsonArray? = null) =
         request("session/prompt", buildJsonObject {
-            put("sessionId", id); put("prompt", buildJsonArray { add(buildJsonObject { put("type","text"); put("text",text) }) })
+            put("sessionId", id); put("prompt", blocks ?: buildJsonArray { add(buildJsonObject { put("type","text"); put("text",text) }) })
             put("_meta", buildJsonObject { put("com.mozhi.reader/book-tools", buildJsonObject { put("turnId",turn) }) })
         }, timeoutMs = null)
     suspend fun initialize(): AcpInitializeResult = parseInitializeResult(request("initialize", buildJsonObject { put("protocolVersion", 1); put("clientCapabilities", JsonObject(emptyMap())); put("clientInfo", buildJsonObject { put("name", "MoRead"); put("version", "1") }) }))
@@ -147,6 +147,9 @@ class AcpClient(private val transport: AcpTransport, scope: CoroutineScope, priv
     suspend fun resumeSession(sessionId: String, cwd: String? = null, mcpServers: List<JsonObject>? = null) = request("session/resume", sessionArgs(sessionId, cwd, mcpServers))
     suspend fun listSessions(cursor: String? = null): AcpSessionListResult { val result = request("session/list", buildJsonObject { if (cursor != null) put("cursor", cursor) }); return AcpSessionListResult(result.array("sessions").mapNotNull { (it as? JsonObject)?.let { o -> o.string("sessionId")?.let { id -> AcpSessionInfo(id, o.string("cwd"), o.string("title"), o.string("updatedAt"), o.obj("_meta")) } } }, result.string("nextCursor")) }
     suspend fun prompt(sessionId: String, text: String) = request("session/prompt", buildJsonObject { put("sessionId", sessionId); put("prompt", buildJsonArray { add(buildJsonObject { put("type", "text"); put("text", text) }) }) }, timeoutMs = null)
+    /** An explicit array allows clients to send only attachments already present on this turn. */
+    internal suspend fun promptBlocks(sessionId: String, blocks: JsonArray) =
+        request("session/prompt", buildJsonObject { put("sessionId", sessionId); put("prompt", blocks) }, timeoutMs = null)
     suspend fun sendRawNotification(method: String, params: JsonElement) = transport.send(rpcNotification(method, params))
     suspend fun cancel(sessionId: String) = sendRawNotification("session/cancel", buildJsonObject { put("sessionId", sessionId) })
     suspend fun setConfigOption(sessionId: String, configId: String, value: String, valueType: AcpConfigValueType = AcpConfigValueType.SELECT) = request("session/set_config_option", buildJsonObject { put("sessionId", sessionId); put("configId", configId); put("value", if (valueType == AcpConfigValueType.BOOLEAN) JsonPrimitive(value == "true") else JsonPrimitive(value)) })

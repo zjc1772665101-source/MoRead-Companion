@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="acp_task_profile_label">ACP · %1$s</string>
+    <string name="acp_task_agent_default">Agent default</string>
+    <string name="acp_task_scope_hint">This agent receives the content needed for this task, including work already enabled in the background. Selecting it does not enable automatic tasks or grant book lookup.</string>
+    <string name="acp_task_reselect">This ACP connection was changed or removed. Choose the task model again in AI services. No other service was used.</string>
+    <string name="acp_task_special">Embeddings, reranking, speech synthesis and image generation need dedicated services. ACP can still write text such as narration scripts and cover prompts.</string>
+    <string name="acp_task_image">This agent does not advertise image input. Remove the image or select a model that supports it.</string>
+    <string name="acp_task_incomplete">The agent did not finish the task. Its partial result was not accepted.</string>
+    <string name="acp_task_permission">This task does not authorize remote tools or extra permissions. Use a text-processing agent that works with the supplied content.</string>
+    <string name="acp_task_effort_unavailable">The agent does not support that reasoning level. Choose Agent default or select a supported level.</string>
+    <string name="acp_task_bad_reply">The last step did not complete a new action. Check existing results before retrying.</string>
+    <string name="acp_task_add_source">Connect an ACP agent or add a chat-capable API model in AI services.</string>
+    <string name="acp_task_chat_retry">The conversation model changed. Retry in chat so the correct reading scope is used.</string>
+    <string name="acp_task_usage_unknown">Counts prompt attempts. The agent did not report billable tokens or cost.</string>
+    <string name="acp_task_output_long">The response was too long. Its partial result was not accepted.</string>
+    <string name="acp_task_attachment">The attachment could not be sent. Select an image or text file again in this conversation.</string>
+    <string name="acp_task_action_unavailable">Configure the required service in AI services first. No other model was used.</string>
+    <string name="acp_library_organize">Organize shelf</string>
+    <string name="acp_library_preview_request">Suggest how to organize my selected books. Show me a preview first.</string>
+    <string name="acp_library_pick_books">Select the books to organize first. The rest of your shelf is not sent to the agent.</string>
+    <string name="acp_library_preview_ready">Your shelf preview is ready. Nothing changes until you review and confirm it.</string>
+    <string name="acp_local_query">Send results from the part you have read to this agent? Similar lookups in this turn won’t ask again.</string>
+    <string name="acp_local_notes">Let this agent see notes and annotations within this book’s reading progress for this turn?</string>
+    <string name="acp_local_memory">The query goes to your embedding service and may incur usage. Only relevant memories from this book are shared with this agent.</string>
+    <string name="acp_local_write">Save the following in this book? This authorizes one change.</string>
+    <string name="acp_local_web">Send this request to your search service? Usage charges may apply.</string>
+    <string name="acp_local_media">Generate this with your configured media service? Usage charges may apply.</string>
+    <string name="acp_local_catalog">Share matching shelf entries with this agent? Book text is not sent.</string>
+    <string name="acp_local_allow">Allow this request</string>
+    <string name="acp_local_deny">Don’t allow</string>
+    <string name="acp_local_media_ready">Created. You can open it in this message.</string>
+    <string name="acp_recap_incomplete">The read chapters are not fully covered yet. Your previous recap is unchanged. Prepare the read chapters in Story Map and try again.</string>
+    <string name="acp_action_uncertain">The last action may have run and was not repeated. Check your notes or media first. To run it again deliberately, send a new request.</string>
+    <string name="acp_local_progress">Share this book’s reading progress and counts of notes and annotations with this agent?</string>
+    <string name="acp_local_secure">To share additional content, use HTTPS, WSS or a loopback connection in AI Services.</string>
+    <string name="acp_recap_ahead">Your saved recap covers a later reading position. It was not replaced during this reread.</string>
+</resources>

@@ -45,6 +45,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -68,7 +69,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mozhi.reader.core.database.entity.BookEntity
 import com.mozhi.reader.core.database.entity.BookReadState
-import com.mozhi.reader.core.database.entity.label
 import com.mozhi.reader.core.database.entity.isPinned
 import com.mozhi.reader.core.database.entity.readState
 import com.mozhi.reader.core.datastore.ShelfLayout
@@ -176,9 +176,9 @@ internal fun BookGrid(
             )
         }
         }
-        if (entries.isEmpty()) {
+        if (entries.isEmpty() && !state.loadingShelf) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                if (state.totalBooks == 0) EmptyBookshelf(onImport) else NoShelfResults(query = searchQuery, filter = state.filter)
+                if (state.totalBooks == 0) EmptyBookshelf(onImport) else NoShelfResults(searchQuery, state.filter, onClearSearch = { onSearchChange("") }, onClearFilter = onClearFilter)
             }
         }
         gridItems(entries, key = ShelfEntry::key) { entry ->
@@ -292,8 +292,8 @@ internal fun BookList(
             )
         }
         }
-        if (entries.isEmpty()) {
-            item { if (state.totalBooks == 0) EmptyBookshelf(onImport) else NoShelfResults(query = searchQuery, filter = state.filter) }
+        if (entries.isEmpty() && !state.loadingShelf) {
+            item { if (state.totalBooks == 0) EmptyBookshelf(onImport) else NoShelfResults(searchQuery, state.filter, onClearSearch = { onSearchChange("") }, onClearFilter = onClearFilter) }
         }
         listItems(entries, key = ShelfEntry::key) { entry ->
             when (entry) {
@@ -568,7 +568,7 @@ private fun ListBookItem(
 
 /** 书架非空但过滤后为零：搜索与筛选都可能造成，得说清是哪一种。 */
 @Composable
-private fun NoShelfResults(query: String, filter: ShelfFilter) {
+private fun NoShelfResults(query: String, filter: ShelfFilter, onClearSearch: () -> Unit, onClearFilter: () -> Unit) {
     val searching = query.isNotBlank()
     Column(
         modifier = Modifier
@@ -584,26 +584,19 @@ private fun NoShelfResults(query: String, filter: ShelfFilter) {
         )
         Text(
             text = when {
-                searching -> "没有匹配「${query.trim()}」的书"
-                filter.tagIds.isNotEmpty() -> "没有同时符合当前标签条件的书"
-                filter.readState != null -> "没有${filter.readState.label()}的书"
-                else -> "书架是空的"
+                searching && filter.isActive -> stringResource(R.string.readux_shelf_query_filtered, query.trim())
+                searching -> stringResource(R.string.readux_shelf_query_empty, query.trim())
+                else -> stringResource(R.string.readux_shelf_filters_empty)
             },
             style = MaterialTheme.typography.titleSmall,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 12.dp)
         )
-        Text(
-            text = if (searching) {
-                "试试书名、作者或标签的其他关键词"
-            } else {
-                "在右上角的视图菜单里可以改回「全部」"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 4.dp)
-        )
+        if (searching || filter.isActive) {
+            TextButton(onClick = if (filter.isActive) onClearFilter else onClearSearch) {
+                Text(stringResource(if (filter.isActive) R.string.readux_clear_filters else R.string.readux_clear_search))
+            }
+        }
     }
 }
 

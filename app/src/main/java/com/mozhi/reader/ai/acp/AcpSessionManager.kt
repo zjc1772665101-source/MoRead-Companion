@@ -176,10 +176,12 @@ data class AcpConnectionTestResult(
             val c = client ?: return
             mutableState.update { it.copy(isRefreshingSessions = true) }
             val result = c.listSessions(if (loadMore) s.remoteNextCursor else null)
+            val hidden = repository.privateTaskIds((s.remoteSessions + result.sessions).map { it.sessionId }) +
+                repository.state.value.readerSessions.map { it.remoteSessionId }
             mutableState.update {
                 if (gen != generation.get()) it else it.copy(remoteSessions = (if (loadMore) it.remoteSessions + result.sessions else result.sessions)
                     .distinctBy { item -> item.sessionId }
-                    .filterNot { item -> repository.state.value.readerSessions.any { marker -> marker.remoteSessionId == item.sessionId } },
+                    .filterNot { item -> item.sessionId in hidden },
                     remoteNextCursor = result.nextCursor)
             }
         } catch (e: Exception) {
@@ -212,7 +214,8 @@ data class AcpConnectionTestResult(
     private suspend fun openSessionLocked(remoteSessionId: String, preserveHistory: Boolean = false) {
         val s = state.value; val c = checkNotNull(client)
         // A reader-owned remote session is never reopened through the free-chat route.
-        if (repository.load().readerSessions.any { it.remoteSessionId == remoteSessionId }) {
+        if (repository.load().readerSessions.any { it.remoteSessionId == remoteSessionId } ||
+            remoteSessionId in repository.privateTaskIds(listOf(remoteSessionId))) {
             mutableState.update { it.copy(errorKind = AcpErrorKind.RESTORE, errorMessage = "Reader-owned session cannot be opened here") }
             return
         }

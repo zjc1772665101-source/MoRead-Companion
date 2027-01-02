@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="readux_global_options">Annotation preferences for all books</string>
+    <string name="readux_global_options_hint">Appearance, tap gesture and generation mode</string>
+    <string name="readux_expanded">Expanded</string>
+    <string name="readux_collapsed">Collapsed</string>
+    <string name="readux_shelf_query_filtered">No books match “%1$s” with these filters</string>
+    <string name="readux_shelf_query_empty">No books match “%1$s”</string>
+    <string name="readux_shelf_filters_empty">No books match these filters</string>
+    <string name="readux_clear_filters">Clear filters</string>
+    <string name="readux_clear_search">Clear search</string>
+    <string name="readux_map_read_first">There is no read text to organize yet. Read a little, then return to build your recap.</string>
+    <string name="readux_group_folders">Group books by folder</string>
+    <string name="readux_group_folders_hint">Keep up to two folder levels. Books at the root stay ungrouped.</string>
+    <string name="readux_txt_hint">TXT files are split into chapters automatically. You can adjust them while reading.</string>
+    <string name="readux_import_hidden">Selected books outside these results: %1$d</string>
+    <string name="readux_keep_visible">Keep matches only</string>
+    <string name="readux_import_failed">Could not queue the import. Your selection is intact; try again.</string>
+    <string name="readux_import_limit">Up to %1$d books are listed. To find missing books, go back and choose a smaller subfolder.</string>
+    <string name="readux_unselect_group">Deselect group</string>
+    <string name="readux_select_group">Select group</string>
+    <string name="readux_search_hint">Search this book…</string>
+    <string name="readux_search_running">Searching · results so far: %1$d</string>
+    <string name="readux_search_failed">Search did not finish. There may still be matches.</string>
+    <string name="readux_search_partial">Some text could not be searched. Matches found: %1$d</string>
+    <string name="readux_search_limited">Showing %1$d matches. Try a more specific search.</string>
+    <string name="readux_search_none">No matches for “%1$s”</string>
+    <string name="readux_search_count">Matches shown: %1$d</string>
+    <string name="readux_search_prompt">Enter a word or phrase to find it in the text.</string>
+    <string name="readux_search_retry">Try again</string>
+    <string name="readux_chapter_number">Chapter %1$d</string>
+    <string name="readux_chapter_title">Chapter %1$d · %2$s</string>
+</resources>

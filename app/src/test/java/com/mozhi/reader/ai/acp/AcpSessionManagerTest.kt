@@ -41,6 +41,7 @@ class AcpSessionManagerTest {
             readerSessions = owned)
         val repo = mockk<AcpRepository>()
         coEvery { repo.load() } returns saved
+        coEvery { repo.privateTaskIds(any()) } returns emptySet()
         coEvery { repo.snapshotRoute(any()) } answers { AcpRepository.RouteSnapshot(saved.profiles.first { it.id == firstArg<String>() }, saved.connections.single(), null) }
         every { repo.state } returns MutableStateFlow(saved)
         coEvery { repo.setLastActiveProfileId(any()) } just Runs
@@ -205,6 +206,7 @@ class AcpSessionManagerTest {
             profiles = listOf(AcpAgentProfile("p", "c", "Reader", "a")))
         val repo = mockk<AcpRepository>(relaxed = true)
         coEvery { repo.load() } returns saved
+        coEvery { repo.privateTaskIds(any()) } returns emptySet()
         coEvery { repo.snapshotRoute(any()) } answers { AcpRepository.RouteSnapshot(saved.profiles.first { it.id == firstArg<String>() }, saved.connections.single(), null) }
         every { repo.state } returns MutableStateFlow(saved)
         val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk())

@@ -44,6 +44,7 @@ import kotlinx.coroutines.launch
 
 data class SettingsUiState(
     val isLoaded: Boolean = false,
+    val taskSources: TaskSourceCatalog = TaskSourceCatalog(),
     val providers: List<AiProviderEntity> = emptyList(),
     /** All models across providers, in provider order. */
     val models: List<AiModelEntity> = emptyList(),
@@ -83,7 +84,9 @@ class SettingsViewModel @Inject constructor(
     personaRepository: PersonaRepository,
     annotationRepository: com.mozhi.reader.core.library.AnnotationRepository,
     annotationQuota: com.mozhi.reader.core.datastore.ProactiveAnnotationQuota,
-    private val mediaService: com.mozhi.reader.ai.media.AiMediaGenerationService
+    private val mediaService: com.mozhi.reader.ai.media.AiMediaGenerationService,
+    @dagger.hilt.android.qualifiers.ApplicationContext context: android.content.Context,
+    acpRepository: com.mozhi.reader.core.acp.AcpRepository
 ) : ViewModel() {
     /**
      * 今日随读段评用量。额度用完时页面必须自己说清楚，否则用户只会看到「怎么突然不段评了」——
@@ -203,7 +206,8 @@ class SettingsViewModel @Inject constructor(
             isWorking = isWorking,
             localStorageBytes = usage?.totalBytes
         )
-    }.combine(companions) { state, (personas, active) ->
+    }.combine(taskSources(context, acpRepository)) { state, sources -> state.copy(taskSources = sources) }
+    .combine(companions) { state, (personas, active) ->
         state.copy(personas = personas, activePersonaId = active)
     }.stateIn(
         scope = viewModelScope,

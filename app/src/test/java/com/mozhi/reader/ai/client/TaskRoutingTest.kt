@@ -24,7 +24,7 @@ class TaskRoutingTest {
         val providers = mockk<AiProviderRepository>()
         val presets = mockk<GlobalPromptPresetStore>()
         coEvery { presets.current() } returns emptyList()
-        val factory = AiClientFactory(dao,providers,mockk(),mockk(),mockk(),OkHttpClient(),presets,app)
+        val factory = AiClientFactory(dao,providers,mockk(),mockk(),mockk(),OkHttpClient(),presets,app, mockk(relaxed = true), OkHttpClient())
         val provider = AiProviderEntity(1,"fixture","https://example.invalid","fake",AiProviderType.CHAT,
             createdAt = 0, extraJson = """{"reasoning":"high"}""")
         val model = AiModelEntity(1,1,"shared",createdAt = 0,extraJson = """{"reasoning":"medium"}""")

@@ -44,7 +44,7 @@ internal fun UsageScreen(state: SettingsUiState, back: () -> Unit) {
     val groups = rows.groupBy { it.model }
     val known = state.models.filter { it.type == AiModelType.CHAT }.map { UsageModel(it.providerId, it.modelName) }
     val models = (groups.keys + known).distinct()
-    val names = state.providers.associate { it.id to it.name }
+    val names = state.providers.associate { it.id to it.name } + (com.mozhi.reader.ai.client.ACP_USAGE_PROVIDER to "ACP")
     MoReadSecondaryPage(title = stringResource(R.string.usage_open), onBack = back) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -87,7 +87,9 @@ internal fun UsageScreen(state: SettingsUiState, back: () -> Unit) {
         items(models) { model ->
             val price = prices[model] ?: ModelPrice.reference
             MoReadSection(title = names[model.provider] ?: stringResource(R.string.usage_others)) {
-                MoReadRow(title = model.name, onClick = { editing = model },
+                if (model.provider == com.mozhi.reader.ai.client.ACP_USAGE_PROVIDER)
+                    MoReadRow(title = model.name, subtitle = stringResource(R.string.acp_task_usage_unknown))
+                else MoReadRow(title = model.name, onClick = { editing = model },
                     subtitle = stringResource(R.string.usage_rate, price.currency, price.input.display(), price.output.display()),
                     trailing = { Text(stringResource(if (model in prices) R.string.usage_configured else R.string.usage_reference_tag),
                         color = MaterialTheme.colorScheme.primary) })

@@ -465,7 +465,7 @@ class ChapterKnowledgeRepository @Inject constructor(
         val source = plan.source
         return ChapterKnowledgeEntity(source.bookId, source.chapterIndex, source.revision, source.text.length,
             ChapterKnowledgeCodec.hash(source.text),
-            plan.model?.let { ChapterKnowledgeCodec.hash("${it.provider.id}|${it.provider.baseUrl}|${it.modelName}|${it.options}") } ?: "local-source",
+            plan.model?.let { ChapterKnowledgeCodec.hash(it.sourceIdentity) } ?: "local-source",
             plan.modelLabel, ChapterKnowledgeCodec.PROMPT_VERSION, ChapterKnowledgeCodec.encode(content), System.currentTimeMillis())
     }
 

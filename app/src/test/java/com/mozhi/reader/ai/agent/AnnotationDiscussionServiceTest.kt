@@ -54,7 +54,8 @@ class AnnotationDiscussionServiceTest {
         coEvery { masks.activeMask() } returns UserMask(id = 42, name = "读者")
         every { toolset.forBook(bookId = 1, personaId = 7, enabledTools = capture(names),
             readingScope = capture(scope), memoryScope = capture(memory), readingGuard = any()) } returns emptyList()
-        every { loop.runDetached(capture(history), any(), maxRounds = 5, readingGuard = any()) } returns flowOf(AgentEvent.Text("他还记得那份承诺。"))
+        coEvery { loop.selectedAcp(any()) } returns null
+        every { loop.runDetached(capture(history), any(), maxRounds = 5, readingGuard = any(), expectedExternal = false) } returns flowOf(AgentEvent.Text("他还记得那份承诺。"))
         coEvery { shelf.forChat(1, capture(storyScope), capture(storyQuery), any()) } returns "前一章银钥匙的承诺"
         return AnnotationDiscussionService(loop, toolset, library, annotations, personas, settings, masks, shelf)
     }
@@ -103,7 +104,7 @@ class AnnotationDiscussionServiceTest {
             sourceScopeChapterIndex = 7, sourceScopeCharOffset = 80, createdAt = 0)
         val events = service.respond(1, 3, 7).toList()
         assertTrue(events.last() is AnnotationDiscussionService.Event.Failed)
-        verify(exactly = 0) { loop.runDetached(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { loop.runDetached(any(), any(), any(), any(), any(), any(), any()) }
         coVerify(exactly = 0) { annotations.addReply(any(), any(), any(), any(), any()) }
     }
 

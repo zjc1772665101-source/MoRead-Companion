@@ -164,7 +164,8 @@ fun ReaderScreen(
     aiViewModel: ReaderAiViewModel = hiltViewModel(),
     companionViewModel: ReaderCompanionViewModel = hiltViewModel(),
     selectionMediaViewModel: ReaderSelectionMediaViewModel = hiltViewModel(),
-    listenViewModel: ReaderListenViewModel = hiltViewModel()
+    listenViewModel: ReaderListenViewModel = hiltViewModel(),
+    onManageAiServices: (() -> Unit)? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val annotationOverage by viewModel.annotationOverage.collectAsStateWithLifecycle()
@@ -843,6 +844,7 @@ fun ReaderScreen(
                 onClose = { viewModel.setCompanionSidePaneEnabled(false) },
                 companionViewModel = companionViewModel,
                 mediaViewModel = selectionMediaViewModel,
+                onManageServices = onManageAiServices,
                 onLocateInBook = { chapter, start, end, anchor ->
                     coroutineScope.launch {
                         val range = viewModel.resolveSourceRange(chapter, start, end, anchor)
