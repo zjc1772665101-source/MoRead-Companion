@@ -30,7 +30,9 @@ data class AcpBookConfigOverride(
     val value: String,
     val source: AcpConfigOptionSource = AcpConfigOptionSource.CONFIG_OPTION,
     val valueType: AcpConfigValueType = AcpConfigValueType.SELECT,
-    val category: String? = null
+    val category: String? = null,
+    val displayValue: String? = null,
+    val optionName: String? = null
 )
 
 @Serializable
@@ -52,6 +54,9 @@ data class AcpPersistedState(
     val bookConfigOverrides: Map<Long, AcpBookRouteConfig> = emptyMap(),
     val libraryCompanionProfileId: String? = null,
     val libraryConfigOverrides: AcpBookRouteConfig? = null,
+    val profileConfigOverrides: Map<String, AcpBookRouteConfig> = emptyMap(),
+    val freeChatInjectPresets: Boolean = false,
+    val freeChatInjectMask: Boolean = false,
     // Explicit API choices are local-device references; absent means inherit unless an ACP profile is pinned.
     val bookApiModels: Map<Long, Long> = emptyMap(),
     // Derived from this device's task picker; never duplicated in ACP JSON or a backup.
@@ -81,6 +86,60 @@ internal fun AcpPersistedState.routeKey(profileId: String?): AcpBookRouteKey? {
     val connection = connections.find { it.id == profile.connectionId } ?: return null
     return AcpBookRouteKey(profile.id, connection.id, profile.routeRevision, connection.routeRevision)
 }
+
+fun AcpPersistedState.effectiveProfileOverrides(route: AcpBookRouteKey): Map<String, AcpBookConfigOverride> =
+    profileConfigOverrides[route.profileId]?.takeIf { it.route == route }?.overrides.orEmpty()
+
+fun AcpPersistedState.hasBookOnlyConfig(bookId: Long, route: AcpBookRouteKey): Boolean =
+    bookConfigOverrides[bookId]?.route == route
+
+fun AcpPersistedState.effectiveBookOverrides(bookId: Long, route: AcpBookRouteKey): Map<String, AcpBookConfigOverride> =
+    bookConfigOverrides[bookId]?.takeIf { it.route == route }?.overrides ?: effectiveProfileOverrides(route)
+
+fun AcpPersistedState.effectiveLibraryOverrides(route: AcpBookRouteKey): Map<String, AcpBookConfigOverride> =
+    libraryConfigOverrides?.takeIf { it.route == route }?.overrides ?: effectiveProfileOverrides(route)
+
+internal val ACP_EFFORT_IDS = setOf(
+    "effort", "thought_level", "reasoning", "reasoning_effort", "reasoning_level", "thinking", "thinking_level"
+)
+
+internal fun isAcpModelKey(category: String?, id: String): Boolean =
+    category?.equals("model", ignoreCase = true) == true || id.equals("model", ignoreCase = true)
+
+internal fun isAcpEffortKey(category: String?, id: String): Boolean =
+    category?.lowercase() in ACP_EFFORT_IDS || id.lowercase() in ACP_EFFORT_IDS
+
+internal fun isAcpModeKey(category: String?, id: String): Boolean =
+    category?.equals("mode", ignoreCase = true) == true || id.equals("mode", ignoreCase = true)
+
+internal fun AcpBookConfigOverride.isModelOverride(): Boolean =
+    source == AcpConfigOptionSource.LEGACY_MODEL || isAcpModelKey(category, optionId)
+
+internal fun AcpBookConfigOverride.isEffortOverride(): Boolean =
+    isAcpEffortKey(category, optionId)
+
+internal fun AcpBookConfigOverride.isPermissionMode(): Boolean =
+    source == AcpConfigOptionSource.LEGACY_MODE || isAcpModeKey(category, optionId)
+
+internal fun AcpBookConfigOverride.isCritical(): Boolean = isModelOverride() || isEffortOverride()
+
+internal fun AcpBookConfigOverride.displayPriority(): Int = when {
+    isModelOverride() -> 0
+    isEffortOverride() -> 1
+    isPermissionMode() -> 2
+    else -> 3
+}
+
+fun Map<String, AcpBookConfigOverride>.savedSummary(onLabel: String, offLabel: String): String =
+    values.sortedBy(AcpBookConfigOverride::displayPriority).map { override ->
+        if (override.valueType == AcpConfigValueType.BOOLEAN) {
+            val label = if (override.value == "true") onLabel else offLabel
+            val name = override.optionName?.takeIf(String::isNotBlank) ?: override.optionId
+            "$name ($label)"
+        } else {
+            override.displayValue?.takeIf(String::isNotBlank) ?: override.value
+        }
+    }.take(3).joinToString(" · ")
 
 // Reader session markers use the book id for single-book turns and zero for library turns.
 internal const val ACP_LIBRARY_SESSION_BOOK_ID = 0L

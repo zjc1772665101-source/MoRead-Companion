@@ -25,8 +25,10 @@ class CompanionAppUpdateTest {
         var offline=false
         var payload="[]"
         val requests=mutableListOf<String>()
+        val cacheHeaders=mutableListOf<String?>()
         val client=OkHttpClient.Builder().addInterceptor { chain ->
             requests += chain.request().url.toString()
+            cacheHeaders += chain.request().header("Cache-Control")
             if (offline) throw IOException("offline fixture")
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
                 .code(200).message("OK").body(payload.toResponseBody("application/json".toMediaType())).build()
@@ -46,7 +48,7 @@ class CompanionAppUpdateTest {
         repo.check(force=true)
         assertTrue(repo.state.value.noReleases)
         assertNull(repo.state.value.available)
-        assertTrue(requests.all { it == "https://api.github.com/repos/zjc1772665101-source/MoRead-Companion/releases?per_page=10" })
+        assertTrue(requests.all { it == "https://api.github.com/repos/zjc1772665101-source/MoRead-Companion/releases?per_page=20" })
         // This exact prerelease is visible as latest, not offered as a reinstall.
         payload=releases(fixture("v"+BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong()))
         repo.check(force=true)
@@ -62,6 +64,11 @@ class CompanionAppUpdateTest {
         payload=releases(fixture("v9.0.0",902,pre=false))
         repo.check(force=true)
         assertFalse(repo.state.value.available!!.isPrerelease)
+        assertTrue(cacheHeaders.all { it == "no-cache" })
+        // Even with a newer cached candidate, forcing a recheck advances directly to the newest release.
+        payload=releases(fixture("v9.0.0",902,pre=false), fixture("v9.1.0-companion.1",905), fixture("v9.2.0-companion.1",906))
+        repo.check(force=true)
+        assertEquals("v9.2.0-companion.1",repo.state.value.available?.tag)
         offline=true
         repo.check(force=true)
         assertNotNull(repo.state.value.error)

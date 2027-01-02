@@ -155,4 +155,47 @@ class AcpCompanionConfigRepositoryTest {
         AcpRepository.clearBookScopedStateOnDisk(context)
         assertFalse(receiptsDir.exists())
     }
+
+    @Test fun profileOverridesMigrateLegacyLibraryOverridesSupportBookOnlyToggleAndSurviveRestore() = runTest {
+        val repo = repository()
+        val bridge = repo.saveConnection(AcpConnectionConfig("c", "Bridge", "https://bridge.test"))
+        val profile = repo.saveProfile(AcpAgentProfile("p", bridge.id, "Agent", "agent"))
+        repo.setBookCompanionProfile(7, profile.id)
+        repo.setBookCompanionProfile(8, profile.id)
+        repo.setLibraryCompanionProfile(profile.id)
+        val route = repo.load().routeKey(profile.id)!!
+
+        // Legacy library override migrates seamlessly into profile default on next global update.
+        repo.setLibraryConfigOverride(route, toggle)
+        val namedModel = model.copy(displayValue = "Fast Model", optionName = "Model")
+        repo.setProfileConfigOverride(route, namedModel)
+        val afterMigrate = repo.load()
+        assertNull(afterMigrate.libraryConfigOverrides)
+        assertEquals(mapOf(toggle.optionId to toggle, namedModel.optionId to namedModel), afterMigrate.effectiveProfileOverrides(route))
+        assertEquals(afterMigrate.effectiveProfileOverrides(route), afterMigrate.effectiveBookOverrides(7, route))
+        assertEquals(afterMigrate.effectiveProfileOverrides(route), afterMigrate.effectiveLibraryOverrides(route))
+        assertTrue(afterMigrate.effectiveProfileOverrides(route).savedSummary("On", "Off").contains("Fast Model"))
+
+        // Per-book scope isolates book 7 without affecting book 8 or global defaults.
+        repo.setBookConfigOverrideScope(7, route, bookOnly = true)
+        assertTrue(repo.load().hasBookOnlyConfig(7, route))
+        val overrideToggle = toggle.copy(value = "false", optionName = "Think")
+        repo.setBookConfigOverride(7, route, overrideToggle)
+        assertEquals("false", repo.load().effectiveBookOverrides(7, route)["think"]?.value)
+        assertEquals("true", repo.load().effectiveBookOverrides(8, route)["think"]?.value)
+        repo.setBookConfigOverrideScope(7, route, bookOnly = false)
+        assertFalse(repo.load().hasBookOnlyConfig(7, route))
+        assertEquals("true", repo.load().effectiveBookOverrides(7, route)["think"]?.value)
+
+        // Restore clears book grants/overrides while retaining device-level profile defaults and free-chat toggles.
+        repo.setFreeChatContextOptions(injectPresets = true, injectMask = true)
+        val context = mockk<Context>()
+        every { context.noBackupFilesDir } returns folder.root
+        every { context.getSharedPreferences(any(), any()) } returns mockk(relaxed = true)
+        AcpRepository.clearBookScopedStateOnDisk(context)
+        val restored = repository().load()
+        assertEquals(mapOf(toggle.optionId to toggle, namedModel.optionId to namedModel), restored.effectiveProfileOverrides(route))
+        assertTrue(restored.freeChatInjectPresets)
+        assertTrue(restored.freeChatInjectMask)
+    }
 }

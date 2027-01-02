@@ -479,4 +479,154 @@ class CompanionContextBuilderTest {
         assertTrue(prompt.contains("【对话形态】"))
         assertFalse(prompt.contains("【长期记忆】"))
     }
+
+    @Test
+    fun localBookMemorySelectionRanksRelevanceRecencyDedupsAndCaps() {
+        fun mem(summary: String, createdAt: Long) = com.mozhi.reader.core.vector.MemoryEntry().apply {
+            this.summary = summary
+            this.createdAt = createdAt
+        }
+        val entries = listOf(
+            mem("无关但最新", 900L),
+            mem("张小敬在西市追查线索", 100L),
+            mem("张小敬在西市追查线索", 200L),
+            mem("张小敬喜欢静安司", 300L),
+            mem("无关旧记录1", 500L),
+            mem("无关旧记录2", 600L),
+            mem("无关旧记录3", 700L),
+            mem("无关旧记录4", 800L)
+        )
+        val selected = CompanionContextBuilder.selectLocalBookMemories(entries, "张小敬西市", limit = 3)
+        assertEquals(3, selected.size)
+        assertEquals("张小敬在西市追查线索", selected[0])
+        assertEquals("张小敬喜欢静安司", selected[1])
+        assertEquals("无关但最新", selected[2])
+    }
+
+    @Test
+    fun acpLocalContextUsesScopedLocalMemoriesWithoutCallingEmbedding() = kotlinx.coroutines.test.runTest {
+        val dir = java.nio.file.Files.createTempDirectory("acp-local-mem-test").toFile()
+        val store = com.mozhi.reader.core.vector.VectorDb.openAt(dir)
+        try {
+            val box = store.boxFor(com.mozhi.reader.core.vector.MemoryEntry::class.java)
+            fun put(
+                summary: String,
+                bookId: Long?,
+                maskId: Long,
+                sourceChapter: Int,
+                sourceOffset: Int,
+                createdAt: Long
+            ) {
+                box.put(com.mozhi.reader.core.vector.MemoryEntry().apply {
+                    this.personaId = 1L
+                    this.bookId = bookId
+                    this.maskId = maskId
+                    this.sourceChapterIndex = sourceChapter
+                    this.sourceCharOffset = sourceOffset
+                    this.summary = summary
+                    this.createdAt = createdAt
+                })
+            }
+            put("ALLOWED_BASE_KEY", 10L, 0L, 1, 20, 100L)
+            put("ALLOWED_MASK_KEY", 10L, 2L, 2, 10, 200L)
+            put("BLOCKED_OTHER_MASK", 10L, 3L, 1, 10, 300L)
+            put("BLOCKED_OTHER_BOOK", 99L, 0L, 1, 10, 400L)
+            put("BLOCKED_GLOBAL", null, 0L, 1, 10, 500L)
+            put("BLOCKED_NO_PROVENANCE", 10L, 0L, -1, -1, 600L)
+            put("BLOCKED_PREV_CHAPTER_NO_OFFSET", 10L, 0L, 1, -1, 650L)
+            put("BLOCKED_NEGATIVE_CHAPTER_POS_OFFSET", 10L, 0L, -1, 10, 660L)
+            put("BLOCKED_FUTURE_CHAPTER", 10L, 0L, 3, 0, 700L)
+            put("BLOCKED_FUTURE_OFFSET", 10L, 0L, 2, 100, 800L)
+
+            val settings = io.mockk.mockk<com.mozhi.reader.core.datastore.ReaderSettingsRepository>()
+            io.mockk.every { settings.companionMemorySettings } returns kotlinx.coroutines.flow.flowOf(
+                com.mozhi.reader.core.datastore.CompanionMemorySettings(longTermEnabled = true, crossBookEnabled = true)
+            )
+            val maskStore = io.mockk.mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+            io.mockk.coEvery { maskStore.activeMask() } returns UserMask(id = 2L, name = "陆教授", description = "研究城市史")
+            val library = io.mockk.mockk<com.mozhi.reader.core.library.LibraryRepository>(relaxed = true)
+            io.mockk.coEvery { library.getBook(10L) } returns null
+            val annotations = io.mockk.mockk<com.mozhi.reader.core.library.AnnotationRepository>(relaxed = true)
+            val story = io.mockk.mockk<com.mozhi.reader.ai.knowledge.StoryMemoryShelf>(relaxed = true)
+            io.mockk.coEvery { story.forChat(any(), any(), any(), any()) } returns ""
+
+            val builder = CompanionContextBuilder(
+                libraryRepository = library,
+                annotationRepository = annotations,
+                clientFactory = dagger.Lazy { error("ACP local context must never invoke clientFactory/embedding") },
+                vectorStore = dagger.Lazy { store },
+                userMaskStore = maskStore,
+                settingsRepository = settings,
+                storyMemoryShelf = story
+            )
+            val role = persona(isRoleplay = true).copy(memoryEnabled = true, userProfile = "GLOBAL_PROFILE_SHOULD_NOT_LEAK")
+            val prompt = builder.build(
+                persona = role,
+                bookId = 10L,
+                scene = "当前场景",
+                memoryQuery = "ALLOWED",
+                readingScope = ReadingScope.upto(2, 50),
+                acpLocalContext = true
+            )
+            assertTrue(prompt.contains("ALLOWED_BASE_KEY"))
+            assertTrue(prompt.contains("ALLOWED_MASK_KEY"))
+            assertFalse(prompt.contains("BLOCKED_OTHER_MASK"))
+            assertFalse(prompt.contains("BLOCKED_OTHER_BOOK"))
+            assertFalse(prompt.contains("BLOCKED_GLOBAL"))
+            assertFalse(prompt.contains("BLOCKED_NO_PROVENANCE"))
+            assertFalse(prompt.contains("BLOCKED_PREV_CHAPTER_NO_OFFSET"))
+            assertFalse(prompt.contains("BLOCKED_NEGATIVE_CHAPTER_POS_OFFSET"))
+            assertFalse(prompt.contains("BLOCKED_FUTURE_CHAPTER"))
+            assertFalse(prompt.contains("BLOCKED_FUTURE_OFFSET"))
+            assertFalse(prompt.contains("GLOBAL_PROFILE_SHOULD_NOT_LEAK"))
+
+            // Frozen mask snapshot must never re-read userMaskStore, even when frozen as null.
+            io.mockk.clearMocks(maskStore, answers = false, recordedCalls = true)
+            io.mockk.coEvery { maskStore.activeMask() } throws AssertionError("Must not re-read activeMask when frozen")
+            val frozenNullPrompt = builder.build(
+                persona = role,
+                bookId = 10L,
+                scene = "当前场景",
+                memoryQuery = "ALLOWED",
+                readingScope = ReadingScope.upto(2, 50),
+                acpLocalContext = true,
+                frozenUserMask = null,
+                useFrozenUserMask = true
+            )
+            assertTrue(frozenNullPrompt.contains("ALLOWED_BASE_KEY"))
+            assertFalse(frozenNullPrompt.contains("ALLOWED_MASK_KEY"))
+            assertFalse(frozenNullPrompt.contains("陆教授"))
+            val frozenOtherPrompt = builder.build(
+                persona = role,
+                bookId = 10L,
+                scene = "当前场景",
+                memoryQuery = "BLOCKED_OTHER_MASK",
+                readingScope = ReadingScope.upto(2, 50),
+                acpLocalContext = true,
+                frozenUserMask = UserMask(id = 3L, name = "林博士", description = "考古学"),
+                useFrozenUserMask = true
+            )
+            assertTrue(frozenOtherPrompt.contains("BLOCKED_OTHER_MASK"))
+            assertTrue(frozenOtherPrompt.contains("林博士"))
+            assertFalse(frozenOtherPrompt.contains("ALLOWED_MASK_KEY"))
+            io.mockk.coEvery { maskStore.activeMask() } returns UserMask(id = 2L, name = "陆教授", description = "研究城市史")
+
+            io.mockk.every { settings.companionMemorySettings } returns kotlinx.coroutines.flow.flowOf(
+                com.mozhi.reader.core.datastore.CompanionMemorySettings(longTermEnabled = false, crossBookEnabled = true)
+            )
+            val disabledPrompt = builder.build(
+                persona = role,
+                bookId = 10L,
+                scene = "当前场景",
+                memoryQuery = "ALLOWED",
+                readingScope = ReadingScope.upto(2, 50),
+                acpLocalContext = true
+            )
+            assertFalse(disabledPrompt.contains("ALLOWED_BASE_KEY"))
+            assertFalse(disabledPrompt.contains("ALLOWED_MASK_KEY"))
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

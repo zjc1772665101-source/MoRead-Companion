@@ -22,14 +22,42 @@ data class AcpConnectionTestResult(
     val bookLookupSupported: Boolean
 )
 
-@Singleton class AcpSessionManager @Inject constructor(@ApplicationScope private val scope: CoroutineScope, @AcpHttpClient private val http: OkHttpClient, private val repository: AcpRepository, private val discovery: AcpBridgeDiscoveryClient) {
+data class AcpProfileConfigState(
+    val profileId: String,
+    val route: AcpBookRouteKey,
+    val options: List<AcpConfigOption> = emptyList(),
+    val loading: Boolean = false,
+    val updatingOptionIds: Set<String> = emptySet(),
+    val errorRes: Int? = null
+)
+
+@Singleton class AcpSessionManager @Inject constructor(
+    @ApplicationScope private val scope: CoroutineScope,
+    @AcpHttpClient private val http: OkHttpClient,
+    private val repository: AcpRepository,
+    private val discovery: AcpBridgeDiscoveryClient,
+    private val globalPresets: com.mozhi.reader.core.datastore.GlobalPromptPresetStore,
+    private val userMaskStore: com.mozhi.reader.core.datastore.UserMaskStore
+) {
     private val mutableState = MutableStateFlow(AcpSessionUiState())
     val state: StateFlow<AcpSessionUiState> = mutableState.asStateFlow()
+    private val _profileConfig = MutableStateFlow<AcpProfileConfigState?>(null)
+    val profileConfig: StateFlow<AcpProfileConfigState?> = _profileConfig.asStateFlow()
+    private val profileConfigMutex = Mutex()
     var contextProvider: AcpContextProvider = NoOpAcpContextProvider
     private val generation = AtomicLong()
     private val sessionGeneration = AtomicLong()
     private val switchMutex = Mutex()
     private val sessionListMutex = Mutex()
+    private val contextOptionsMutex = Mutex()
+    private val contextWriteLock = Any()
+    private val promptDispatchMutex = Mutex()
+    private var pendingContextWrite: Deferred<Boolean>? = null
+    @Volatile private var presetContextWriteFailed: Boolean = false
+    @Volatile private var maskContextWriteFailed: Boolean = false
+    @Volatile private var activeTurnDispatched: Boolean = false
+    @Volatile private var activeTurnCancelledLocally: Boolean = false
+    @Volatile private var activeSetupConfig: AcpRemoteConfig? = null
     private var sessionCwd: String? = null
     private var sessionServers: List<JsonObject>? = null
     internal var transportFactory: ((AcpAgentProfile, AcpConnectionConfig) -> AcpTransport)? = null
@@ -37,9 +65,7 @@ data class AcpConnectionTestResult(
     private var observers: Job? = null
     private var promptJob: Job? = null
     private var cancelWatchdog: Job? = null
-    private fun createClient(route: AcpRepository.RouteSnapshot) = AcpClient(
-        transportFactory?.invoke(route.profile, route.connection)
-            ?: WebSocketAcpTransport(http, buildWebSocketUrl(route.connection, route.profile.agentId).getOrThrow(), route.token), scope)
+    private fun createClient(route: AcpRepository.RouteSnapshot) = route.createClient(http, scope, transportFactory)
     suspend fun testProfileConnection(profileId: String): Result<AcpConnectionTestResult> {
         var temp: AcpClient? = null
         return try {
@@ -127,7 +153,12 @@ data class AcpConnectionTestResult(
         }
     }
     private fun observe(c: AcpClient, gen: Long) {
-        c.notificationHandler = { n -> if (generation.get() == gen && n.method == "session/update") { val p = n.params as? JsonObject; val id = p?.string("sessionId"); val update = p?.obj("update"); if (id != null && update != null) mutableState.update { AcpSessionReducer.update(it, id, parseSessionUpdate(update)) } } }
+        c.notificationHandler = { n ->
+            if (generation.get() == gen) {
+                activeSetupConfig?.accept(n)
+                if (n.method == "session/update") { val p = n.params as? JsonObject; val id = p?.string("sessionId"); val update = p?.obj("update"); if (id != null && update != null) mutableState.update { AcpSessionReducer.update(it, id, parseSessionUpdate(update)) } }
+            }
+        }
         observers = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             launch(start = CoroutineStart.UNDISPATCHED) { c.serverRequests.collect { r -> if (generation.get() == gen && r.method == "session/request_permission") { val params = r.params as? JsonObject; if (params == null) c.respondError(r.id, -32602, "Invalid params") else { val request = parsePermissionRequest(r.id, params); var accepted = false; mutableState.update { accepted = generation.get() == gen && request.sessionId.isNotBlank() && request.sessionId == it.sessionId && it.turnState != AcpTurnState.CANCELLING; if (accepted) it.copy(pendingPermissions = it.pendingPermissions + request) else it }; if (!accepted) runCatching { c.respond(r.id, permissionOutcomeJson(AcpPermissionOutcome.Cancelled)) } } } else runCatching { c.respondError(r.id, -32601, "Method not found") } } }
             launch(start = CoroutineStart.UNDISPATCHED) { c.events.collect { if (generation.get() == gen && it !is AcpTransportEvent.Opened) mutableState.update { s -> AcpSessionReducer.interrupt(s).copy(connectionStatus = AcpConnectionStatus.DISCONNECTED, errorMessage = "ACP connection interrupted") } } }
@@ -142,8 +173,11 @@ data class AcpConnectionTestResult(
                 updatingConfigIds = emptySet(), configOptions = emptyList(), availableCommands = emptyList())
         }
         val c = client
+        val wasDispatched = activeTurnDispatched
+        activeTurnDispatched = false
+        activeTurnCancelledLocally = true
         if (c != null) {
-            if (old.sessionId != null && old.turnState in setOf(AcpTurnState.STREAMING, AcpTurnState.CANCELLING)) runCatching { c.cancel(old.sessionId) }
+            if (wasDispatched && old.sessionId != null && old.turnState in setOf(AcpTurnState.STREAMING, AcpTurnState.CANCELLING)) runCatching { c.cancel(old.sessionId) }
             old.pendingPermissions.forEach { runCatching { c.respond(it.requestId, permissionOutcomeJson(AcpPermissionOutcome.Cancelled)) } }
         }
         promptJob?.cancel(); promptJob = null
@@ -163,8 +197,35 @@ data class AcpConnectionTestResult(
         }
     }
     private suspend fun createNewSessionLocked() {
-        val c = checkNotNull(client); leaveSession(); val gen = generation.get(); val sessionGen = sessionGeneration.get(); val result = c.newSession(sessionCwd, sessionServers); if (gen != generation.get() || sessionGen != sessionGeneration.get()) return
-        val id = requireNotNull(result.string("sessionId")); mutableState.update { it.copy(sessionId = id, sessionTitle = null, messages = emptyList(), historyBuffer = emptyList(), liveTurn = null, turnState = AcpTurnState.IDLE, isLoadingHistory = false, configOptions = parseConfigOptionsFromSessionResult(result), replayNotice = null, errorMessage = null, errorKind = null, pendingPermissions = emptyList()) }; record(id)
+        val c = checkNotNull(client); leaveSession(); val gen = generation.get(); val sessionGen = sessionGeneration.get()
+        val result = c.newSession(sessionCwd, sessionServers)
+        if (gen != generation.get() || sessionGen != sessionGeneration.get()) return
+        val id = requireNotNull(result.string("sessionId"))
+        val initialOptions = parseConfigOptionsFromSessionResult(result)
+        val profileId = state.value.activeProfileId
+        val route = profileId?.let { repository.state.value.routeKey(it) }
+        val remoteConfig = AcpRemoteConfig(c, id, initialOptions) { updated ->
+            if (gen == generation.get() && sessionGen == sessionGeneration.get()) {
+                mutableState.update { s -> if (s.sessionId == id) s.copy(configOptions = updated) else s }
+            }
+        }
+        mutableState.update { it.copy(sessionId = id, sessionTitle = null, messages = emptyList(), historyBuffer = emptyList(), liveTurn = null, turnState = AcpTurnState.IDLE, isLoadingHistory = false, configOptions = initialOptions, replayNotice = null, errorMessage = null, errorKind = null, pendingPermissions = emptyList()) }
+        if (route != null) {
+            val defaults = repository.state.value.effectiveProfileOverrides(route)
+            if (defaults.isNotEmpty()) {
+                activeSetupConfig = remoteConfig
+                try {
+                    remoteConfig.applyProfileDefaults(defaults) {
+                        if (gen != generation.get() || sessionGen != sessionGeneration.get() ||
+                            repository.state.value.routeKey(route.profileId) != route) throw CancellationException()
+                    }
+                } finally {
+                    if (activeSetupConfig === remoteConfig) activeSetupConfig = null
+                }
+            }
+        }
+        if (gen != generation.get() || sessionGen != sessionGeneration.get()) return
+        record(id)
     }
     private suspend fun record(id: String) { val s = state.value; val p = s.activeProfileId ?: return; val c = s.activeConnectionId ?: return; repository.recordRecentSession(AcpRecentSessionRecord(p, c, id, s.sessionTitle ?: "", System.currentTimeMillis(), s.capabilities.loadSession, s.capabilities.supportsResumeSession)) }
     suspend fun refreshRemoteSessions(loadMore: Boolean = false) {
@@ -232,20 +293,286 @@ data class AcpConnectionTestResult(
         }
         if (gen == generation.get() && sessionGen == sessionGeneration.get()) record(remoteSessionId)
     }
+    fun updateFreeChatContextOptions(injectPresets: Boolean? = null, injectMask: Boolean? = null): Deferred<Boolean> {
+        synchronized(contextWriteLock) {
+            val previous = pendingContextWrite
+            val deferred = scope.async {
+                previous?.await()
+                contextOptionsMutex.withLock {
+                    try {
+                        repository.updateFreeChatContextOptions(injectPresets, injectMask)
+                        if (injectPresets != null) presetContextWriteFailed = false
+                        if (injectMask != null) maskContextWriteFailed = false
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        if (injectPresets != null) presetContextWriteFailed = true
+                        if (injectMask != null) maskContextWriteFailed = true
+                        mutableState.update { it.copy(errorMessage = "Could not change configuration", errorKind = null) }
+                        false
+                    }
+                }
+            }
+            pendingContextWrite = deferred
+            return deferred
+        }
+    }
+
+    suspend fun setFreeChatContextOptions(injectPresets: Boolean, injectMask: Boolean): Boolean =
+        updateFreeChatContextOptions(injectPresets, injectMask).await()
+
+    private fun editProfileConfig(profileId: String, route: AcpBookRouteKey, transform: (AcpProfileConfigState) -> AcpProfileConfigState) {
+        _profileConfig.update { current ->
+            if (current?.profileId == profileId && current.route == route) transform(current) else current
+        }
+    }
+
+    fun dismissProfileConfig() { _profileConfig.value = null }
+
+    private suspend fun probeProfileOptions(profileId: String, route: AcpBookRouteKey): List<AcpConfigOption> {
+        val captured = repository.snapshotRoute(profileId)
+        if (captured.key() != route) throw CancellationException()
+        val probeClient = createClient(captured)
+        return repository.probeCompanionConfig(captured, bookId = null, probeClient) {
+            if (repository.state.value.routeKey(profileId) != route) throw CancellationException()
+        }
+    }
+
+    suspend fun loadProfileConfig(profileId: String) {
+        loadProfileConfigInternal(profileId)
+    }
+
+    private suspend fun loadProfileConfigInternal(profileId: String, expectedRoute: AcpBookRouteKey? = null): List<AcpConfigOption>? {
+        val route = repository.load().routeKey(profileId) ?: return null
+        if (expectedRoute != null && route != expectedRoute) return null
+        if (!profileConfigMutex.tryLock()) return null
+        return try {
+            if (expectedRoute != null && repository.state.value.routeKey(profileId) != expectedRoute) return null
+            _profileConfig.value = AcpProfileConfigState(profileId, route, loading = true)
+            val rawOptions = probeProfileOptions(profileId, route)
+            if (expectedRoute != null && repository.state.value.routeKey(profileId) != expectedRoute) return null
+            val preview = rawOptions.previewOverrides(repository.state.value.effectiveProfileOverrides(route))
+            editProfileConfig(profileId, route) { it.copy(options = preview) }
+            rawOptions
+        } catch (e: Exception) {
+            if (e is CancellationException) {
+                editProfileConfig(profileId, route) { it.copy(loading = false) }
+                throw e
+            }
+            editProfileConfig(profileId, route) { it.copy(errorRes = e.acpErrorStringRes()) }
+            null
+        } finally {
+            editProfileConfig(profileId, route) { it.copy(loading = false) }
+            profileConfigMutex.unlock()
+        }
+    }
+
+    internal suspend fun syncIdleSessionOption(expectedRoute: AcpBookRouteKey, override: AcpBookConfigOverride) {
+        val capturedGen = generation.get()
+        val capturedSessionGen = sessionGeneration.get()
+        val live = state.value
+        val sessionId = live.sessionId ?: return
+        if (repository.state.value.routeKey(expectedRoute.profileId) != expectedRoute) return
+        if (live.activeProfileId == expectedRoute.profileId && live.activeConnectionId == expectedRoute.connectionId &&
+            live.connectionStatus == AcpConnectionStatus.CONNECTED &&
+            !live.isChangingSession && !live.isLoadingHistory &&
+            live.turnState == AcpTurnState.IDLE && live.updatingConfigIds.isEmpty()) {
+            val liveOption = live.configOptions.firstOrNull { it.accepts(override) }
+            if (liveOption != null && liveOption.currentValue != override.value) {
+                updateConfigOption(
+                    option = liveOption,
+                    value = override.value,
+                    persistDefault = false,
+                    expectedProfileId = expectedRoute.profileId,
+                    expectedSessionId = sessionId,
+                    expectedGen = capturedGen,
+                    expectedSessionGen = capturedSessionGen
+                )
+            }
+        }
+    }
+
+    internal suspend fun syncIdleSessionToProfileDefaults(expectedRoute: AcpBookRouteKey, defaults: List<AcpConfigOption>) {
+        val capturedGen = generation.get()
+        val capturedSessionGen = sessionGeneration.get()
+        val initial = state.value
+        val sessionId = initial.sessionId ?: return
+        if (repository.state.value.routeKey(expectedRoute.profileId) != expectedRoute) return
+        if (initial.activeProfileId != expectedRoute.profileId || initial.activeConnectionId != expectedRoute.connectionId ||
+            initial.connectionStatus != AcpConnectionStatus.CONNECTED ||
+            initial.isChangingSession || initial.isLoadingHistory ||
+            initial.turnState != AcpTurnState.IDLE || initial.updatingConfigIds.isNotEmpty()) return
+        defaults.forEach { defaultOption ->
+            val current = state.value
+            if (generation.get() != capturedGen || sessionGeneration.get() != capturedSessionGen ||
+                repository.state.value.routeKey(expectedRoute.profileId) != expectedRoute ||
+                current.activeProfileId != expectedRoute.profileId ||
+                current.activeConnectionId != expectedRoute.connectionId ||
+                current.sessionId != sessionId ||
+                current.connectionStatus != AcpConnectionStatus.CONNECTED ||
+                current.isChangingSession || current.isLoadingHistory ||
+                current.turnState != AcpTurnState.IDLE || current.updatingConfigIds.isNotEmpty()) return
+            val defaultValue = defaultOption.currentValue ?: return@forEach
+            val liveOption = current.configOptions.firstOrNull {
+                it.id == defaultOption.id && it.source == defaultOption.source && it.valueType == defaultOption.valueType
+            } ?: return@forEach
+            if (liveOption.currentValue != defaultValue && liveOption.accepts(defaultOption.overrideWith(defaultValue))) {
+                updateConfigOption(
+                    option = liveOption,
+                    value = defaultValue,
+                    persistDefault = false,
+                    expectedProfileId = expectedRoute.profileId,
+                    expectedSessionId = sessionId,
+                    expectedGen = capturedGen,
+                    expectedSessionGen = capturedSessionGen
+                )
+            }
+        }
+    }
+
+    suspend fun resetProfileConfig(profileId: String) {
+        val route = repository.load().routeKey(profileId) ?: return
+        if (!profileConfigMutex.tryLock()) return
+        try {
+            repository.clearProfileConfigOverrides(route)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            editProfileConfig(profileId, route) { it.copy(errorRes = com.mozhi.reader.R.string.acp_error) }
+            return
+        } finally {
+            profileConfigMutex.unlock()
+        }
+        val defaults = loadProfileConfigInternal(profileId, expectedRoute = route) ?: return
+        if (repository.state.value.routeKey(profileId) == route) {
+            syncIdleSessionToProfileDefaults(route, defaults)
+        }
+    }
+
+    suspend fun updateProfileConfig(profileId: String, option: AcpConfigOption, value: String) {
+        val current = profileConfig.value?.takeIf { it.profileId == profileId && !it.loading } ?: return
+        val route = current.route
+        val override = option.overrideWith(value)
+        if (current.options.none { it.accepts(override) }) return
+        editProfileConfig(profileId, route) { it.copy(updatingOptionIds = it.updatingOptionIds + option.id, errorRes = null) }
+        try {
+            if (repository.state.value.routeKey(profileId) != route) return
+            repository.setProfileConfigOverride(route, override)
+            editProfileConfig(profileId, route) { it.copy(options = it.options.previewOverrides(mapOf(option.id to override))) }
+            syncIdleSessionOption(route, override)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            editProfileConfig(profileId, route) { it.copy(errorRes = com.mozhi.reader.R.string.acp_error) }
+        } finally {
+            editProfileConfig(profileId, route) { it.copy(updatingOptionIds = it.updatingOptionIds - option.id) }
+        }
+    }
+
     fun sendPrompt(text: String): Job {
         val s = state.value; val c = checkNotNull(client); val id = checkNotNull(s.sessionId); check(!s.isLoadingHistory && !s.isChangingSession && s.updatingConfigIds.isEmpty() && s.connectionStatus == AcpConnectionStatus.CONNECTED && s.turnState != AcpTurnState.STREAMING && s.turnState != AcpTurnState.CANCELLING); require(text.isNotBlank())
         val gen = generation.get(); val sg = sessionGeneration.get()
+        activeTurnDispatched = false
+        activeTurnCancelledLocally = false
         check(mutableState.compareAndSet(s, s.copy(messages = s.messages + AcpMessageItem(role = "user", text = text),
             liveTurn = AcpMessageItem(role = "assistant"), turnState = AcpTurnState.STREAMING)))
-        return scope.launch { try { val result = c.prompt(id, text); c.awaitNotifications(); if (gen == generation.get() && sg == sessionGeneration.get() && state.value.sessionId == id) mutableState.update { current -> val turn = current.liveTurn?.copy(stopReason = result.string("stopReason")); current.copy(messages = current.messages + listOfNotNull(turn), liveTurn = null, turnState = AcpTurnState.IDLE) } } catch (e: Exception) { if (e is CancellationException) throw e; if (gen == generation.get() && sg == sessionGeneration.get() && state.value.sessionId == id) mutableState.update { AcpSessionReducer.interrupt(it).copy(errorMessage = "Prompt interrupted", errorKind = if (e.isAcpAuthenticationRequired()) AcpErrorKind.AUTHENTICATION_REQUIRED else null) } } }.also { promptJob = it }
+        return scope.launch {
+            try {
+                synchronized(contextWriteLock) { pendingContextWrite }?.await()
+                val wireText = contextOptionsMutex.withLock {
+                    if (presetContextWriteFailed || maskContextWriteFailed) null else buildWirePrompt(text)
+                }
+                if (wireText == null) {
+                    if (gen == generation.get() && sg == sessionGeneration.get() && state.value.sessionId == id) {
+                        mutableState.update { AcpSessionReducer.interrupt(it, cancelled = true).copy(errorMessage = "Could not change configuration", errorKind = null) }
+                    }
+                    return@launch
+                }
+                val result = supervisorScope {
+                    val promptCall = promptDispatchMutex.withLock {
+                        if (activeTurnCancelledLocally || gen != generation.get() || sg != sessionGeneration.get() ||
+                            state.value.sessionId != id || state.value.turnState != AcpTurnState.STREAMING) {
+                            null
+                        } else {
+                            activeTurnDispatched = true
+                            async(start = CoroutineStart.UNDISPATCHED) { c.prompt(id, wireText) }
+                        }
+                    }
+                    promptCall?.await()
+                } ?: return@launch
+                activeTurnDispatched = false
+                c.awaitNotifications()
+                if (gen == generation.get() && sg == sessionGeneration.get() && state.value.sessionId == id)
+                    mutableState.update { current ->
+                        val turn = current.liveTurn?.copy(stopReason = result.string("stopReason"))
+                        current.copy(messages = current.messages + listOfNotNull(turn), liveTurn = null, turnState = AcpTurnState.IDLE)
+                    }
+            } catch (e: Exception) {
+                activeTurnDispatched = false
+                if (e is CancellationException) throw e
+                if (gen == generation.get() && sg == sessionGeneration.get() && state.value.sessionId == id)
+                    mutableState.update { AcpSessionReducer.interrupt(it).copy(errorMessage = "Prompt interrupted", errorKind = if (e.isAcpAuthenticationRequired()) AcpErrorKind.AUTHENTICATION_REQUIRED else null) }
+            }
+        }.also { promptJob = it }
+    }
+
+    private suspend fun buildWirePrompt(text: String): String {
+        val saved = repository.state.value
+        if (!saved.freeChatInjectPresets && !saved.freeChatInjectMask) return text
+        val maskBlock = if (saved.freeChatInjectMask) {
+            userMaskStore.activeMask()?.let { com.mozhi.reader.ai.prompt.CompanionContextBuilder.userMaskBlock(it) }.orEmpty()
+        } else ""
+        val enabledPresets = if (saved.freeChatInjectPresets) globalPresets.current().filter { it.enabled && it.prompt.isNotBlank() } else emptyList()
+        if (maskBlock.isBlank() && enabledPresets.isEmpty()) return text
+        val wrappedUser = "$FREE_CHAT_USER_START\n$text\n$FREE_CHAT_USER_END"
+        val messages = buildList {
+            if (maskBlock.isNotBlank()) add(com.mozhi.reader.ai.client.ChatMessage(com.mozhi.reader.ai.client.ChatRole.SYSTEM, maskBlock))
+            add(com.mozhi.reader.ai.client.ChatMessage(com.mozhi.reader.ai.client.ChatRole.USER, wrappedUser))
+        }
+        val injected = if (enabledPresets.isEmpty()) messages else com.mozhi.reader.ai.prompt.GlobalPromptInjector.inject(messages, enabledPresets)
+        val sys = injected.firstOrNull { it.role == com.mozhi.reader.ai.client.ChatRole.SYSTEM }?.content.orEmpty()
+        val usr = injected.lastOrNull { it.role == com.mozhi.reader.ai.client.ChatRole.USER }?.content ?: wrappedUser
+        val assembled = if (sys.isBlank()) usr else "$sys\n\n$usr"
+        return "$FREE_CHAT_WRAP_START\n$assembled\n$FREE_CHAT_WRAP_END"
     }
     suspend fun cancelActiveTurn() = switchMutex.withLock {
         val c = client ?: return@withLock
-        val old = mutableState.getAndUpdate { if (it.turnState == AcpTurnState.STREAMING && it.sessionId != null)
-            it.copy(turnState = AcpTurnState.CANCELLING, pendingPermissions = emptyList()) else it }
+        var cancelledBeforeDispatch = false
+        val old: AcpSessionUiState
+        val gen: Long
+        val sg: Long
+        val turn: String?
+        val decision = promptDispatchMutex.withLock {
+            val current = state.value
+            if (current.turnState != AcpTurnState.STREAMING || current.sessionId == null) return@withLock null
+            val beforeDispatch = !activeTurnDispatched
+            val previous = if (beforeDispatch) {
+                activeTurnCancelledLocally = true
+                mutableState.getAndUpdate {
+                    if (it.turnState == AcpTurnState.STREAMING && it.sessionId != null)
+                        AcpSessionReducer.interrupt(it, cancelled = true)
+                    else it
+                }
+            } else {
+                mutableState.getAndUpdate {
+                    if (it.turnState == AcpTurnState.STREAMING && it.sessionId != null)
+                        it.copy(turnState = AcpTurnState.CANCELLING, pendingPermissions = emptyList())
+                    else it
+                }
+            }
+            Triple(beforeDispatch, previous, Triple(generation.get(), sessionGeneration.get(), previous.liveTurn?.id))
+        } ?: return@withLock
+        cancelledBeforeDispatch = decision.first
+        old = decision.second
+        gen = decision.third.first
+        sg = decision.third.second
+        turn = decision.third.third
         val id = old.sessionId ?: return@withLock
         if (old.turnState != AcpTurnState.STREAMING) return@withLock
-        val gen = generation.get(); val sg = sessionGeneration.get(); val turn = old.liveTurn?.id
+        if (cancelledBeforeDispatch) {
+            promptJob?.cancel()
+            old.pendingPermissions.forEach { runCatching { c.respond(it.requestId, permissionOutcomeJson(AcpPermissionOutcome.Cancelled)) } }
+            return@withLock
+        }
         try {
             c.cancel(id)
             old.pendingPermissions.forEach { c.respond(it.requestId, permissionOutcomeJson(AcpPermissionOutcome.Cancelled)) }
@@ -266,6 +593,8 @@ data class AcpConnectionTestResult(
     }
     private suspend fun closeRouteLocked(error: String?) {
         generation.incrementAndGet(); sessionGeneration.incrementAndGet()
+        activeTurnDispatched = false
+        activeTurnCancelledLocally = true
         cancelWatchdog?.cancel(); cancelWatchdog = null
         observers?.cancel(); promptJob?.cancel(); promptJob = null
         val old = client; client = null
@@ -282,12 +611,22 @@ data class AcpConnectionTestResult(
         closeRouteLocked(null)
         try { change() } finally { mutableState.value = AcpSessionUiState() }
     }
-    suspend fun updateConfigOption(option: AcpConfigOption, value: String) {
+    suspend fun updateConfigOption(
+        option: AcpConfigOption,
+        value: String,
+        persistDefault: Boolean = true,
+        expectedProfileId: String? = null,
+        expectedSessionId: String? = null,
+        expectedGen: Long? = null,
+        expectedSessionGen: Long? = null
+    ) {
         val initial = state.value
-        val id = initial.sessionId ?: return
+        val id = expectedSessionId ?: initial.sessionId ?: return
         val c = client ?: return
-        val gen = generation.get()
-        val sessionGen = sessionGeneration.get()
+        val gen = expectedGen ?: generation.get()
+        val sessionGen = expectedSessionGen ?: sessionGeneration.get()
+        if (generation.get() != gen || sessionGeneration.get() != sessionGen || initial.sessionId != id ||
+            (expectedProfileId != null && initial.activeProfileId != expectedProfileId)) return
         // Each result can contain all config options; never overlap writes in one session.
         // A new session has an independent scope and is not blocked by a previous session's late response.
         var accepted: AcpConfigOption? = null
@@ -295,6 +634,7 @@ data class AcpConnectionTestResult(
             val actual = current.configOptions.find { it.id == option.id && it.source == option.source }
             accepted = actual?.takeIf {
                 generation.get() == gen && sessionGeneration.get() == sessionGen && current.sessionId == id &&
+                    (expectedProfileId == null || current.activeProfileId == expectedProfileId) &&
                     current.connectionStatus == AcpConnectionStatus.CONNECTED && !current.isLoadingHistory &&
                     !current.isChangingSession && current.turnState != AcpTurnState.STREAMING &&
                     current.turnState != AcpTurnState.CANCELLING && current.updatingConfigIds.isEmpty() && it.currentValue != value &&
@@ -303,7 +643,9 @@ data class AcpConnectionTestResult(
             if (accepted != null) current.copy(updatingConfigIds = setOf(option.id)) else current
         }
         val actual = accepted ?: return
-        fun currentRoute(s: AcpSessionUiState) = generation.get() == gen && sessionGeneration.get() == sessionGen && s.sessionId == id
+        fun currentRoute(s: AcpSessionUiState) =
+            generation.get() == gen && sessionGeneration.get() == sessionGen && s.sessionId == id &&
+                (expectedProfileId == null || s.activeProfileId == expectedProfileId)
         try {
             val result = when (actual.source) {
                 AcpConfigOptionSource.CONFIG_OPTION -> c.setConfigOption(id, actual.id, value, actual.valueType)
@@ -329,6 +671,14 @@ data class AcpConnectionTestResult(
                 }
             }
             if (unconfirmed) return
+            if (persistDefault) {
+                val activeProfile = state.value.activeProfileId
+                val route = activeProfile?.let { repository.state.value.routeKey(it) }
+                if (route != null && currentRoute(state.value)) {
+                    val persisted = actual.overrideWith(value)
+                    repository.setProfileConfigOverride(route, persisted)
+                }
+            }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             mutableState.update { if (currentRoute(it)) it.copy(errorKind = e.acpKind(), errorMessage = "Could not change configuration") else it }

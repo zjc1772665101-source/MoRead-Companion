@@ -36,7 +36,8 @@ data class AcpBookConfigState(
     val options: List<AcpConfigOption> = emptyList(),
     val loading: Boolean = false,
     val updatingOptionIds: Set<String> = emptySet(),
-    val errorRes: Int? = null
+    val errorRes: Int? = null,
+    val bookOnly: Boolean = false
 )
 
 internal data class AcpBookLookupStatus(val bookId: Long, val route: AcpBookLookupGrant, val available: Boolean)
@@ -57,7 +58,10 @@ class AcpReaderRunner @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
     @AcpHttpClient private val http: OkHttpClient,
     private val repository: AcpRepository,
-    private val chats: AiChatRepository
+    private val chats: AiChatRepository,
+    private val globalPresets: com.mozhi.reader.core.datastore.GlobalPromptPresetStore,
+    private val rollingSummarizer: com.mozhi.reader.ai.memory.RollingSummarizer,
+    private val sessionManager: AcpSessionManager
 ) {
     private data class Route(val profile: AcpAgentProfile, val connection: AcpConnectionConfig) {
         val key = AcpBookRouteKey(profile.id, connection.id, profile.routeRevision, connection.routeRevision)
@@ -96,13 +100,7 @@ class AcpReaderRunner @Inject constructor(
     private fun issue(resource: Int) = UserIssue(resource, message(resource))
     private fun translated(error: Throwable): Throwable {
         if (error is CancellationException || error is UserIssue || error is com.mozhi.reader.ai.agent.ReadingPositionChangedException) return error
-        return issue(when (error.acpKind()) {
-            AcpErrorKind.ACCESS_DENIED -> R.string.acp_access_denied
-            AcpErrorKind.AUTHENTICATION_REQUIRED -> R.string.acp_authentication_required
-            AcpErrorKind.UNAVAILABLE -> R.string.acp_service_busy
-            AcpErrorKind.PROTOCOL -> R.string.acp_version_mismatch
-            else -> R.string.acp_error
-        })
+        return issue(error.acpErrorStringRes())
     }
     fun respond(view: AcpReaderPermission, outcome: AcpPermissionOutcome) {
         pending?.takeIf { it.view === view }?.answer?.complete(outcome)
@@ -122,9 +120,7 @@ class AcpReaderRunner @Inject constructor(
         } finally { mutex.unlock() }
     }
 
-    private fun createTransport(route: AcpRepository.RouteSnapshot) =
-        transportFactory?.invoke(route.profile, route.connection)
-            ?: WebSocketAcpTransport(http, buildWebSocketUrl(route.connection, route.profile.agentId).getOrThrow(), route.token)
+    private fun createTransport(route: AcpRepository.RouteSnapshot) = route.createTransport(http, transportFactory)
 
     private fun editConfig(bookId: Long, route: AcpBookRouteKey, transform: (AcpBookConfigState) -> AcpBookConfigState) {
         _bookConfig.update { state ->
@@ -137,21 +133,32 @@ class AcpReaderRunner @Inject constructor(
     }
 
     private fun AcpPersistedState.overrides(bookId: Long, route: AcpBookRouteKey) =
-        bookConfigOverrides[bookId]?.takeIf { it.route == route }?.overrides.orEmpty()
+        effectiveBookOverrides(bookId, route)
 
     suspend fun loadBookConfig(bookId: Long) {
-        val route = repository.load().bookRouteKey(bookId) ?: return
+        loadBookConfigInternal(bookId)
+    }
+
+    private suspend fun loadBookConfigInternal(bookId: Long, expectedRoute: AcpBookRouteKey? = null): List<AcpConfigOption>? {
+        val route = repository.load().bookRouteKey(bookId) ?: return null
+        if (expectedRoute != null && route != expectedRoute) return null
         if (!mutex.tryLock()) {
             _bookConfig.update {
+                val bookOnly = repository.state.value.hasBookOnlyConfig(bookId, route)
                 (it?.takeIf { state -> state.bookId == bookId && state.route == route }
-                    ?: AcpBookConfigState(bookId, route)).copy(errorRes = R.string.acp_book_other_turn_busy)
+                    ?: AcpBookConfigState(bookId, route, bookOnly = bookOnly)).copy(errorRes = R.string.acp_book_other_turn_busy, bookOnly = bookOnly)
             }
-            return
+            return null
         }
-        try {
-            _bookConfig.value = AcpBookConfigState(bookId, route, loading = true)
+        return try {
+            val savedState = repository.state.value
+            if (expectedRoute != null && savedState.bookRouteKey(bookId) != expectedRoute) return null
+            val bookOnly = savedState.hasBookOnlyConfig(bookId, route)
+            val currentOverrides = savedState.overrides(bookId, route)
+            _bookConfig.value = AcpBookConfigState(bookId, route, loading = true, bookOnly = bookOnly)
             val idle = reusable?.takeIf {
-                it.identity.bookId == bookId && it.route.key == route && it.transport.isOpen
+                it.identity.bookId == bookId && it.route.key == route && it.transport.isOpen &&
+                    it.overrides == currentOverrides
             }
             if (idle == null) reusable?.takeIf { it.identity.bookId == bookId }?.let {
                 reusable = null
@@ -164,10 +171,13 @@ class AcpReaderRunner @Inject constructor(
                 repository.probeCompanionConfig(captured, bookId, client) { validateConfigRoute(bookId, route) }
                     .previewOverrides(repository.state.value.overrides(bookId, route))
             }
-            editConfig(bookId, route) { it.copy(options = options) }
+            if (expectedRoute != null && repository.state.value.bookRouteKey(bookId) != expectedRoute) return null
+            editConfig(bookId, route) { it.copy(options = options, bookOnly = repository.state.value.hasBookOnlyConfig(bookId, route)) }
+            options
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             editConfig(bookId, route) { it.copy(errorRes = (translated(e) as? UserIssue)?.resource ?: R.string.acp_error) }
+            null
         } finally {
             editConfig(bookId, route) { it.copy(loading = false) }
             mutex.unlock()
@@ -177,15 +187,54 @@ class AcpReaderRunner @Inject constructor(
     suspend fun resetBookConfig(bookId: Long) {
         val route = repository.load().bookRouteKey(bookId) ?: return
         if (!mutex.tryLock()) return
+        val bookOnly: Boolean
         try {
-            repository.clearBookConfigOverrides(bookId, route)
+            bookOnly = repository.state.value.hasBookOnlyConfig(bookId, route)
+            if (bookOnly) repository.clearBookConfigOverrides(bookId, route)
+            else repository.clearProfileConfigOverrides(route)
             reusable?.takeIf { it.identity.bookId == bookId }?.let { idle -> reusable = null; idle.client.close() }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             editConfig(bookId, route) { it.copy(errorRes = R.string.acp_error) }
             return
         } finally { mutex.unlock() }
-        loadBookConfig(bookId)
+        val options = loadBookConfigInternal(bookId, expectedRoute = route)
+        if (!bookOnly && options != null && repository.state.value.bookRouteKey(bookId) == route) {
+            sessionManager.syncIdleSessionToProfileDefaults(route, options)
+        }
+    }
+
+    suspend fun setBookConfigOnly(bookId: Long, bookOnly: Boolean) {
+        val route = repository.load().bookRouteKey(bookId) ?: return
+        if (!mutex.tryLock()) {
+            editConfig(bookId, route) { it.copy(errorRes = R.string.acp_book_other_turn_busy) }
+            return
+        }
+        var shouldReload = false
+        try {
+            validateConfigRoute(bookId, route)
+            repository.setBookConfigOverrideScope(bookId, route, bookOnly)
+            val currentOverrides = repository.state.value.overrides(bookId, route)
+            if (!bookOnly) {
+                reusable?.takeIf { it.identity.bookId == bookId }?.let { idle ->
+                    reusable = null
+                    idle.client.close()
+                }
+                shouldReload = true
+            } else {
+                editConfig(bookId, route) {
+                    it.copy(
+                        bookOnly = true,
+                        options = it.options.previewOverrides(currentOverrides),
+                        errorRes = null
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            editConfig(bookId, route) { it.copy(errorRes = (translated(e) as? UserIssue)?.resource ?: R.string.acp_error) }
+        } finally { mutex.unlock() }
+        if (shouldReload) loadBookConfig(bookId)
     }
 
     suspend fun updateBookConfig(bookId: Long, option: AcpConfigOption, value: String) {
@@ -197,12 +246,17 @@ class AcpReaderRunner @Inject constructor(
         try {
             editConfig(bookId, route) { it.copy(updatingOptionIds = it.updatingOptionIds + option.id, errorRes = null) }
             validateConfigRoute(bookId, route)
-            repository.setBookConfigOverride(bookId, route, override)
+            val bookOnly = repository.state.value.hasBookOnlyConfig(bookId, route)
+            if (bookOnly) repository.setBookConfigOverride(bookId, route, override)
+            else {
+                repository.setProfileConfigOverride(route, override)
+                sessionManager.syncIdleSessionOption(route, override)
+            }
             val idle = if (!locked) null else reusable?.takeIf {
                 it.identity.bookId == bookId && it.route.key == route && it.transport.isOpen
             }
             if (idle == null) {
-                editConfig(bookId, route) { it.copy(options = it.options.previewOverrides(mapOf(option.id to override))) }
+                editConfig(bookId, route) { it.copy(options = it.options.previewOverrides(mapOf(option.id to override)), bookOnly = bookOnly) }
             } else {
                 try {
                     val actual = requireNotNull(idle.config.options.find { it.accepts(override) })
@@ -211,6 +265,7 @@ class AcpReaderRunner @Inject constructor(
                         throw issue(R.string.acp_saved_config_unavailable)
                     validateConfigRoute(bookId, route)
                     reusable = idle.copy(overrides = idle.overrides + (option.id to override))
+                    editConfig(bookId, route) { it.copy(bookOnly = bookOnly) }
                 } catch (e: Exception) {
                     reusable = null
                     withContext(NonCancellable) { runCatching { idle.client.close() } }
@@ -228,6 +283,12 @@ class AcpReaderRunner @Inject constructor(
 
     private fun inheritedEffort(bookId: Long): String? = if (bookId in repository.state.value.bookCompanionProfiles) null
         else com.mozhi.reader.ai.client.AiTask.CHAT.effort(context)?.takeUnless { it == "default" }
+
+    private fun effectiveSavedOverrides(saved: AcpPersistedState, bookId: Long, route: AcpBookRouteKey, effort: String?): Map<String, AcpBookConfigOverride> {
+        val raw = saved.effectiveBookOverrides(bookId, route)
+        val bookOnly = saved.hasBookOnlyConfig(bookId, route)
+        return if (!bookOnly && effort != null) raw.filterValues { !it.isEffortOverride() } else raw
+    }
 
     private suspend fun newRemote(identity: AcpReaderIdentity, route: Route, waterline: ReadingScope, grants: Set<String>): Remote {
         val captured = repository.snapshotRoute(route.profile.id)
@@ -258,9 +319,9 @@ class AcpReaderRunner @Inject constructor(
                         editConfig(identity.bookId, route.key) { it.copy(options = options) }
                     }
                     client.notificationHandler = config::accept
-                    val overrides = repository.state.value.overrides(identity.bookId, route.key)
-                    config.applySaved(overrides, { issue(R.string.acp_saved_config_unavailable) }) { validateConfigRoute(identity.bookId, route.key) }
                     val effort = inheritedEffort(identity.bookId)
+                    val overrides = effectiveSavedOverrides(repository.state.value, identity.bookId, route.key, effort)
+                    config.applySaved(overrides, { issue(R.string.acp_saved_config_unavailable) }) { validateConfigRoute(identity.bookId, route.key) }
                     config.applyTaskEffort(effort, overrides) { issue(R.string.acp_task_effort_unavailable) }
                     Remote(identity, route, transport, client, id, waterline, "", config, overrides, effort, dynamic, caps.supportsImagePrompt)
                 } finally {
@@ -319,10 +380,11 @@ class AcpReaderRunner @Inject constructor(
             val previous = history.dropLast(1)
             val old = reusable
             reusable = null
+            val effortNow = inheritedEffort(identity.bookId)
             val reused = old?.takeIf {
                 attachments.isEmpty() && hostTools.isEmpty() && action == null && (bookAccess == null || !it.transport.supportsBookLookupV1) && it.identity == identity && it.route.same(route) && it.transport.isOpen &&
                     guard.frozen.contains(it.waterline) && it.historyHash == historyFingerprint(previous) &&
-                    it.overrides == repository.state.value.overrides(identity.bookId, route.key) && it.inheritedEffort == inheritedEffort(identity.bookId)
+                    it.inheritedEffort == effortNow && it.overrides == effectiveSavedOverrides(repository.state.value, identity.bookId, route.key, effortNow)
             }
             if (old != null && reused == null) old.client.close()
             val access = bookAccess?.takeIf { it.names.isNotEmpty() }
@@ -333,9 +395,10 @@ class AcpReaderRunner @Inject constructor(
                 remote.client.close(); throw issue(R.string.acp_task_image)
             }
             _bookConfig.update { existing ->
+                val bookOnly = repository.state.value.hasBookOnlyConfig(identity.bookId, route.key)
                 if (existing?.bookId == identity.bookId && existing.route == route.key)
-                    existing.copy(options = remote.config.options, loading = false, errorRes = null)
-                else AcpBookConfigState(identity.bookId, route.key, remote.config.options)
+                    existing.copy(options = remote.config.options, loading = false, errorRes = null, bookOnly = bookOnly)
+                else AcpBookConfigState(identity.bookId, route.key, remote.config.options, bookOnly = bookOnly)
             }
             if (access != null) _lookupStatus.value = AcpBookLookupStatus(identity.bookId,
                 requireNotNull(expectedLookup), remote.dynamicBookTools)
@@ -511,7 +574,20 @@ class AcpReaderRunner @Inject constructor(
                 } else {
                     "\n\nThis turn has only the scoped reading context supplied above. No on-demand book lookup is available; say when the evidence is insufficient."
                 }
-                val scoped = readerPrompt(contextPrompt + toolNote, if (reused == null) previous else emptyList(), user.content)
+                val summaryAllowed = ReadingTurnHistory.canIncludeSummary(
+                    allMessages, guard.frozen, conversation.summarizedThroughMessageId
+                )
+                val summaryBlock = if (summaryAllowed) rollingSummarizer.block(conversation.rollingSummary.orEmpty()) else null
+                val uiContext = com.mozhi.reader.ai.genui.GenUiStateDigest.decodeContext(user.uiContextJson)
+                val questionForModel = listOfNotNull(uiContext, user.content).filter(String::isNotBlank).joinToString("\n")
+                val enabledPresets = globalPresets.current().filter { it.enabled }
+                val scoped = readerPrompt(
+                    context = contextPrompt + toolNote,
+                    previous = if (reused == null) previous else emptyList(),
+                    question = questionForModel,
+                    rollingSummary = summaryBlock,
+                    globalPresets = enabledPresets
+                )
                 val prompt = coordinator.first(scoped)
                 val blocks = if (attachments.isEmpty()) null else kotlinx.serialization.json.buildJsonArray {
                     fun plain(value: String) = kotlinx.serialization.json.buildJsonObject { put("type", "text"); put("text", value) }
@@ -526,7 +602,7 @@ class AcpReaderRunner @Inject constructor(
                 while (true) {
                 if (remote.dynamicBookTools && !firstRequest) throw issue(R.string.acp_task_bad_reply)
                 guard.validate(); validateSource(); validateRoute()
-                if (repository.state.value.overrides(identity.bookId, route.key) != remote.overrides || inheritedEffort(identity.bookId) != remote.inheritedEffort)
+                if (effectiveSavedOverrides(repository.state.value, identity.bookId, route.key, remote.inheritedEffort) != remote.overrides || inheritedEffort(identity.bookId) != remote.inheritedEffort)
                     throw issue(R.string.acp_book_route_changed)
                 remote.config.verifySaved(remote.overrides) { issue(R.string.acp_saved_config_unavailable) }
                 remote.config.applyTaskEffort(remote.inheritedEffort, remote.overrides) { issue(R.string.acp_task_effort_unavailable) }
@@ -618,11 +694,33 @@ internal fun historyFingerprint(history: List<MessageEntity>): String {
 }
 
 /** Predecessor groups are kept complete and recent; the current user text is never truncated. */
-internal fun readerPrompt(context: String, previous: List<MessageEntity>, question: String): String = buildString {
-    append("【本轮伴读约束和已提供的范围内证据】\n")
-    append(context)
-    appendCompanionHistory(previous, "\n\n【本书会话的可见历史，仅作上下文】\n")
-    append("\n\n【读者本轮提问】\n").append(question)
+internal fun readerPrompt(
+    context: String,
+    previous: List<MessageEntity>,
+    question: String,
+    rollingSummary: String? = null,
+    globalPresets: List<com.mozhi.reader.core.datastore.GlobalPromptPreset> = emptyList()
+): String {
+    val systemBody = buildString {
+        append("【本轮伴读约束和已提供的范围内证据】\n")
+        append(context)
+        if (!rollingSummary.isNullOrBlank()) {
+            append("\n\n").append(rollingSummary)
+        }
+        appendCompanionHistory(previous, "\n\n【本书会话的可见历史，仅作上下文】\n")
+    }
+    val enabled = globalPresets.filter { it.enabled && it.prompt.isNotBlank() }
+    if (enabled.isEmpty()) return "$systemBody\n\n【读者本轮提问】\n$question"
+    val injected = com.mozhi.reader.ai.prompt.GlobalPromptInjector.inject(
+        listOf(
+            com.mozhi.reader.ai.client.ChatMessage(com.mozhi.reader.ai.client.ChatRole.SYSTEM, systemBody),
+            com.mozhi.reader.ai.client.ChatMessage(com.mozhi.reader.ai.client.ChatRole.USER, question)
+        ),
+        enabled
+    )
+    val sys = injected.firstOrNull { it.role == com.mozhi.reader.ai.client.ChatRole.SYSTEM }?.content.orEmpty()
+    val usr = injected.lastOrNull { it.role == com.mozhi.reader.ai.client.ChatRole.USER }?.content ?: question
+    return "$sys\n\n【读者本轮提问】\n$usr"
 }
 
 internal fun readerContextWithEvidence(prompt: String, evidence: String?): String =

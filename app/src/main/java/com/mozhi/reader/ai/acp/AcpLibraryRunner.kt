@@ -58,7 +58,9 @@ class AcpLibraryRunner @Inject constructor(
     private val readerTools: ReaderToolset,
     private val personas: PersonaRepository,
     private val masks: UserMaskStore,
-    private val tracker: CompanionGenerationTracker
+    private val tracker: CompanionGenerationTracker,
+    private val globalPresets: com.mozhi.reader.core.datastore.GlobalPromptPresetStore,
+    private val sessionManager: AcpSessionManager
 ) {
     private data class Pending(val view: AcpLibraryPermission, val answer: CompletableDeferred<AcpPermissionOutcome>)
     private data class Turn(
@@ -81,16 +83,8 @@ class AcpLibraryRunner @Inject constructor(
     private class Issue(val resource: Int, message: String) : IllegalStateException(message)
     internal fun message(resource: Int): String = context.getString(resource)
     private fun issue(resource: Int) = Issue(resource, message(resource))
-    private fun errorResource(error: Throwable): Int = when {
-        error is Issue -> error.resource
-        else -> when (error.acpKind()) {
-            AcpErrorKind.ACCESS_DENIED -> R.string.acp_access_denied
-            AcpErrorKind.AUTHENTICATION_REQUIRED -> R.string.acp_authentication_required
-            AcpErrorKind.UNAVAILABLE -> R.string.acp_service_busy
-            AcpErrorKind.PROTOCOL -> R.string.acp_version_mismatch
-            else -> R.string.acp_error
-        }
-    }
+    private fun errorResource(error: Throwable): Int =
+        if (error is Issue) error.resource else error.acpErrorStringRes()
 
     fun respond(view: AcpLibraryPermission, outcome: AcpPermissionOutcome) {
         pending?.takeIf { it.view === view }?.answer?.complete(outcome)
@@ -107,11 +101,7 @@ class AcpLibraryRunner @Inject constructor(
         return captured
     }
 
-    private fun client(route: AcpRepository.RouteSnapshot) = AcpClient(
-        transportFactory?.invoke(route.profile, route.connection)
-            ?: WebSocketAcpTransport(http, buildWebSocketUrl(route.connection, route.profile.agentId).getOrThrow(), route.token),
-        applicationScope
-    )
+    private fun client(route: AcpRepository.RouteSnapshot) = route.createClient(http, applicationScope, transportFactory)
 
     private fun editConfig(route: AcpBookRouteKey, edit: (AcpLibraryConfigState) -> AcpLibraryConfigState) {
         config.update { if (it?.route == route) edit(it) else it }
@@ -119,26 +109,35 @@ class AcpLibraryRunner @Inject constructor(
 
     fun invalidateConfig() { config.value = null }
 
-    private fun overrides(route: AcpBookRouteKey) = repository.state.value.libraryConfigOverrides
-        ?.takeIf { it.route == route }?.overrides.orEmpty()
+    private fun overrides(route: AcpBookRouteKey) = repository.state.value.effectiveLibraryOverrides(route)
 
     suspend fun loadLibraryConfig() {
-        val route = repository.load().libraryRouteKey() ?: return
+        loadLibraryConfigInternal()
+    }
+
+    private suspend fun loadLibraryConfigInternal(expectedRoute: AcpBookRouteKey? = null): List<AcpConfigOption>? {
+        val route = repository.load().libraryRouteKey() ?: return null
+        if (expectedRoute != null && route != expectedRoute) return null
         if (!remoteLock.tryLock()) {
             config.update { (it?.takeIf { state -> state.route == route } ?: AcpLibraryConfigState(route))
                 .copy(errorRes = R.string.acp_library_busy) }
-            return
+            return null
         }
-        try {
+        return try {
+            if (expectedRoute != null && repository.state.value.libraryRouteKey() != expectedRoute) return null
             config.value = AcpLibraryConfigState(route, loading = true)
             val captured = snapshot(route)
             val options = repository.probeCompanionConfig(captured, ACP_LIBRARY_SESSION_BOOK_ID, client(captured)) {
                 validateRoute(route)
             }
-            editConfig(route) { it.copy(options = options.previewOverrides(overrides(route))) }
+            if (expectedRoute != null && repository.state.value.libraryRouteKey() != expectedRoute) return null
+            val preview = options.previewOverrides(overrides(route))
+            editConfig(route) { it.copy(options = preview) }
+            options
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             editConfig(route) { it.copy(errorRes = errorResource(error)) }
+            null
         } finally {
             editConfig(route) { it.copy(loading = false) }
             remoteLock.unlock()
@@ -149,13 +148,16 @@ class AcpLibraryRunner @Inject constructor(
         val route = repository.load().libraryRouteKey() ?: return
         if (!remoteLock.tryLock()) return
         try {
-            repository.clearLibraryConfigOverrides(route)
+            repository.clearProfileConfigOverrides(route)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             editConfig(route) { it.copy(errorRes = errorResource(e)) }
             return
         } finally { remoteLock.unlock() }
-        loadLibraryConfig()
+        val defaults = loadLibraryConfigInternal(expectedRoute = route)
+        if (defaults != null && repository.state.value.libraryRouteKey() == route) {
+            sessionManager.syncIdleSessionToProfileDefaults(route, defaults)
+        }
     }
 
     suspend fun updateLibraryConfig(option: AcpConfigOption, value: String) {
@@ -166,8 +168,9 @@ class AcpLibraryRunner @Inject constructor(
         editConfig(route) { it.copy(updatingOptionIds = it.updatingOptionIds + option.id, errorRes = null) }
         try {
             validateRoute(route)
-            repository.setLibraryConfigOverride(route, override)
+            repository.setProfileConfigOverride(route, override)
             editConfig(route) { it.copy(options = it.options.previewOverrides(mapOf(option.id to override))) }
+            sessionManager.syncIdleSessionOption(route, override)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             editConfig(route) { it.copy(errorRes = errorResource(error)) }
@@ -232,7 +235,8 @@ class AcpLibraryRunner @Inject constructor(
             val action = if (wantsPreview) AcpHostAction(tools.organizationPreview()) { args ->
                 LibraryOrganizationPlans.requests(args).all { it.bookId in focus }
             } else null
-            val scopedPrompt = libraryAcpTurnPrompt(systemPrompt, rows, conversationId, user, focus)
+            val enabledPresets = globalPresets.current().filter { it.enabled }
+            val scopedPrompt = libraryAcpTurnPrompt(systemPrompt, rows, conversationId, user, focus, enabledPresets)
             val localTools = (hostTools.filterNot { it.spec.name == "propose_library_organization" } + listOfNotNull(action?.tool)).distinctBy { it.spec.name }
             val captured = snapshot(route)
             val client = client(captured)
@@ -272,10 +276,11 @@ class AcpLibraryRunner @Inject constructor(
                             editConfig(route) { it.copy(options = options) }
                         }
                         client.notificationHandler = remoteConfig::accept
-                        val local = overrides(route)
-                        remoteConfig.applySaved(local, { issue(R.string.acp_saved_config_unavailable) }) { validateRoute(route) }
                         val effort = if (repository.state.value.libraryCompanionProfileId == null)
-                            com.mozhi.reader.ai.client.AiTask.LIBRARY.effort(context) else null
+                            com.mozhi.reader.ai.client.AiTask.LIBRARY.effort(context)?.takeUnless { it == "default" } else null
+                        fun effectiveLocal() = if (effort != null) overrides(route).filterValues { !it.isEffortOverride() } else overrides(route)
+                        val local = effectiveLocal()
+                        remoteConfig.applySaved(local, { issue(R.string.acp_saved_config_unavailable) }) { validateRoute(route) }
                         remoteConfig.applyTaskEffort(effort, local) { issue(R.string.acp_task_effort_unavailable) }
                         config.update { state -> if (state?.route == route) state.copy(options = remoteConfig.options, errorRes = null)
                             else AcpLibraryConfigState(route, remoteConfig.options) }
@@ -343,7 +348,7 @@ class AcpLibraryRunner @Inject constructor(
                             val finalText: String
                             while (true) {
                             validateTurn()
-                            if (overrides(route) != local) throw issue(R.string.acp_library_route_changed)
+                            if (effectiveLocal() != local) throw issue(R.string.acp_library_route_changed)
                             remoteConfig.verifySaved(local) { issue(R.string.acp_saved_config_unavailable) }
                             remoteConfig.applyTaskEffort(effort, local) { issue(R.string.acp_task_effort_unavailable) }
                             remoteConfig.verifySaved(local) { issue(R.string.acp_saved_config_unavailable) }

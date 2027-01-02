@@ -138,6 +138,7 @@ class AppUpdateRepository @Inject constructor(
         val request = Request.Builder()
             .url(RELEASES_API)
             .header("Accept", "application/vnd.github+json")
+            .header("Cache-Control", "no-cache")
             .header("User-Agent", "MoRead/${BuildConfig.VERSION_NAME}")
             .build()
         httpClient.newCall(request).execute().use { response ->
@@ -227,7 +228,7 @@ class AppUpdateRepository @Inject constructor(
     }
 
     private companion object {
-        const val RELEASES_API = "https://api.github.com/repos/zjc1772665101-source/MoRead-Companion/releases?per_page=10"
+        const val RELEASES_API = "https://api.github.com/repos/zjc1772665101-source/MoRead-Companion/releases?per_page=20"
         val JSON = Json { ignoreUnknownKeys = true }
     }
 }

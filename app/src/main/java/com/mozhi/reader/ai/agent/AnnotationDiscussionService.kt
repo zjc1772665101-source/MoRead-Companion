@@ -98,6 +98,7 @@ class AnnotationDiscussionService @Inject constructor(
                 storyMemoryShelf.forChat(bookId, scope, query, budget.coerceIn(2000, 12000))
             } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { "" }
             guard.validate()
+            val activeMask = userMaskStore.activeMask()
             val system = buildDiscussionSystemPrompt(
                 persona = persona,
                 book = book,
@@ -108,7 +109,8 @@ class AnnotationDiscussionService @Inject constructor(
                 transcript = transcript,
                 readingScope = scope,
                 roundtable = roundtable,
-                storyMemory = story
+                storyMemory = story,
+                userMask = activeMask
             )
             val latestUser = replies.lastOrNull { it.personaId == null }?.contentMarkdown
                 ?: annotation.note.takeIf { annotation.personaId == null && it.isNotBlank() }
@@ -124,7 +126,7 @@ class AnnotationDiscussionService @Inject constructor(
                 memoryScope = MemoryScope(
                     longTermEnabled = memoryEnabled,
                     crossBookChatSearch = memorySettings.crossBookChatSearchEnabled,
-                    maskId = userMaskStore.activeMask()?.id ?: 0L
+                    maskId = activeMask?.id ?: 0L
                 )
             )
             val history = listOf(
@@ -261,7 +263,8 @@ internal fun buildDiscussionSystemPrompt(
     transcript: String,
     readingScope: ReadingScope,
     roundtable: Boolean = false,
-    storyMemory: String = ""
+    storyMemory: String = "",
+    userMask: com.mozhi.reader.core.datastore.UserMask? = null
 ): String = buildString {
     append("你是「").append(persona.name).append("」。")
     if (persona.personality.isNotBlank()) {
@@ -269,6 +272,9 @@ internal fun buildDiscussionSystemPrompt(
     }
     if (persona.speakingStyle.isNotBlank()) {
         append("\n说话风格：").append(persona.speakingStyle.trim())
+    }
+    com.mozhi.reader.ai.prompt.CompanionContextBuilder.userMaskBlock(userMask)?.let {
+        append("\n\n").append(it)
     }
     append("\n\n你正在和用户共读《").append(book.title).append("》")
     if (readingScope.isWholeBook) append("，用户已关闭防剧透限制。")

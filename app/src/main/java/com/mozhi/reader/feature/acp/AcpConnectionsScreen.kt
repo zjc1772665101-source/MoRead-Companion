@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mozhi.reader.R
+import com.mozhi.reader.ai.acp.toStringRes
 import com.mozhi.reader.core.acp.*
 import com.mozhi.reader.ui.components.*
 import java.util.UUID
@@ -37,6 +38,9 @@ fun AcpConnectionsScreen(onBack: () -> Unit, onChat: (String) -> Unit, vm: AcpCo
     val testResult by vm.testResult.collectAsStateWithLifecycle()
     val errorKind by vm.errorKind.collectAsStateWithLifecycle()
     val testedProfileName by vm.testedProfileName.collectAsStateWithLifecycle()
+    val profileConfig by vm.profileConfig.collectAsStateWithLifecycle()
+    val onLabel = stringResource(R.string.acp_switch_on)
+    val offLabel = stringResource(R.string.acp_switch_off)
     var connection by remember { mutableStateOf<AcpConnectionConfig?>(null) }
     var editingConnection by remember { mutableStateOf(false) }
     var profile by remember { mutableStateOf<AcpAgentProfile?>(null) }
@@ -66,9 +70,17 @@ fun AcpConnectionsScreen(onBack: () -> Unit, onChat: (String) -> Unit, vm: AcpCo
                 }
                 state.profiles.filter { it.connectionId == item.id }.forEach { agent ->
                     MoReadRowDivider()
-                    MoReadRow(title = agent.name, subtitle = agent.description)
+                    val defaultsSummary = state.routeKey(agent.id)
+                        ?.let { state.effectiveProfileOverrides(it).savedSummary(onLabel, offLabel) }
+                        .orEmpty()
+                    val subtitle = listOfNotNull(
+                        agent.description.takeIf(String::isNotBlank),
+                        defaultsSummary.takeIf(String::isNotBlank)?.let { stringResource(R.string.acp_profile_defaults_summary, it) }
+                    ).joinToString("\n")
+                    MoReadRow(title = agent.name, subtitle = subtitle)
                     FlowRow {
                         TextButton(enabled = !busy, onClick = { profile = agent }) { Text(stringResource(R.string.acp_edit)) }
+                        TextButton(enabled = !busy, onClick = { vm.openProfileConfig(agent.id) }) { Text(stringResource(R.string.acp_profile_defaults)) }
                         TextButton(enabled = !busy, onClick = { deleteAction = { vm.deleteProfile(agent.id) } }) { Text(stringResource(R.string.acp_delete)) }
                         TextButton(onClick = { vm.test(agent.id) }, enabled = !busy) { Text(stringResource(R.string.acp_test)) }
                         TextButton(enabled = !busy, onClick = { onChat(agent.id) }) { Text(stringResource(R.string.acp_start)) }
@@ -139,13 +151,26 @@ fun AcpConnectionsScreen(onBack: () -> Unit, onChat: (String) -> Unit, vm: AcpCo
                 if (result.sessionReady && !result.authRequired) TextButton(onClick = vm::dismissTest) { Text(stringResource(R.string.ai_companion_keep)) }
             })
     }
-    if (failed) AlertDialog(onDismissRequest = vm::dismissError, text = { Text(stringResource(when {
-            errorKind == com.mozhi.reader.ai.acp.AcpErrorKind.ACCESS_DENIED -> R.string.acp_access_denied
-            authenticationRequired -> R.string.acp_authentication_required
-            errorKind == com.mozhi.reader.ai.acp.AcpErrorKind.UNAVAILABLE -> R.string.acp_service_busy
-            errorKind == com.mozhi.reader.ai.acp.AcpErrorKind.PROTOCOL -> R.string.acp_version_mismatch
-            else -> R.string.acp_error
-        })) },
+    profileConfig?.let { cfg ->
+        val agentName = state.profiles.find { it.id == cfg.profileId }?.name
+        AcpConfigOptionsSheet(
+            title = agentName?.let { "${stringResource(R.string.acp_profile_defaults)} · $it" } ?: stringResource(R.string.acp_profile_defaults),
+            options = cfg.options,
+            canChange = !busy,
+            loading = cfg.loading,
+            updating = cfg.updatingOptionIds.isNotEmpty(),
+            errorText = cfg.errorRes?.let { stringResource(it) },
+            onDismiss = vm::dismissProfileConfig,
+            onSelect = vm::updateProfileConfig,
+            onReset = vm::resetProfileConfig,
+            hintText = stringResource(R.string.acp_profile_config_hint),
+            resetLabel = stringResource(R.string.acp_reset_profile_config)
+        )
+    }
+    if (failed) AlertDialog(onDismissRequest = vm::dismissError, text = { Text(stringResource(
+            if (authenticationRequired && errorKind != com.mozhi.reader.ai.acp.AcpErrorKind.ACCESS_DENIED) R.string.acp_authentication_required
+            else errorKind.toStringRes()
+        )) },
         confirmButton = { TextButton(onClick = vm::dismissError) { Text(stringResource(R.string.acp_ok)) } })
 }
 

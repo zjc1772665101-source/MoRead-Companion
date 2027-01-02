@@ -124,6 +124,7 @@ class AcpLocalizationAndStateTest {
         every { vm.testResult } returns MutableStateFlow<AcpConnectionTestResult?>(null)
         every { vm.errorKind } returns MutableStateFlow<AcpErrorKind?>(null)
         every { vm.testedProfileName } returns MutableStateFlow("")
+        every { vm.profileConfig } returns MutableStateFlow(null)
         every { vm.saveConnection(any(), any(), any(), any()) } answers {
             val connection = firstArg<AcpConnectionConfig>()
             assertEquals("", secondArg<String>())
@@ -256,6 +257,7 @@ class AcpLocalizationAndStateTest {
         every { vm.testResult } returns result
         every { vm.errorKind } returns MutableStateFlow<AcpErrorKind?>(AcpErrorKind.ACCESS_DENIED)
         every { vm.testedProfileName } returns MutableStateFlow(profile.name)
+        every { vm.profileConfig } returns MutableStateFlow(null)
         every { vm.dismissTest() } answers { result.value = null }
         every { vm.dismissError() } answers { failure.value = false }
         var started: String? = null
@@ -327,10 +329,10 @@ class AcpLocalizationAndStateTest {
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, 1.5f)) {
                 MoReadTheme(AppearanceSettings(themeMode = ThemeMode.DARK)) {
-                    AcpConfigSheet(state.value, {}) { option, value ->
+                    AcpConfigSheet(state.value, {}, onSelect = { option, value ->
                         changes.add(option.id to value)
                         state.value = state.value.copy(updatingConfigIds = setOf(option.id))
-                    }
+                    })
                 }
             }
         }
@@ -416,5 +418,108 @@ class AcpLocalizationAndStateTest {
             if (language == "en-US") assertEquals("ACP chat", context.getString(R.string.acp_chat))
             else assertEquals("ACP 自由聊天", context.getString(R.string.acp_chat))
         }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h720dp-mdpi")
+    fun compactConfigSheetOrdersModelsFirstFoldsLongListsSupportsSearchAndToggles() {
+        val permissionMode = AcpConfigOption(
+            id = "mode", name = "Permission Mode", category = "mode", currentValue = "ask",
+            choices = listOf(
+                AcpConfigOptionChoice("ask", "Always Ask", description = "Ask before tool"),
+                AcpConfigOptionChoice("auto", "Auto", description = "Reviewer checks"),
+                AcpConfigOptionChoice("plan", "Plan", description = "Read only"),
+                AcpConfigOptionChoice("bypass", "Bypass", description = "Skip prompts")
+            )
+        )
+        val models = (1..10).map { AcpConfigOptionChoice("m$it", "Model-$it") }
+        val modelOpt = AcpConfigOption(id = "model", name = "Model", category = "model", currentValue = "m1", choices = models)
+        val effortOpt = AcpConfigOption(
+            id = "effort", name = "Thought", category = "thought_level", currentValue = "low",
+            choices = listOf(
+                AcpConfigOptionChoice("low", "Low"),
+                AcpConfigOptionChoice("medium", "Medium"),
+                AcpConfigOptionChoice("high", "High")
+            )
+        )
+        val selectedChanges = mutableListOf<Pair<String, String>>()
+        val bookOnlyState = mutableStateOf(false)
+        val injectPresetsState = mutableStateOf(false)
+        val injectMaskState = mutableStateOf(true)
+        compose.setContent {
+            MoReadTheme(AppearanceSettings()) {
+                AcpConfigOptionsSheet(
+                    title = label(R.string.acp_companion_remote_config),
+                    options = listOf(permissionMode, effortOpt, modelOpt),
+                    canChange = true,
+                    loading = false,
+                    updating = false,
+                    errorText = null,
+                    onDismiss = {},
+                    onSelect = { opt, value -> selectedChanges += opt.id to value },
+                    onReset = {},
+                    scopeToggle = bookOnlyState.value to { bookOnlyState.value = it },
+                    contextToggles = AcpFreeChatContextToggles(
+                        injectPresets = injectPresetsState.value,
+                        injectMask = injectMaskState.value,
+                        onPresetsChange = { injectPresetsState.value = it },
+                        onMaskChange = { injectMaskState.value = it }
+                    )
+                )
+            }
+        }
+        // Long lists and permission mode are collapsed by default.
+        compose.onNodeWithText("Model-9").assertDoesNotExist()
+        compose.onNodeWithText("Bypass").assertDoesNotExist()
+        // Effort chips stay visible and clickable.
+        compose.onNodeWithText("High").performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(listOf("effort" to "high"), selectedChanges) }
+        // Expand 10-item model selector, search for Model-9, and pick it.
+        compose.onNodeWithText("Model").performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.acp_config_search_hint)).performScrollTo().performTextInput("Model-9")
+        compose.onNode(hasText("Model-9") and isSelectable()).performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals("model" to "m9", selectedChanges.last())
+        }
+        // Scope & context toggles react cleanly.
+        compose.onNodeWithText(label(R.string.acp_book_config_only_title)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.acp_free_chat_inject_presets)).performScrollTo().performClick()
+        compose.runOnIdle {
+            assertTrue(bookOnlyState.value)
+            assertTrue(injectPresetsState.value)
+            assertTrue(injectMaskState.value)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-mdpi")
+    fun shrinkingCollapsibleChoicesClearsSearchAndShowsAllItems() {
+        val tenChoices = (1..10).map { AcpConfigOptionChoice("m$it", "Model-$it") }
+        val optionState = mutableStateOf(
+            AcpConfigOption(id = "model", name = "Model", category = "model", currentValue = "m1", choices = tenChoices)
+        )
+        compose.setContent {
+            MoReadTheme(AppearanceSettings()) {
+                AcpConfigOptionsSheet(
+                    title = label(R.string.acp_companion_remote_config),
+                    options = listOf(optionState.value),
+                    canChange = true,
+                    loading = false,
+                    updating = false,
+                    errorText = null,
+                    onDismiss = {},
+                    onSelect = { _, _ -> }
+                )
+            }
+        }
+        compose.onNodeWithText("Model").performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.acp_config_search_hint)).performScrollTo().performTextInput("Model-9")
+        compose.onNode(hasText("Model-2") and isSelectable()).assertDoesNotExist()
+        compose.runOnIdle {
+            optionState.value = optionState.value.copy(choices = tenChoices.take(5))
+        }
+        compose.onNodeWithText(label(R.string.acp_config_search_hint)).assertDoesNotExist()
+        compose.onNode(hasText("Model-2") and isSelectable()).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("Model-5") and isSelectable()).performScrollTo().assertIsDisplayed()
     }
 }

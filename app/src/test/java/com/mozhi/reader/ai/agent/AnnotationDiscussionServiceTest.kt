@@ -71,6 +71,8 @@ class AnnotationDiscussionServiceTest {
         assertTrue(storyQuery.captured.contains("承诺"))
         assertTrue(storyQuery.captured.contains("他怎么又这样了？"))
         assertTrue(history.captured.first().content.orEmpty().contains("前一章银钥匙的承诺"))
+        assertTrue(history.captured.first().content.orEmpty().contains("【用户面具】"))
+        assertTrue(history.captured.first().content.orEmpty().contains("用户以「读者」的身份参与"))
         assertTrue(history.captured.first().content.orEmpty().contains("当前可阅读范围截至第 3 章"))
         assertTrue(history.captured.first().content.orEmpty().contains("章未读部分及之后"))
         assertFalse(history.captured.toString().contains("NEXT_SCREEN_MARKER"))

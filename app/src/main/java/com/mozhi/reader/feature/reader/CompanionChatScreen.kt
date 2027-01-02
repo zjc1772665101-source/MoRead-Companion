@@ -112,6 +112,7 @@ fun CompanionChatPane(
     val bookConfig = remoteConfig?.takeIf { it.bookId == bookId && it.route == engine.configRoute }
     var showRemoteConfig by remember(bookId, engine.configRoute) { mutableStateOf(false) }
     if (showRemoteConfig && engine.configRoute != null) {
+        val isBookOnly = bookConfig?.bookOnly ?: engine.hasBookOnlyConfig
         AcpConfigOptionsSheet(
             title = stringResource(R.string.acp_companion_remote_config),
             options = bookConfig?.options.orEmpty(),
@@ -121,7 +122,10 @@ fun CompanionChatPane(
             errorText = bookConfig?.errorRes?.let { stringResource(it) },
             onDismiss = { showRemoteConfig = false },
             onSelect = companionViewModel::updateBookAcpConfig,
-            onReset = companionViewModel::resetBookAcpConfig
+            onReset = companionViewModel::resetBookAcpConfig,
+            scopeToggle = isBookOnly to companionViewModel::setBookAcpConfigOnly,
+            hintText = stringResource(if (isBookOnly) R.string.acp_book_config_only_hint else R.string.acp_book_config_sync_hint),
+            resetLabel = stringResource(if (isBookOnly) R.string.acp_reset_book_only_config else R.string.acp_reset_profile_config)
         )
     }
     val lookup by companionViewModel.bookLookupStatus.collectAsStateWithLifecycle()
@@ -574,7 +578,7 @@ fun CompanionChatPane(
                                 onManageServices = onManageServices,
                                 lookupSupported = lookup?.takeIf { it.bookId == engine.book && it.route == engine.lookupRoute }?.available,
                                 onLookup = companionViewModel::setBookLookup,
-                                remoteConfigSummary = bookConfig?.options?.selectedSummary().orEmpty(),
+                                remoteConfigSummary = bookConfig?.options?.selectedSummary()?.takeIf(String::isNotBlank) ?: engine.savedConfigSummary,
                                 onOpenConfig = {
                                     showRemoteConfig = true
                                     companionViewModel.openBookAcpConfig()

@@ -66,7 +66,12 @@ class AcpBridgeEndToEndJvmTest {
                 coEvery { repo.setLastActiveProfileId(any()) } just Runs
                 coEvery { repo.recordRecentSession(any()) } just Runs
                 coEvery { repo.privateTaskIds(any()) } returns emptySet()
-                val session = AcpSessionManager(scope, http, repo, discovery); manager = session
+                coEvery { repo.setProfileConfigOverride(any(), any()) } just Runs
+                val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+                val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+                coEvery { presets.current() } returns emptyList()
+                coEvery { masks.activeMask() } returns null
+                val session = AcpSessionManager(scope, http, repo, discovery, presets, masks); manager = session
                 session.selectProfile("p")
                 assertEquals(AcpConnectionStatus.CONNECTED, session.state.value.connectionStatus)
                 assertNull(session.state.value.agentInfo)

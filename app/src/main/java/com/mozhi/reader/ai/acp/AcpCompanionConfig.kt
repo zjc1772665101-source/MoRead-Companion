@@ -1,10 +1,25 @@
 package com.mozhi.reader.ai.acp
 
 import com.mozhi.reader.ai.acp.protocol.*
+import com.mozhi.reader.ai.acp.transport.AcpTransport
+import com.mozhi.reader.ai.acp.transport.WebSocketAcpTransport
 import com.mozhi.reader.core.acp.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.JsonObject
+import okhttp3.OkHttpClient
+
+internal fun AcpRepository.RouteSnapshot.createTransport(
+    http: OkHttpClient,
+    factory: ((AcpAgentProfile, AcpConnectionConfig) -> AcpTransport)? = null
+): AcpTransport = factory?.invoke(profile, connection)
+    ?: WebSocketAcpTransport(http, buildWebSocketUrl(connection, profile.agentId).getOrThrow(), token)
+
+internal fun AcpRepository.RouteSnapshot.createClient(
+    http: OkHttpClient,
+    scope: CoroutineScope,
+    factory: ((AcpAgentProfile, AcpConnectionConfig) -> AcpTransport)? = null
+): AcpClient = AcpClient(createTransport(http, factory), scope)
 
 internal suspend fun AcpClient.newSession(route: AcpRepository.RouteSnapshot): JsonObject =
     if (route.connection.mode == AcpEndpointMode.BRIDGE) newSession(cwd = null, mcpServers = emptyList())
@@ -22,7 +37,7 @@ internal fun AcpRepository.RouteSnapshot.key() =
 
 internal suspend fun AcpRepository.probeCompanionConfig(
     route: AcpRepository.RouteSnapshot,
-    bookId: Long,
+    bookId: Long?,
     client: AcpClient,
     validateRoute: () -> Unit
 ): List<AcpConfigOption> = try {
@@ -35,7 +50,8 @@ internal suspend fun AcpRepository.probeCompanionConfig(
             client.initialize()
             val result = client.newSession(route)
             val id = requireNotNull(result.string("sessionId"))
-            markReaderSession(route.key().sessionMarker(id, bookId))
+            if (bookId != null) markReaderSession(route.key().sessionMarker(id, bookId))
+            else markTaskSession(route.key(), id)
             validateRoute()
             parseConfigOptionsFromSessionResult(result)
         } finally {
@@ -52,7 +68,15 @@ internal fun AcpConfigOption.accepts(override: AcpBookConfigOverride): Boolean =
         if (valueType == AcpConfigValueType.BOOLEAN) override.value in setOf("true", "false")
         else choices.any { it.value == override.value }
 
-internal fun AcpConfigOption.overrideWith(value: String) = AcpBookConfigOverride(id, value, source, valueType, category)
+internal fun AcpConfigOption.overrideWith(value: String) = AcpBookConfigOverride(
+    optionId = id,
+    value = value,
+    source = source,
+    valueType = valueType,
+    category = category,
+    displayValue = if (valueType == AcpConfigValueType.BOOLEAN) null else choices.find { it.value == value }?.name ?: value,
+    optionName = name
+)
 
 internal fun List<AcpConfigOption>.previewOverrides(overrides: Map<String, AcpBookConfigOverride>) = map { option ->
     overrides[option.id]?.takeIf(option::accepts)?.let { option.copy(currentValue = it.value) } ?: option
@@ -142,15 +166,75 @@ internal class AcpRemoteConfig(
         update { it.updatedBy(change) }
     }
 
-    suspend fun applySaved(overrides: Map<String, AcpBookConfigOverride>, unavailable: () -> Throwable, validateRoute: () -> Unit) {
+    suspend fun applySaved(overrides: Map<String, AcpBookConfigOverride>, unavailable: () -> Throwable, validateRoute: () -> Unit) =
+        applyOverrides(
+            overrides = overrides,
+            excludePermissionMode = false,
+            isStrict = { override, option ->
+                override.isCritical() || option?.overrideWith(override.value)?.isCritical() == true
+            },
+            unavailable = unavailable,
+            validateRoute = { validateRoute() }
+        )
+
+    fun verifySaved(overrides: Map<String, AcpBookConfigOverride>, unavailable: () -> Throwable) =
+        verifyOverrides(
+            overrides = overrides,
+            excludePermissionMode = false,
+            isStrict = { override, option ->
+                override.isCritical() || option?.overrideWith(override.value)?.isCritical() == true
+            },
+            unavailable = unavailable
+        )
+
+    suspend fun applyProfileDefaults(
+        overrides: Map<String, AcpBookConfigOverride>,
+        excludePermissionMode: Boolean = false,
+        strictModelUnavailable: (() -> Throwable)? = null,
+        validateRoute: suspend () -> Unit
+    ) = applyOverrides(
+        overrides = overrides,
+        excludePermissionMode = excludePermissionMode,
+        isStrict = { override, option ->
+            strictModelUnavailable != null && (override.isModelOverride() || option?.isModelOption() == true)
+        },
+        unavailable = strictModelUnavailable,
+        validateRoute = validateRoute
+    )
+
+    fun verifyStrictModels(
+        overrides: Map<String, AcpBookConfigOverride>,
+        excludePermissionMode: Boolean = false,
+        unavailable: () -> Throwable
+    ) = verifyOverrides(
+        overrides = overrides,
+        excludePermissionMode = excludePermissionMode,
+        isStrict = { override, option -> override.isModelOverride() || option?.isModelOption() == true },
+        unavailable = unavailable
+    )
+
+    private suspend fun applyOverrides(
+        overrides: Map<String, AcpBookConfigOverride>,
+        excludePermissionMode: Boolean,
+        isStrict: (AcpBookConfigOverride, AcpConfigOption?) -> Boolean,
+        unavailable: (() -> Throwable)?,
+        validateRoute: suspend () -> Unit
+    ) {
         overrides.values.sortedBy { override ->
             val option = options.find { it.accepts(override) }
-            when (option?.category) { "model" -> 0; "mode" -> 1; else -> 2 }
+            when {
+                option?.isModelOption() == true || override.isModelOverride() -> 0
+                option?.isPermissionMode() == true || override.isPermissionMode() -> 1
+                else -> 2
+            }
         }.forEach { override ->
-            val critical = override.isCritical() || options.any { it.id == override.optionId && it.overrideWith(override.value).isCritical() }
             val option = options.firstOrNull { it.accepts(override) }
+            if (excludePermissionMode && (override.isPermissionMode() || option?.isPermissionMode() == true)) {
+                return@forEach
+            }
+            val strict = isStrict(override, option)
             if (option == null) {
-                if (critical) throw unavailable()
+                if (strict && unavailable != null) throw unavailable()
                 return@forEach
             }
             validateRoute()
@@ -159,20 +243,28 @@ internal class AcpRemoteConfig(
             } catch (error: AcpRpcException) {
                 validateRoute()
                 if (!error.isRejectedConfig()) throw error
-                if (critical) throw unavailable()
+                if (strict && unavailable != null) throw unavailable()
             }
-            if (critical && options.none { it.accepts(override) && it.currentValue == override.value }) throw unavailable()
+            if (strict && unavailable != null && options.none { it.accepts(override) && it.currentValue == override.value }) {
+                throw unavailable()
+            }
         }
         validateRoute()
-        verifySaved(overrides, unavailable)
+        if (unavailable != null) verifyOverrides(overrides, excludePermissionMode, isStrict, unavailable)
     }
 
-    fun verifySaved(overrides: Map<String, AcpBookConfigOverride>, unavailable: () -> Throwable) {
-        // A later setting or reused session may change the model after it was accepted.
-        overrides.values.filter { override -> override.isCritical() ||
-            options.any { it.id == override.optionId && it.overrideWith(override.value).isCritical() }
-        }.forEach { override ->
-            if (options.none { it.accepts(override) && it.currentValue == override.value }) throw unavailable()
+    private fun verifyOverrides(
+        overrides: Map<String, AcpBookConfigOverride>,
+        excludePermissionMode: Boolean,
+        isStrict: (AcpBookConfigOverride, AcpConfigOption?) -> Boolean,
+        unavailable: () -> Throwable
+    ) {
+        overrides.values.forEach { override ->
+            val option = options.firstOrNull { it.accepts(override) }
+            if (excludePermissionMode && (override.isPermissionMode() || option?.isPermissionMode() == true)) return@forEach
+            if (isStrict(override, option) && options.none { it.accepts(override) && it.currentValue == override.value }) {
+                throw unavailable()
+            }
         }
     }
 
@@ -193,7 +285,7 @@ internal class AcpRemoteConfig(
 internal suspend fun AcpRemoteConfig.applyTaskEffort(value: String?, local: Map<String, AcpBookConfigOverride> = emptyMap(),
     unavailable: () -> Throwable) {
     if (value == null || value == "default") return
-    val efforts = options.filter { it.category?.lowercase() in effortIds || it.id.lowercase() in effortIds }
+    val efforts = options.filter(AcpConfigOption::isEffortOption)
     if (efforts.any { opt -> local[opt.id]?.let { opt.accepts(it) && opt.currentValue == it.value } == true }) return
     val (option, choice) = efforts.firstNotNullOfOrNull { opt ->
         opt.choices.firstOrNull { it.value.equals(value, ignoreCase = true) }?.let { opt to it.value }
@@ -207,10 +299,20 @@ internal suspend fun AcpRemoteConfig.applyTaskEffort(value: String?, local: Map<
     if (options.none { it.accepts(option.overrideWith(choice)) && it.currentValue == choice }) throw unavailable()
 }
 
-private val effortIds = setOf("effort", "thought_level", "reasoning", "reasoning_effort", "reasoning_level", "thinking", "thinking_level")
-internal fun AcpBookConfigOverride.isCritical(): Boolean =
-    source == AcpConfigOptionSource.LEGACY_MODEL || category?.lowercase() == "model" || optionId.lowercase() == "model" ||
-        category?.lowercase() in effortIds || optionId.lowercase() in effortIds
+internal fun AcpConfigOption.isModelOption(): Boolean =
+    source == AcpConfigOptionSource.LEGACY_MODEL || isAcpModelKey(category, id)
+
+internal fun AcpConfigOption.isEffortOption(): Boolean = isAcpEffortKey(category, id)
+
+internal fun AcpConfigOption.isPermissionMode(): Boolean =
+    source == AcpConfigOptionSource.LEGACY_MODE || isAcpModeKey(category, id)
+
+internal fun AcpConfigOption.displayPriority(): Int = when {
+    isModelOption() -> 0
+    isEffortOption() -> 1
+    isPermissionMode() -> 2
+    else -> 3
+}
 
 private fun AcpRpcException.isRejectedConfig(): Boolean {
     if (isAcpAuthenticationRequired()) return false

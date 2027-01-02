@@ -37,6 +37,7 @@ class AcpConnectionsViewModel @Inject constructor(
     @ApplicationContext private val context: Context
 ) : ViewModel() {
     val state = repository.state
+    val profileConfig = manager.profileConfig
     private val _busy = MutableStateFlow(false)
     val busy = _busy.asStateFlow()
     private val _failed = MutableStateFlow(false)
@@ -114,4 +115,14 @@ class AcpConnectionsViewModel @Inject constructor(
     }
     fun dismissTest() { testedRoute = null; _testResult.value = null }
     fun dismissError() { _failed.value = false }
+    fun openProfileConfig(profileId: String) { viewModelScope.launch { manager.loadProfileConfig(profileId) } }
+    fun updateProfileConfig(option: com.mozhi.reader.ai.acp.protocol.AcpConfigOption, value: String) {
+        val profileId = profileConfig.value?.profileId ?: return
+        viewModelScope.launch { manager.updateProfileConfig(profileId, option, value) }
+    }
+    fun resetProfileConfig() {
+        val profileId = profileConfig.value?.profileId ?: return
+        viewModelScope.launch { manager.resetProfileConfig(profileId) }
+    }
+    fun dismissProfileConfig() { manager.dismissProfileConfig() }
 }

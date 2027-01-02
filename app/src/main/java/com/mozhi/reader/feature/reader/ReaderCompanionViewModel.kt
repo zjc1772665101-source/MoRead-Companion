@@ -5,8 +5,11 @@ import com.mozhi.reader.core.acp.AcpBookRouteKey
 import com.mozhi.reader.core.acp.bookRouteKey
 import com.mozhi.reader.core.acp.bookProfile
 import com.mozhi.reader.core.acp.bookFollowsGlobal
+import com.mozhi.reader.core.acp.effectiveBookOverrides
+import com.mozhi.reader.core.acp.hasBookOnlyConfig
 import com.mozhi.reader.core.acp.memoryRequiresApi
 import com.mozhi.reader.core.acp.routeKey
+import com.mozhi.reader.core.acp.savedSummary
 import com.mozhi.reader.ai.provider.AiProviderRepository
 import com.mozhi.reader.ai.provider.ProviderProtocolPolicy
 import com.mozhi.reader.core.database.entity.AiModelType
@@ -267,7 +270,9 @@ class ReaderCompanionViewModel @Inject constructor(
         val configRoute: AcpBookRouteKey? = null, val followsGlobal: Boolean = false,
         val connectionNames: Map<String,String> = emptyMap(),
         val apiModelId: Long? = null, val apiModels: Map<Long,String> = emptyMap(),
-        val globalSourceName: String? = null
+        val globalSourceName: String? = null,
+        val savedConfigSummary: String = "",
+        val hasBookOnlyConfig: Boolean = false
     ) {
         val selected: AcpAgentProfile? get() = profiles.find { it.id == profileId }
         val available: Boolean get() = if (apiModelId != null) apiModelId in apiModels else
@@ -284,8 +289,11 @@ class ReaderCompanionViewModel @Inject constructor(
     }
     internal val bookEngine = combine(bookId, acpRepository.state, acpLoaded, acpSelecting, apiChoices) { id, saved, loaded, selecting, api ->
         val route = id?.let(saved::lookupRoute)
+        val configRoute = id?.let(saved::bookRouteKey)
+        val onLabel = acpReaderRunner.message(R.string.acp_switch_on)
+        val offLabel = acpReaderRunner.message(R.string.acp_switch_off)
         BookEngine(id?.let { saved.bookProfile(it) }, saved.profiles, loaded, selecting,
-            id, route, route != null && saved.bookLookupGrants[id] == route, id?.let(saved::bookRouteKey),
+            id, route, route != null && saved.bookLookupGrants[id] == route, configRoute,
             id != null && saved.bookFollowsGlobal(id),
             saved.connections.associate { it.id to it.name }, id?.let { saved.bookApiModels[it] }, api.first,
             saved.globalBook?.let { global ->
@@ -293,7 +301,12 @@ class ReaderCompanionViewModel @Inject constructor(
                     if (saved.profiles.count { it.name == profile.name } == 1) profile.name
                     else listOfNotNull(profile.name, saved.connections.firstOrNull { it.id == profile.connectionId }?.name).joinToString(" · ")
                 } ?: acpReaderRunner.message(R.string.ai_routing_invalid)
-            } ?: api.second)
+            } ?: api.second,
+            savedConfigSummary = if (id != null && configRoute != null) {
+                saved.effectiveBookOverrides(id, configRoute).savedSummary(onLabel, offLabel)
+            } else "",
+            hasBookOnlyConfig = id != null && configRoute != null && saved.hasBookOnlyConfig(id, configRoute)
+        )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, BookEngine())
     internal val bookLookupStatus = acpReaderRunner.lookupStatus
     val acpReaderPermission = acpReaderRunner.permission
@@ -307,6 +320,11 @@ class ReaderCompanionViewModel @Inject constructor(
     fun resetBookAcpConfig() {
         val book = bookId.value ?: return
         viewModelScope.launch { acpReaderRunner.resetBookConfig(book) }
+    }
+
+    fun setBookAcpConfigOnly(bookOnly: Boolean) {
+        val book = bookId.value ?: return
+        viewModelScope.launch { acpReaderRunner.setBookConfigOnly(book, bookOnly) }
     }
 
     fun updateBookAcpConfig(option: AcpConfigOption, value: String) {
@@ -1269,7 +1287,8 @@ class ReaderCompanionViewModel @Inject constructor(
     private data class PreparedTurn(
         val tools: List<AgentTool>, val prompt: String, val guard: ReadingTurnGuard,
         val plotSummary: Boolean, val acpUserId: Long? = null, val acpSourceRevision: String? = null,
-        val explicitIllustration: Boolean = false
+        val explicitIllustration: Boolean = false,
+        val acpUserMask: com.mozhi.reader.core.datastore.UserMask? = null
     )
 
     private fun stream(
@@ -1313,7 +1332,7 @@ class ReaderCompanionViewModel @Inject constructor(
                 val acpProfile = chosen.profileId
                 val turnReceiver = if (acpProfile == null) null else acpRepository.state.value.bookRouteKey(book)
                     ?: throw IllegalStateException(acpReaderRunner.message(R.string.acp_book_route_changed))
-                val (tools, systemPrompt, guard, plotSummary, acpUserId, acpSourceRevision, explicitIllustration) = prepareCompanionContext {
+                val (tools, systemPrompt, guard, plotSummary, acpUserId, acpSourceRevision, explicitIllustration, acpUserMask) = prepareCompanionContext {
                     val webSearchEnabled = webSearchSettingsStore.current().enabled
                     val latestUser = chatRepository.getMessages(conversationId).lastOrNull { it.role == "user" }
                     val summary = "save_plot_summary" in requiredTools || PlotSummaryRequest.matches(latestUser?.content.orEmpty())
@@ -1341,6 +1360,8 @@ class ReaderCompanionViewModel @Inject constructor(
                     }
                     guard.validate()
                     if (acpProfile != null) {
+                        val frozenMask = userMaskStore.activeMask()
+                        val frozenMaskId = frozenMask?.id ?: 0L
                         val sourceRevision = libraryRepository.bookTextRevision(book)
                         val bookEntity = libraryRepository.getBook(book) ?: throw ReadingPositionChangedException()
                         val chapterIndex = if (readingScope.isWholeBook) bookEntity.lastReadChapterIndex else readingScope.clampLastChapter(bookEntity.totalChapters)
@@ -1357,27 +1378,45 @@ class ReaderCompanionViewModel @Inject constructor(
                             (localSearch?.execute(buildJsonObject { put("query", query); put("top_k", 8) }) as? ToolResult.Success)?.content
                         } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
                         guard.validate()
-                        val prompt = contextBuilder.build(persona = persona, bookId = book,
-                            scene = scene, memoryQuery = query, readingScope = readingScope,
-                            conversationShape = ConversationShape(multiBubble = settingsRepository.companionMultiBubbleEnabled.first()),
-                            budgetChars = 48_000, acpLocalContext = true, deferBookTools = true)
-                        guard.validate()
-                        if (libraryRepository.bookTextRevision(book) != sourceRevision) throw ReadingPositionChangedException()
                         val memory = settingsRepository.companionMemorySettings.first()
                         val autonomy = settingsRepository.companionAutonomySettings.first()
+                        val multiBubble = settingsRepository.companionMultiBubbleEnabled.first()
+                        val genUiSettings = settingsRepository.companionGenUi.first()
+                        refreshGenUiBookData(book)
+                        val voiceEnabled = autonomy.voiceRepliesEnabled && persona.voiceId.isNotBlank()
                         val enabled = CompanionToolRouter.available(persona.enabledTools().toSet(),requestedTools,webSearchEnabled,
                             memory.longTermEnabled && persona.memoryEnabled)
                             .let { if (autonomy.imageRepliesEnabled || "generate_image" in requestedTools) it else it - "generate_image" }
-                            .let { if (autonomy.voiceRepliesEnabled && persona.voiceId.isNotBlank()) it else it - "synthesize_speech" }
+                            .let { if (voiceEnabled) it else it - "synthesize_speech" }
                         val host = readerToolset.forBook(book,persona.id,conversationId,enabledTools=enabled,
                             readingScope=readingScope,buildMissingIndex=false,readingGuard=guard,localRetrievalOnly=true,
                             memoryScope=MemoryScope(longTermEnabled=memory.longTermEnabled && persona.memoryEnabled,
-                                crossBookChatSearch=false,maskId=userMaskStore.activeMask()?.id ?: 0L))
+                                crossBookChatSearch=false,maskId=frozenMaskId))
+                        val imageEnabled = autonomy.imageRepliesEnabled && chosen.lookup == null &&
+                            host.any { it.spec.name == "generate_image" }
+                        val prompt = contextBuilder.build(persona = persona, bookId = book,
+                            scene = scene, memoryQuery = query, readingScope = readingScope,
+                            conversationShape = ConversationShape(
+                                multiBubble = multiBubble,
+                                voiceEnabled = voiceEnabled,
+                                imageEnabled = imageEnabled,
+                                genUi = com.mozhi.reader.ai.genui.GenUiCapabilities(
+                                    level = genUiSettings.level,
+                                    freeStyle = genUiSettings.style == com.mozhi.reader.core.datastore.GenUiStyleFreedom.FREE,
+                                    book = true,
+                                    characters = true
+                                )
+                            ),
+                            budgetChars = 48_000, acpLocalContext = true, deferBookTools = true,
+                            frozenUserMask = frozenMask, useFrozenUserMask = true)
+                        guard.validate()
+                        if (libraryRepository.bookTextRevision(book) != sourceRevision ||
+                            userMaskStore.activeMask() != frozenMask) throw ReadingPositionChangedException()
                         val proof = if (summary) contextBuilder.completeAcpRecap(book,readingScope,sourceRevision,
                             chosen.lookup != null) ?: throw IllegalStateException(acpReaderRunner.message(R.string.acp_recap_incomplete)) else null
                         val guidance = if (proof == null) "" else "\n\nEvery chapter up to the reader's position is represented below. Distinguish verified plot from interpretation; include only supported events. For the final, partly read chapter mention only the portion supplied. Save exactly one rolling note about this range.\n" + proof
                         return@prepareCompanionContext PreparedTurn(host, readerContextWithEvidence(prompt, evidence) + guidance,
-                            guard, summary, latestUser.id, sourceRevision, illustration)
+                            guard, summary, latestUser.id, sourceRevision, illustration, frozenMask)
                     }
                     val memorySettings = settingsRepository.companionMemorySettings.first()
                     val autonomy = settingsRepository.companionAutonomySettings.first()
@@ -1442,14 +1481,14 @@ class ReaderCompanionViewModel @Inject constructor(
                 if (session.value.conversationId != conversationId) return@launch
                 verifyEngine()
                 val events = if (acpProfile != null) {
-                    val capturedMask = userMaskStore.activeMask()?.id ?: 0L
+                    val capturedMask = acpUserMask?.id ?: 0L
                     val access = chosen.lookup?.let { expected ->
                         AcpReaderBookAccess.fromSelection(readerToolset, book, persona.id, conversationId, guard, eligibleBookTools) {
                             val active = session.value
                             val saved = acpRepository.state.value
                             if (bookId.value != book || active.bookId != book || active.conversationId != conversationId ||
                                 active.personaId != persona.id || activePersona.first().second != persona ||
-                                (userMaskStore.activeMask()?.id ?: 0L) != capturedMask ||
+                                userMaskStore.activeMask() != acpUserMask ||
                                 saved.lookupRoute(book) != expected || saved.bookLookupGrants[book] != expected)
                                 throw ReadingPositionChangedException()
                         }
@@ -1468,7 +1507,8 @@ class ReaderCompanionViewModel @Inject constructor(
                                     (args["from_chapter"]?.toString()?.toIntOrNull() ?: 1) == 1 &&
                                     (args["to_chapter"]?.toString()?.toIntOrNull() ?: guard.frozen.maxChapterIndex + 1) == guard.frozen.maxChapterIndex + 1)
                             } }, validateSource = {
-                            if (libraryRepository.bookTextRevision(book) != acpSourceRevision) throw ReadingPositionChangedException()
+                            if (libraryRepository.bookTextRevision(book) != acpSourceRevision ||
+                                userMaskStore.activeMask() != acpUserMask) throw ReadingPositionChangedException()
                         })
                 } else agentLoop.run(conversationId, tools, systemPrompt, validateContext = { verifyEngine() }, readingGuard = guard,
                     allowVerifiedSummary = true, pinnedBookApi = chosen.apiModelId) // AgentLoop only admits a summary with in-scope provenance

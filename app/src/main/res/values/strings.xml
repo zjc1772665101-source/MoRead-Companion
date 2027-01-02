@@ -982,6 +982,7 @@
     <string name="discussion_hidden_replies_notice">有超出当前阅读范围的旧讨论，已暂时隐藏。</string>
     <string name="app_update_prerelease_suffix">（预发布）</string>
     <string name="app_update_no_releases">共读仓库暂未发布可用安装包</string>
+    <string name="app_update_recheck">重新检查</string>
     <string name="ai_hint">主动段评未单独分配时使用轻量 / 批量模型。重排可不配置；失败时沿用本地检索排序。</string>
     <string name="batch_label">轻量 / 批量模型</string>
     <string name="batch_fallback">跟随轻量 / 批量模型</string>

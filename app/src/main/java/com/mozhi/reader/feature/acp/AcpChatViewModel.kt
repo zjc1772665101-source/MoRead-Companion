@@ -63,6 +63,8 @@ class AcpChatViewModel @Inject constructor(
     fun openSession(id: String) = run { manager.openSession(id) }
     fun refresh(more: Boolean = false) = run { manager.refreshRemoteSessions(more) }
     fun update(option: AcpConfigOption, value: String) = run { manager.updateConfigOption(option, value) }
+    fun setFreeChatInjectPresets(enabled: Boolean) { manager.updateFreeChatContextOptions(injectPresets = enabled) }
+    fun setFreeChatInjectMask(enabled: Boolean) { manager.updateFreeChatContextOptions(injectMask = enabled) }
     fun respond(request: com.mozhi.reader.ai.acp.protocol.AcpPermissionRequest, outcome: AcpPermissionOutcome) = run { manager.respondPermission(request, outcome) }
     fun send(scope: String?, sessionId: String?, text: String): Boolean {
         val current = manager.state.value

@@ -46,7 +46,12 @@ class AcpSessionManagerTest {
         every { repo.state } returns MutableStateFlow(saved)
         coEvery { repo.setLastActiveProfileId(any()) } just Runs
         coEvery { repo.recordRecentSession(any()) } just Runs
-        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk())
+        coEvery { repo.setProfileConfigOverride(any(), any()) } just Runs
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks)
         manager.transportFactory = { _, _ -> fake }
         val start = async { manager.selectProfile("p") }
         val init = fake.sent.receive()
@@ -59,7 +64,11 @@ class AcpSessionManagerTest {
         val profile = AcpAgentProfile("p", "c", "P", "a", workingDirectory = "/work")
         val repo = mockk<AcpRepository>()
         coEvery { repo.snapshotRoute("p") } returns AcpRepository.RouteSnapshot(profile, connection, null)
-        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk())
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks)
         for ((error, lookup) in listOf(null to true, -32000 to false, -32603 to true)) {
             val fake = Fake().apply { supportsBookLookupV1 = lookup }
             manager.transportFactory = { _, _ -> fake }
@@ -209,7 +218,11 @@ class AcpSessionManagerTest {
         coEvery { repo.privateTaskIds(any()) } returns emptySet()
         coEvery { repo.snapshotRoute(any()) } answers { AcpRepository.RouteSnapshot(saved.profiles.first { it.id == firstArg<String>() }, saved.connections.single(), null) }
         every { repo.state } returns MutableStateFlow(saved)
-        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk())
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks)
         val first = Fake(); manager.transportFactory = { _, _ -> first }
         val leaving = launch { manager.selectProfile("p") }
         assertEquals(JsonPrimitive("initialize"), first.sent.receive()["method"])
@@ -489,7 +502,11 @@ class AcpSessionManagerTest {
         coEvery { repo.setLastActiveProfileId(any()) } just Runs
         coEvery { repo.recordRecentSession(any()) } just Runs
         val fake = Fake()
-        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk())
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks)
         manager.transportFactory = { _, _ -> fake }
         val start = async { manager.selectProfile("p") }
         fake.reply(fake.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}}""")
@@ -505,6 +522,478 @@ class AcpSessionManagerTest {
         assertEquals("free", manager.state.value.sessionId)
         assertEquals(AcpErrorKind.RESTORE, manager.state.value.errorKind)
         assertTrue(fake.sent.tryReceive().isFailure)
+        manager.disconnect()
+    }
+
+    @Test fun profileDefaultsPersistSyncOnNewSessionProbePrivatelyAndFreeChatInjectsWithoutPollutingHistory() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "wss://example.test", AcpEndpointMode.BRIDGE)
+        val profile = AcpAgentProfile("p", "c", "P", "agent")
+        val route = AcpBookRouteKey("p", "c", 0, 0)
+        val saved = MutableStateFlow(AcpPersistedState(connections = listOf(connection), profiles = listOf(profile)))
+        val repo = mockk<AcpRepository>()
+        val markedTasks = mutableListOf<String>()
+        every { repo.state } returns saved
+        coEvery { repo.load() } answers { saved.value }
+        coEvery { repo.privateTaskIds(any()) } returns emptySet()
+        coEvery { repo.snapshotRoute("p") } answers { AcpRepository.RouteSnapshot(profile, connection, null) }
+        coEvery { repo.setLastActiveProfileId(any()) } just Runs
+        coEvery { repo.recordRecentSession(any()) } just Runs
+        coEvery { repo.markTaskSession(route, any()) } answers { markedTasks += secondArg<String>() }
+        coEvery { repo.setProfileConfigOverride(route, any()) } answers {
+            val override = secondArg<AcpBookConfigOverride>()
+            val existing = saved.value.profileConfigOverrides["p"]?.overrides.orEmpty()
+            saved.value = saved.value.copy(profileConfigOverrides = mapOf("p" to AcpBookRouteConfig(route, existing + (override.optionId to override))))
+        }
+        coEvery { repo.clearProfileConfigOverrides(route) } answers {
+            saved.value = saved.value.copy(profileConfigOverrides = saved.value.profileConfigOverrides - "p")
+        }
+        coEvery { repo.updateFreeChatContextOptions(any(), any()) } answers {
+            val presetsFlag = firstArg<Boolean?>()
+            val maskFlag = secondArg<Boolean?>()
+            saved.value = saved.value.copy(
+                freeChatInjectPresets = presetsFlag ?: saved.value.freeChatInjectPresets,
+                freeChatInjectMask = maskFlag ?: saved.value.freeChatInjectMask
+            )
+        }
+        coEvery { repo.setFreeChatContextOptions(any(), any()) } answers {
+            saved.value = saved.value.copy(freeChatInjectPresets = firstArg(), freeChatInjectMask = secondArg())
+        }
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns listOf(
+            com.mozhi.reader.core.datastore.GlobalPromptPreset(
+                "g1", "Style", "FREE_CHAT_PRESET", true,
+                com.mozhi.reader.core.datastore.GlobalPromptInjectionPosition.BEFORE_LAST_USER
+            )
+        )
+        coEvery { masks.activeMask() } returns com.mozhi.reader.core.datastore.UserMask(9L, "Voyager", "Likes maps")
+
+        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks)
+        val optionsJson = """[{"id":"model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1","name":"M1"},{"value":"m2","name":"M2"}]}]"""
+
+        // 1. Settings probe marks task session privately and sends no prompt.
+        val probeFake = Fake()
+        manager.transportFactory = { _, _ -> probeFake }
+        val probeJob = async { manager.loadProfileConfig("p") }
+        probeFake.reply(probeFake.sent.receive(), """{"protocolVersion":1}""")
+        probeFake.reply(probeFake.sent.receive(), """{"sessionId":"probe-priv","configOptions":$optionsJson}""")
+        probeJob.await()
+        assertFalse(probeFake.isOpen)
+        assertTrue(probeFake.sent.tryReceive().isFailure)
+        assertEquals(listOf("probe-priv"), markedTasks)
+        manager.updateProfileConfig("p", manager.profileConfig.value!!.options.single(), "m2")
+        assertEquals("m2", saved.value.profileConfigOverrides["p"]?.overrides?.get("model")?.value)
+
+        // 2. Opening a new free-chat session automatically applies profile defaults.
+        val chatFake = Fake()
+        manager.transportFactory = { _, _ -> chatFake }
+        val start = async { manager.selectProfile("p") }
+        chatFake.reply(chatFake.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}""")
+        chatFake.reply(chatFake.sent.receive(), """{"sessionId":"chat-1","configOptions":$optionsJson}""")
+        val setReq = chatFake.sent.receive()
+        assertEquals(JsonPrimitive("session/set_config_option"), setReq["method"])
+        assertEquals(JsonPrimitive("m2"), setReq["params"]!!.jsonObject["value"])
+        chatFake.reply(setReq, """{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"m2","options":[{"value":"m1","name":"M1"},{"value":"m2","name":"M2"}]}]}""")
+        start.await()
+
+        // 3. Rapid single-field toggles serialize cleanly without stale snapshot overwrite.
+        manager.updateFreeChatContextOptions(injectPresets = true)
+        manager.updateFreeChatContextOptions(injectMask = true)
+        val promptJob = manager.sendPrompt("Original question")
+        val promptFrame = chatFake.sent.receive()
+        val wireText = promptFrame["params"]!!.jsonObject["prompt"]!!.jsonArray.single().jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(wireText.contains("Voyager"))
+        assertTrue(wireText.contains("FREE_CHAT_PRESET"))
+        assertTrue(wireText.contains("Original question"))
+        assertEquals("Original question", manager.state.value.messages.single().text)
+        chatFake.reply(promptFrame, """{"stopReason":"end_turn"}""")
+        promptJob.join()
+
+        // 4. Closing mask right before send waits for write and excludes mask from wire prompt.
+        manager.updateFreeChatContextOptions(injectMask = false)
+        val secondJob = manager.sendPrompt("No mask now")
+        val secondFrame = chatFake.sent.receive()
+        val secondWire = secondFrame["params"]!!.jsonObject["prompt"]!!.jsonArray.single().jsonObject["text"]!!.jsonPrimitive.content
+        assertFalse(secondWire.contains("Voyager"))
+        assertTrue(secondWire.contains("FREE_CHAT_PRESET"))
+        assertTrue(secondWire.contains("No mask now"))
+        chatFake.reply(secondFrame, """{"stopReason":"end_turn"}""")
+        secondJob.join()
+
+        // 5. History replay strips injected mask/preset markers from user bubbles.
+        val loadJob = async { manager.openSession("replayed") }
+        val loadFrame = chatFake.sent.receive()
+        chatFake.update("replayed", buildJsonObject {
+            put("sessionUpdate", "user_message_chunk")
+            put("content", buildJsonObject { put("type", "text"); put("text", wireText) })
+        }.toString())
+        chatFake.reply(loadFrame, """{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"m2","options":[{"value":"m1","name":"M1"},{"value":"m2","name":"M2"}]}]}""")
+        loadJob.await()
+        assertEquals("Original question", manager.state.value.messages.single().text)
+
+        // 6. Resetting profile defaults restores idle free-chat session even if dialog closes during probe.
+        val resetProbe = Fake()
+        manager.transportFactory = { _, _ -> resetProbe }
+        val resetJob = async { manager.resetProfileConfig("p") }
+        resetProbe.reply(resetProbe.sent.receive(), """{"protocolVersion":1}""")
+        val resetNew = resetProbe.sent.receive()
+        manager.dismissProfileConfig()
+        assertNull(manager.profileConfig.value)
+        resetProbe.reply(resetNew, """{"sessionId":"probe-reset","configOptions":$optionsJson}""")
+        val syncBack = chatFake.sent.receive()
+        assertEquals(JsonPrimitive("m1"), syncBack["params"]!!.jsonObject["value"])
+        chatFake.reply(syncBack, """{"configOptions":$optionsJson}""")
+        resetJob.await()
+        assertEquals("m1", manager.state.value.configOptions.single().currentValue)
+        assertTrue(saved.value.profileConfigOverrides.isEmpty())
+
+        // 7. Adjacent wrapped user chunks in history replay strip both wrappers cleanly.
+        val multiLoad = async { manager.openSession("multi-user") }
+        val multiFrame = chatFake.sent.receive()
+        val firstWire = "$FREE_CHAT_USER_START\nFirst question\n$FREE_CHAT_USER_END"
+        val secondMultiWire = "【用户面具】Voyager\n\n$FREE_CHAT_USER_START\nSecond question\n$FREE_CHAT_USER_END"
+        chatFake.update("multi-user", buildJsonObject {
+            put("sessionUpdate", "user_message_chunk")
+            put("content", buildJsonObject { put("type", "text"); put("text", firstWire) })
+        }.toString())
+        chatFake.update("multi-user", buildJsonObject {
+            put("sessionUpdate", "user_message_chunk")
+            put("content", buildJsonObject { put("type", "text"); put("text", "\n$secondMultiWire") })
+        }.toString())
+        chatFake.reply(multiFrame, """{"configOptions":$optionsJson}""")
+        multiLoad.await()
+        assertEquals("First question\n\nSecond question", manager.state.value.messages.single().text)
+
+        // 8. Cancelling during pre-dispatch preparation settles locally without cancel -> prompt race.
+        val gate = CompletableDeferred<Unit>()
+        coEvery { repo.updateFreeChatContextOptions(any(), any()) } coAnswers {
+            gate.await()
+            saved.value = saved.value.copy(freeChatInjectMask = secondArg<Boolean?>() ?: saved.value.freeChatInjectMask)
+        }
+        manager.updateFreeChatContextOptions(injectMask = false)
+        val blockedPrompt = manager.sendPrompt("Should not be sent")
+        manager.cancelActiveTurn()
+        assertEquals(AcpTurnState.IDLE, manager.state.value.turnState)
+        gate.complete(Unit)
+        blockedPrompt.join()
+        assertTrue(chatFake.sent.tryReceive().isFailure)
+
+        // 9. Persistence failure when disabling mask fails closed with visible error and sends no prompt.
+        coEvery { repo.updateFreeChatContextOptions(any(), any()) } throws IllegalStateException("disk full")
+        assertFalse(manager.updateFreeChatContextOptions(injectMask = false).await())
+        assertEquals("Could not change configuration", manager.state.value.errorMessage)
+        val failClosedJob = manager.sendPrompt("Must abort")
+        failClosedJob.join()
+        assertEquals(AcpTurnState.IDLE, manager.state.value.turnState)
+        assertTrue(chatFake.sent.tryReceive().isFailure)
+        manager.disconnect()
+    }
+
+    @Test fun promptFailuresAreIsolatedWithoutUncaughtCoroutineException() = runBlocking {
+        val uncaught = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
+        val handler = CoroutineExceptionHandler { _, error -> uncaught += error }
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + handler)
+        try {
+            val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.DIRECT_WEBSOCKET)
+            val profile = AcpAgentProfile("p", "c", "P", "a", workingDirectory = "/work")
+            val saved = AcpPersistedState(connections = listOf(connection), profiles = listOf(profile))
+            val repo = mockk<AcpRepository>()
+            coEvery { repo.load() } returns saved
+            coEvery { repo.privateTaskIds(any()) } returns emptySet()
+            coEvery { repo.snapshotRoute(any()) } returns AcpRepository.RouteSnapshot(profile, connection, null)
+            every { repo.state } returns MutableStateFlow(saved)
+            coEvery { repo.setLastActiveProfileId(any()) } just Runs
+            coEvery { repo.recordRecentSession(any()) } just Runs
+            coEvery { repo.setProfileConfigOverride(any(), any()) } just Runs
+            val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+            val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+            coEvery { presets.current() } returns emptyList()
+            coEvery { masks.activeMask() } returns null
+
+            // Case 1: RPC rejection on session/prompt.
+            val rpcFake = Fake()
+            val manager = AcpSessionManager(appScope, OkHttpClient(), repo, mockk(), presets, masks)
+            manager.transportFactory = { _, _ -> rpcFake }
+            val start = async { manager.selectProfile("p") }
+            rpcFake.reply(rpcFake.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+            rpcFake.reply(rpcFake.sent.receive(), """{"sessionId":"s-err"}""")
+            start.await()
+            val rpcJob = manager.sendPrompt("Trigger rpc error")
+            rpcFake.reject(rpcFake.sent.receive(), -32603, "boom")
+            withTimeout(5_000) { rpcJob.join() }
+            assertEquals(AcpTurnState.INTERRUPTED, manager.state.value.turnState)
+            assertEquals("Prompt interrupted", manager.state.value.errorMessage)
+            manager.disconnect()
+
+            // Case 2: send() throws synchronously during prompt dispatch.
+            val throwingFake = object : AcpTransport {
+                val input = Channel<String>(Channel.UNLIMITED)
+                val sent = Channel<JsonObject>(Channel.UNLIMITED)
+                override val incomingFrames = input.receiveAsFlow()
+                override val events = emptyFlow<AcpTransportEvent>()
+                override var isOpen = true
+                override var supportsBookLookupV1 = false
+                override suspend fun connect() {}
+                override suspend fun send(text: String) {
+                    val frame = Json.parseToJsonElement(text).jsonObject
+                    if (frame["method"]?.jsonPrimitive?.content == "session/prompt") error("socket broken")
+                    sent.send(frame)
+                }
+                override suspend fun close(code: Int, reason: String) { isOpen = false }
+            }
+            manager.transportFactory = { _, _ -> throwingFake }
+            val start2 = async { manager.selectProfile("p") }
+            val init2 = throwingFake.sent.receive()
+            throwingFake.input.send("""{"jsonrpc":"2.0","id":${init2["id"]},"result":{"protocolVersion":1,"agentCapabilities":{}}}""")
+            val new2 = throwingFake.sent.receive()
+            throwingFake.input.send("""{"jsonrpc":"2.0","id":${new2["id"]},"result":{"sessionId":"s-throw"}}""")
+            start2.await()
+            val throwJob = manager.sendPrompt("Trigger send throw")
+            withTimeout(5_000) { throwJob.join() }
+            assertEquals(AcpTurnState.INTERRUPTED, manager.state.value.turnState)
+            assertEquals("Prompt interrupted", manager.state.value.errorMessage)
+            manager.disconnect()
+
+            assertTrue("Expected zero uncaught exceptions, got: $uncaught", uncaught.isEmpty())
+        } finally {
+            appScope.cancel()
+        }
+    }
+
+    @Test fun failedMaskDisableIsNotClearedByPresetWrite() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.DIRECT_WEBSOCKET)
+        val profile = AcpAgentProfile("p", "c", "P", "a", workingDirectory = "/work")
+        val saved = MutableStateFlow(AcpPersistedState(
+            connections = listOf(connection),
+            profiles = listOf(profile),
+            freeChatInjectPresets = false,
+            freeChatInjectMask = true
+        ))
+        val repo = mockk<AcpRepository>()
+        coEvery { repo.load() } answers { saved.value }
+        coEvery { repo.privateTaskIds(any()) } returns emptySet()
+        coEvery { repo.snapshotRoute(any()) } answers { AcpRepository.RouteSnapshot(profile, connection, null) }
+        every { repo.state } returns saved
+        coEvery { repo.setLastActiveProfileId(any()) } just Runs
+        coEvery { repo.recordRecentSession(any()) } just Runs
+        coEvery { repo.updateFreeChatContextOptions(any(), any()) } coAnswers {
+            val presets = firstArg<Boolean?>()
+            val mask = secondArg<Boolean?>()
+            if (mask == false) error("mask write failed")
+            saved.value = saved.value.copy(
+                freeChatInjectPresets = presets ?: saved.value.freeChatInjectPresets,
+                freeChatInjectMask = mask ?: saved.value.freeChatInjectMask
+            )
+            saved.value
+        }
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns listOf(com.mozhi.reader.core.datastore.GlobalPromptPreset(id = "g1", name = "G", prompt = "PRESET_BODY", enabled = true))
+        coEvery { masks.activeMask() } returns com.mozhi.reader.core.datastore.UserMask(id = 7L, name = "Voyager", description = "traveler")
+
+        val fake = Fake()
+        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks)
+        manager.transportFactory = { _, _ -> fake }
+        val start = async { manager.selectProfile("p") }
+        fake.reply(fake.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+        fake.reply(fake.sent.receive(), """{"sessionId":"s-mask"}""")
+        start.await()
+
+        assertFalse(manager.updateFreeChatContextOptions(injectMask = false).await())
+        assertTrue(manager.updateFreeChatContextOptions(injectPresets = true).await())
+        val blocked = manager.sendPrompt("Should stay blocked")
+        blocked.join()
+        assertEquals(AcpTurnState.IDLE, manager.state.value.turnState)
+        assertEquals("Could not change configuration", manager.state.value.errorMessage)
+        assertTrue(fake.sent.tryReceive().isFailure)
+
+        coEvery { repo.updateFreeChatContextOptions(any(), any()) } coAnswers {
+            saved.value = saved.value.copy(
+                freeChatInjectPresets = firstArg<Boolean?>() ?: saved.value.freeChatInjectPresets,
+                freeChatInjectMask = secondArg<Boolean?>() ?: saved.value.freeChatInjectMask
+            )
+            saved.value
+        }
+        assertTrue(manager.updateFreeChatContextOptions(injectMask = false).await())
+        val sentJob = manager.sendPrompt("Safe after retry")
+        val promptFrame = fake.sent.receive()
+        val wire = promptFrame["params"]!!.jsonObject["prompt"]!!.jsonArray.single().jsonObject["text"]!!.jsonPrimitive.content
+        assertFalse(wire.contains("Voyager"))
+        assertTrue(wire.contains("PRESET_BODY"))
+        assertTrue(wire.contains("Safe after retry"))
+        fake.reply(promptFrame, """{"stopReason":"end_turn"}""")
+        sentJob.join()
+        manager.disconnect()
+    }
+
+    @Test fun mixedReplayPreservesPlainMessagesAndStripsWrappedBlocks() {
+        val wrapped1 = "$FREE_CHAT_WRAP_START\n【用户面具】Voyager\n\n$FREE_CHAT_USER_START\nWrapped one\n$FREE_CHAT_USER_END\n$FREE_CHAT_WRAP_END"
+        val wrapped2 = "$FREE_CHAT_WRAP_START\nPRESET\n\n$FREE_CHAT_USER_START\nWrapped two\n$FREE_CHAT_USER_END\n$FREE_CHAT_WRAP_END"
+        val mixed = "Plain before\n$wrapped1\nPlain middle\n$wrapped2\nPlain after"
+        assertEquals(
+            "Plain before\n\nWrapped one\n\nPlain middle\n\nWrapped two\n\nPlain after",
+            stripFreeChatInjection(mixed)
+        )
+        // Legacy format without outer wrap markers still strips cleanly.
+        val legacy = "$FREE_CHAT_USER_START\nLegacy A\n$FREE_CHAT_USER_END\n$FREE_CHAT_USER_START\nLegacy B\n$FREE_CHAT_USER_END"
+        assertEquals("Legacy A\n\nLegacy B", stripFreeChatInjection(legacy))
+        // Truncated outer wrap marker never leaks mask/preset tail.
+        val truncatedWithUser = "Plain head\n$FREE_CHAT_WRAP_START\n【用户面具】SECRET_MASK\n$FREE_CHAT_USER_START\nRecovered user\n$FREE_CHAT_USER_END\nPRESET_TAIL"
+        assertEquals("Plain head\n\nRecovered user", stripFreeChatInjection(truncatedWithUser))
+        val truncatedBeforeUser = "Plain head\n$FREE_CHAT_WRAP_START\nSECRET_PRESET_AND_MASK_CUT"
+        assertEquals("Plain head", stripFreeChatInjection(truncatedBeforeUser))
+        val pureTruncated = "$FREE_CHAT_WRAP_START\nSECRET_ONLY_CUT"
+        assertEquals("", stripFreeChatInjection(pureTruncated))
+        // Closed outer wrap with missing or corrupted inner user markers never leaks injection payload.
+        val closedMissingInner = "Plain before\n$FREE_CHAT_WRAP_START\n【用户面具】SECRET_MASK\nPRESET_ONLY\n$FREE_CHAT_WRAP_END\nPlain after"
+        assertEquals("Plain before\n\nPlain after", stripFreeChatInjection(closedMissingInner))
+        val pureClosedCorrupted = "$FREE_CHAT_WRAP_START\n【用户面具】SECRET_MASK\n$FREE_CHAT_USER_START\nUNCLOSED_USER\n$FREE_CHAT_WRAP_END"
+        assertEquals("", stripFreeChatInjection(pureClosedCorrupted))
+    }
+
+    @Test fun liveUserMessageChunkEchoIsIgnored() = runTest {
+        val fake = Fake()
+        val (manager, start) = manager(fake, AcpEndpointMode.DIRECT_WEBSOCKET, "{}")
+        fake.reply(fake.sent.receive(), """{"sessionId":"s-echo"}""")
+        start.await()
+
+        val job = manager.sendPrompt("Original question")
+        val promptFrame = fake.sent.receive()
+        fake.update("s-echo", """{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"${FREE_CHAT_WRAP_START}\n【用户面具】SECRET\n"}}""")
+        fake.update("s-echo", """{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"PRESET\n${FREE_CHAT_WRAP_END}"}}""")
+        fake.update("s-echo", """{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Clean reply"}}""")
+        fake.reply(promptFrame, """{"stopReason":"end_turn"}""")
+        job.join()
+
+        val texts = manager.state.value.messages.map { it.text }
+        assertEquals(listOf("Original question", "Clean reply"), texts)
+        assertTrue(texts.none { it.contains("SECRET") || it.contains("PRESET") })
+        manager.disconnect()
+    }
+
+    @Test fun syncIdleDefaultsAbortsWhenSessionSwitchesMidLoop() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.DIRECT_WEBSOCKET)
+        val profileA = AcpAgentProfile("pA", "c", "A", "a", workingDirectory = "/work")
+        val profileB = AcpAgentProfile("pB", "c", "B", "b", workingDirectory = "/work")
+        val saved = MutableStateFlow(AcpPersistedState(connections = listOf(connection), profiles = listOf(profileA, profileB)))
+        val repo = mockk<AcpRepository>()
+        coEvery { repo.load() } answers { saved.value }
+        coEvery { repo.privateTaskIds(any()) } returns emptySet()
+        coEvery { repo.snapshotRoute(any()) } answers {
+            val id = firstArg<String>()
+            AcpRepository.RouteSnapshot(saved.value.profiles.first { it.id == id }, connection, null)
+        }
+        every { repo.state } returns saved
+        coEvery { repo.setLastActiveProfileId(any()) } just Runs
+        coEvery { repo.recordRecentSession(any()) } just Runs
+        coEvery { repo.setProfileConfigOverride(any(), any()) } just Runs
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+
+        val fakeA = Fake()
+        val fakeB = Fake()
+        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks)
+        manager.transportFactory = { p, _ -> if (p.id == "pA") fakeA else fakeB }
+        val optionsA = """[{"id":"model","category":"model","type":"select","currentValue":"m2","options":[{"value":"m1","name":"M1"},{"value":"m2","name":"M2"}]},{"id":"mode","category":"mode","type":"select","currentValue":"ask","options":[{"value":"ask","name":"Ask"},{"value":"auto","name":"Auto"}]}]"""
+        val startA = async { manager.selectProfile("pA") }
+        fakeA.reply(fakeA.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+        fakeA.reply(fakeA.sent.receive(), """{"sessionId":"sA","configOptions":$optionsA}""")
+        startA.await()
+
+        val defaults = listOf(
+            AcpConfigOption("model", "Model", category = "model", currentValue = "m1", choices = listOf(AcpConfigOptionChoice("m1", "M1"), AcpConfigOptionChoice("m2", "M2"))),
+            AcpConfigOption("mode", "Mode", category = "mode", currentValue = "auto", choices = listOf(AcpConfigOptionChoice("ask", "Ask"), AcpConfigOptionChoice("auto", "Auto")))
+        )
+        val syncJob = async { manager.syncIdleSessionToProfileDefaults(AcpBookRouteKey("pA", "c", 0L, 0L), defaults) }
+        val firstSet = fakeA.sent.receive()
+        assertEquals("model", firstSet["params"]!!.jsonObject["configId"]!!.jsonPrimitive.content)
+
+        // Switch to profile B before first option ACK returns.
+        val startB = async { manager.selectProfile("pB") }
+        fakeB.reply(fakeB.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+        fakeB.reply(fakeB.sent.receive(), """{"sessionId":"sB","configOptions":$optionsA}""")
+        startB.await()
+        fakeA.reply(firstSet, """{"configOptions":$optionsA}""")
+        syncJob.await()
+
+        assertTrue("Profile B session must never receive profile A's default options", fakeB.sent.tryReceive().isFailure)
+        assertEquals("ask", manager.state.value.configOptions.first { it.id == "mode" }.currentValue)
+        manager.disconnect()
+    }
+
+    @Test fun newSessionDefaultsKeepModelConfirmedByNotificationOnEmptyAck() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.DIRECT_WEBSOCKET)
+        val profile = AcpAgentProfile("p", "c", "P", "a", workingDirectory = "/work")
+        val route = AcpBookRouteKey("p", "c", 0L, 0L)
+        val override = AcpBookConfigOverride("model", "m2", category = "model", displayValue = "M2", optionName = "Model")
+        val saved = MutableStateFlow(AcpPersistedState(
+            connections = listOf(connection),
+            profiles = listOf(profile),
+            profileConfigOverrides = mapOf("p" to AcpBookRouteConfig(route, mapOf("model" to override)))
+        ))
+        val repo = mockk<AcpRepository>()
+        coEvery { repo.load() } answers { saved.value }
+        coEvery { repo.privateTaskIds(any()) } returns emptySet()
+        coEvery { repo.snapshotRoute(any()) } returns AcpRepository.RouteSnapshot(profile, connection, null)
+        every { repo.state } returns saved
+        coEvery { repo.setLastActiveProfileId(any()) } just Runs
+        coEvery { repo.recordRecentSession(any()) } just Runs
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+
+        val fake = Fake()
+        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks)
+        manager.transportFactory = { _, _ -> fake }
+        val start = async { manager.selectProfile("p") }
+        fake.reply(fake.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+        fake.reply(fake.sent.receive(), """{"sessionId":"s-notify","configOptions":[{"id":"model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1","name":"M1"},{"value":"m2","name":"M2"}]}]}""")
+        val setFrame = fake.sent.receive()
+        assertEquals(JsonPrimitive("m2"), setFrame["params"]!!.jsonObject["value"])
+        fake.update("s-notify", """{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","category":"model","type":"select","currentValue":"m2","options":[{"value":"m1","name":"M1"},{"value":"m2","name":"M2"}]}]}""")
+        fake.reply(setFrame, "{}")
+        start.await()
+
+        assertEquals("m2", manager.state.value.configOptions.single().currentValue)
+        manager.disconnect()
+    }
+
+    @Test fun globalConfigPersistFailureShowsError() = runTest {
+        val connection = AcpConnectionConfig("c", "C", "ws://localhost", AcpEndpointMode.DIRECT_WEBSOCKET)
+        val profile = AcpAgentProfile("p", "c", "P", "a", workingDirectory = "/work")
+        val saved = MutableStateFlow(AcpPersistedState(connections = listOf(connection), profiles = listOf(profile)))
+        val repo = mockk<AcpRepository>()
+        coEvery { repo.load() } answers { saved.value }
+        coEvery { repo.privateTaskIds(any()) } returns emptySet()
+        coEvery { repo.snapshotRoute(any()) } returns AcpRepository.RouteSnapshot(profile, connection, null)
+        every { repo.state } returns saved
+        coEvery { repo.setLastActiveProfileId(any()) } just Runs
+        coEvery { repo.recordRecentSession(any()) } just Runs
+        coEvery { repo.setProfileConfigOverride(any(), any()) } throws java.io.IOException("disk error")
+        val presets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val masks = mockk<com.mozhi.reader.core.datastore.UserMaskStore>()
+        coEvery { presets.current() } returns emptyList()
+        coEvery { masks.activeMask() } returns null
+
+        val fake = Fake()
+        val manager = AcpSessionManager(backgroundScope, OkHttpClient(), repo, mockk(), presets, masks)
+        manager.transportFactory = { _, _ -> fake }
+        val optionsJson = """[{"id":"model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1","name":"M1"},{"value":"m2","name":"M2"}]}]"""
+        val start = async { manager.selectProfile("p") }
+        fake.reply(fake.sent.receive(), """{"protocolVersion":1,"agentCapabilities":{}}""")
+        fake.reply(fake.sent.receive(), """{"sessionId":"s-cfg","configOptions":$optionsJson}""")
+        start.await()
+
+        val opt = manager.state.value.configOptions.single()
+        val updateJob = async { manager.updateConfigOption(opt, "m2", persistDefault = true) }
+        val setFrame = fake.sent.receive()
+        fake.reply(setFrame, """{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"m2","options":[{"value":"m1","name":"M1"},{"value":"m2","name":"M2"}]}]}""")
+        updateJob.await()
+        assertEquals("m2", manager.state.value.configOptions.single().currentValue)
+        assertEquals("Could not change configuration", manager.state.value.errorMessage)
         manager.disconnect()
     }
 }

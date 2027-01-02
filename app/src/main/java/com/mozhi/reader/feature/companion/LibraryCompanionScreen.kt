@@ -50,7 +50,9 @@ fun LibraryCompanionScreen(
             errorText = config?.errorRes?.let { stringResource(it) },
             onDismiss = { showConfig = false },
             onSelect = viewModel::updateLibraryAcpConfig,
-            onReset = viewModel::resetLibraryAcpConfig
+            onReset = viewModel::resetLibraryAcpConfig,
+            hintText = stringResource(R.string.acp_profile_config_hint),
+            resetLabel = stringResource(R.string.acp_reset_profile_config)
         )
     }
     val snackbar = remember { SnackbarHostState() }
@@ -86,7 +88,7 @@ fun LibraryCompanionScreen(
         ) {
         LibraryChatConversation(
             session = session, catalog = catalog, messages = messages,
-            engine = engine, remoteConfigSummary = config?.options?.selectedSummary().orEmpty(),
+            engine = engine, remoteConfigSummary = config?.options?.selectedSummary()?.takeIf(String::isNotBlank) ?: engine.savedConfigSummary,
             onSelectEngine = viewModel::selectLibraryEngine,
             onOpenConfig = {
                 showConfig = true

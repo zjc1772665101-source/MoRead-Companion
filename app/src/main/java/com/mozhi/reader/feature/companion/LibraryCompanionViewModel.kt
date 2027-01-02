@@ -23,8 +23,10 @@ import com.mozhi.reader.ai.persona.PersonaRepository
 import com.mozhi.reader.core.acp.AcpAgentProfile
 import com.mozhi.reader.core.acp.AcpBookRouteKey
 import com.mozhi.reader.core.acp.AcpRepository
+import com.mozhi.reader.core.acp.effectiveLibraryOverrides
 import com.mozhi.reader.core.acp.libraryRouteKey
 import com.mozhi.reader.core.acp.libraryProfile
+import com.mozhi.reader.core.acp.savedSummary
 import com.mozhi.reader.core.database.dao.ChatDao
 import com.mozhi.reader.core.database.entity.BookEntity
 import com.mozhi.reader.core.database.entity.ConversationEntity
@@ -126,14 +128,20 @@ class LibraryCompanionViewModel @Inject constructor(
         val route: AcpBookRouteKey? = null,
         val ready: Boolean = false,
         val changing: Boolean = false, val followsGlobal: Boolean = false,
-        val connectionNames: Map<String,String> = emptyMap()
+        val connectionNames: Map<String,String> = emptyMap(),
+        val savedConfigSummary: String = ""
     ) {
         val selected: AcpAgentProfile? get() = profiles.find { it.id == profileId }
     }
 
     internal val libraryEngine = combine(acpRepository.state, acpLoaded, selectingEngine) { state, ready, changing ->
-        LibraryEngine(state.libraryProfile(), state.profiles, state.libraryRouteKey(), ready, changing,
-            state.libraryCompanionProfileId == null && state.globalLibrary != null, state.connections.associate { it.id to it.name })
+        val route = state.libraryRouteKey()
+        val onLabel = acpLibraryRunner.message(R.string.acp_switch_on)
+        val offLabel = acpLibraryRunner.message(R.string.acp_switch_off)
+        LibraryEngine(state.libraryProfile(), state.profiles, route, ready, changing,
+            state.libraryCompanionProfileId == null && state.globalLibrary != null,
+            state.connections.associate { it.id to it.name },
+            savedConfigSummary = route?.let { state.effectiveLibraryOverrides(it).savedSummary(onLabel, offLabel) }.orEmpty())
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryEngine())
     val libraryAcpConfig = acpLibraryRunner.libraryConfig
     val libraryAcpPermission = acpLibraryRunner.permission

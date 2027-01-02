@@ -171,6 +171,47 @@ public final class VectorQueries {
         }, scopeFilter);
     }
 
+    /**
+     * Pure local (no embedding API) listing of book-scoped memories for ACP reading turns.
+     * Strictly matches personaId and bookId (excludes global bookId=null and other books),
+     * enforces mask isolation, and fails closed on missing/out-of-scope provenance.
+     */
+    public static List<MemoryEntry> listScopedMemoriesForBook(
+            BoxStore store,
+            long personaId,
+            long bookId,
+            long maskId,
+            int maxChapterIndex,
+            int maxCharOffset,
+            int limit
+    ) {
+        if (limit <= 0) return java.util.Collections.emptyList();
+        QueryCondition<MemoryEntry> condition = MemoryEntry_.personaId.equal(personaId)
+                .and(MemoryEntry_.bookId.equal(bookId))
+                .and(maskId == 0L
+                        ? MemoryEntry_.maskId.equal(0L)
+                        : MemoryEntry_.maskId.equal(0L).or(MemoryEntry_.maskId.equal(maskId)));
+        if (maxChapterIndex != Integer.MAX_VALUE) {
+            QueryCondition<MemoryEntry> scoped = MemoryEntry_.sourceChapterIndex.greaterOrEqual(0)
+                    .and(MemoryEntry_.sourceCharOffset.greaterOrEqual(0))
+                    .and(
+                            MemoryEntry_.sourceChapterIndex.less(maxChapterIndex)
+                                    .or(MemoryEntry_.sourceChapterIndex.equal(maxChapterIndex)
+                                            .and(MemoryEntry_.sourceCharOffset.lessOrEqual(maxCharOffset)))
+                    );
+            condition = condition.and(scoped);
+        }
+        Query<MemoryEntry> query = store.boxFor(MemoryEntry.class)
+                .query(condition)
+                .orderDesc(MemoryEntry_.createdAt)
+                .build();
+        try {
+            return query.find(0, limit);
+        } finally {
+            query.close();
+        }
+    }
+
     /** 记忆管理页用：按时间倒序分页列出某角色的全部记忆。 */
     public static List<MemoryEntry> listMemories(
             BoxStore store,

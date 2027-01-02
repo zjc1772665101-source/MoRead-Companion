@@ -39,4 +39,20 @@
     <string name="ai_companion_adopt">设为日常伴读</string>
     <string name="ai_companion_keep">仅保存连接</string>
     <string name="acp_config_local_hint">此处保存下次请求使用的参数，发送前会由当前智能体确认模型与思考强度。</string>
+    <string name="acp_profile_defaults">默认参数</string>
+    <string name="acp_profile_defaults_summary">默认参数：%1$s</string>
+    <string name="acp_profile_config_hint">此处保存该智能体的全局默认参数，将同步应用于伴读、自由聊天和后台任务。</string>
+    <string name="acp_book_config_sync_hint">当前修改将同步为该智能体的全局默认参数。</string>
+    <string name="acp_book_config_only_title">仅对本书生效</string>
+    <string name="acp_book_config_only_hint">开启后只修改本书的参数，不影响其他书和全局默认。</string>
+    <string name="acp_reset_book_only_config">恢复跟随全局默认</string>
+    <string name="acp_reset_profile_config">恢复智能体默认参数</string>
+    <string name="acp_config_search_hint">搜索选项…</string>
+    <string name="acp_config_search_empty">未找到匹配项</string>
+    <string name="acp_config_unselected">默认</string>
+    <string name="acp_free_chat_context_section">对话上下文</string>
+    <string name="acp_free_chat_inject_presets">应用全局预设</string>
+    <string name="acp_free_chat_inject_presets_hint">发送消息时按配置位置注入已启用的全局预设提示词。</string>
+    <string name="acp_free_chat_inject_mask">应用用户面具</string>
+    <string name="acp_free_chat_inject_mask_hint">发送消息时附带当前启用的用户面具人设。</string>
 </resources>

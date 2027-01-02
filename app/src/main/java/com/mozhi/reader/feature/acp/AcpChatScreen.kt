@@ -53,7 +53,7 @@ fun AcpChatScreen(profileId: String?, onBack: () -> Unit, onManage: () -> Unit, 
     val turnBusy = state.turnState == AcpTurnState.STREAMING || state.turnState == AcpTurnState.CANCELLING
     val configBusy = state.updatingConfigIds.isNotEmpty()
     val canCreate = state.connectionStatus == AcpConnectionStatus.CONNECTED && !sessionBusy && !configBusy
-    val canConfigure = canCreate && state.sessionId != null && state.configOptions.isNotEmpty() && !turnBusy
+    val canConfigure = canCreate && state.sessionId != null && !turnBusy
     val canDraft = state.draftScope != null && state.sessionId != null && !sessionBusy
     LaunchedEffect(canConfigure) { if (!canConfigure) showConfig = false }
     val status = stringResource(when {
@@ -114,14 +114,10 @@ fun AcpChatScreen(profileId: String?, onBack: () -> Unit, onManage: () -> Unit, 
                     if (showErrorCard) {
                         Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer) {
                             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                            Text(stringResource(when {
-                                state.errorKind == AcpErrorKind.ACCESS_DENIED -> R.string.acp_access_denied
-                                authenticationRequired || state.errorKind == AcpErrorKind.AUTHENTICATION_REQUIRED -> R.string.acp_authentication_required
-                                state.errorKind == AcpErrorKind.RESTORE -> R.string.acp_restore_failed
-                                state.errorKind == AcpErrorKind.UNAVAILABLE -> R.string.acp_service_busy
-                                state.errorKind == AcpErrorKind.PROTOCOL -> R.string.acp_version_mismatch
-                                else -> R.string.acp_error
-                            }), style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(
+                                if (authenticationRequired && state.errorKind != AcpErrorKind.ACCESS_DENIED) R.string.acp_authentication_required
+                                else state.errorKind.toStringRes()
+                            ), style = MaterialTheme.typography.bodyMedium)
                             FlowRow {
                                 if (state.activeProfileId != null && state.connectionStatus != AcpConnectionStatus.CONNECTED) TextButton(onClick = vm::reconnect, enabled = !sessionBusy) { Text(stringResource(R.string.acp_reconnect)) }
                                 if (errorShowsNewSession) TextButton(onClick = vm::newSession) { Text(stringResource(R.string.acp_new_session)) }
@@ -215,7 +211,17 @@ fun AcpChatScreen(profileId: String?, onBack: () -> Unit, onManage: () -> Unit, 
         }
     }
     if (showSessions) AcpSessionSheet(saved, state, { showSessions = false }, select, open, vm::newSession, vm::refresh, manage)
-    if (showConfig && canConfigure) AcpConfigSheet(state, { showConfig = false }, vm::update)
+    if (showConfig && canConfigure) AcpConfigSheet(
+        state = state,
+        onDismiss = { showConfig = false },
+        onSelect = vm::update,
+        contextToggles = AcpFreeChatContextToggles(
+            injectPresets = saved.freeChatInjectPresets,
+            injectMask = saved.freeChatInjectMask,
+            onPresetsChange = vm::setFreeChatInjectPresets,
+            onMaskChange = vm::setFreeChatInjectMask
+        )
+    )
     val request = state.pendingPermissions.firstOrNull()
     AcpPermissionDialog(request, agent?.name ?: stringResource(R.string.acp_chat)) { outcome ->
         request?.let { vm.respond(it, outcome) }

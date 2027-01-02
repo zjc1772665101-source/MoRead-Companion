@@ -57,14 +57,7 @@ class AcpRepository @Inject constructor(
     }
     suspend fun load() = withContext(Dispatchers.IO) { lock.withLock { readLocked(); mutableState.value } }
     private fun persist(state: AcpPersistedState) {
-        check(file.parentFile?.mkdirs() == true || file.parentFile?.isDirectory == true)
-        val tmp = File(file.parentFile, "acp_state.json.tmp")
-        tmp.outputStream().bufferedWriter().use { it.write(json.encodeToString(AcpPersistedState.serializer(), state)) }
-        try {
-            java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
-            java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-        }
+        writeStateAtomically(file, "acp_state.json.tmp", json, state)
         mutableState.value = state.withDefaults()
     }
     private suspend fun <T> mutate(block: (AcpPersistedState) -> Pair<AcpPersistedState, T>): T = withContext(Dispatchers.IO) {
@@ -180,6 +173,51 @@ class AcpRepository @Inject constructor(
             require(s.libraryRouteKey() == expectedRoute)
             s.copy(libraryConfigOverrides = s.libraryConfigOverrides.withOverride(expectedRoute, override)) to Unit
         }
+
+    suspend fun setProfileConfigOverride(expectedRoute: AcpBookRouteKey, override: AcpBookConfigOverride) =
+        mutate { s ->
+            require(s.routeKey(expectedRoute.profileId) == expectedRoute)
+            val baseConfig = s.profileConfigOverrides[expectedRoute.profileId]?.takeIf { it.route == expectedRoute }
+                ?: s.libraryConfigOverrides?.takeIf { it.route == expectedRoute }
+            val updated = baseConfig.withOverride(expectedRoute, override)
+            val clearedLibrary = s.libraryConfigOverrides?.takeUnless { it.route == expectedRoute }
+            s.copy(
+                profileConfigOverrides = s.profileConfigOverrides + (expectedRoute.profileId to updated),
+                libraryConfigOverrides = clearedLibrary
+            ) to Unit
+        }
+
+    suspend fun clearProfileConfigOverrides(expectedRoute: AcpBookRouteKey) = mutate { s ->
+        require(s.routeKey(expectedRoute.profileId) == expectedRoute)
+        val clearedLibrary = s.libraryConfigOverrides?.takeUnless { it.route == expectedRoute }
+        s.copy(
+            profileConfigOverrides = s.profileConfigOverrides - expectedRoute.profileId,
+            libraryConfigOverrides = clearedLibrary
+        ) to Unit
+    }
+
+    suspend fun setBookConfigOverrideScope(bookId: Long, expectedRoute: AcpBookRouteKey, bookOnly: Boolean) =
+        mutate { s ->
+            require(s.bookRouteKey(bookId) == expectedRoute)
+            val next = if (bookOnly) {
+                val base = s.bookConfigOverrides[bookId]?.takeIf { it.route == expectedRoute }?.overrides
+                    ?: s.effectiveProfileOverrides(expectedRoute)
+                s.bookConfigOverrides + (bookId to AcpBookRouteConfig(expectedRoute, base))
+            } else {
+                s.bookConfigOverrides - bookId
+            }
+            s.copy(bookConfigOverrides = next) to Unit
+        }
+
+    suspend fun updateFreeChatContextOptions(injectPresets: Boolean? = null, injectMask: Boolean? = null) = mutate { s ->
+        s.copy(
+            freeChatInjectPresets = injectPresets ?: s.freeChatInjectPresets,
+            freeChatInjectMask = injectMask ?: s.freeChatInjectMask
+        ) to Unit
+    }
+
+    suspend fun setFreeChatContextOptions(injectPresets: Boolean, injectMask: Boolean) =
+        updateFreeChatContextOptions(injectPresets, injectMask)
     internal suspend fun setBookLookup(book: Long, expected: AcpBookLookupGrant, allow: Boolean) = mutate { s ->
         s.withLookupDecision(book, expected, allow) to Unit
     }
@@ -203,6 +241,17 @@ class AcpRepository @Inject constructor(
             return File(File(File(context.noBackupFilesDir, "acp/private-tasks"), hash.take(2)), hash.drop(2))
         }
 
+        private fun writeStateAtomically(file: File, tmpName: String, json: Json, state: AcpPersistedState) {
+            check(file.parentFile?.mkdirs() == true || file.parentFile?.isDirectory == true)
+            val tmp = File(file.parentFile, tmpName)
+            tmp.outputStream().bufferedWriter().use { it.write(json.encodeToString(AcpPersistedState.serializer(), state)) }
+            try {
+                java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+
         internal fun clearBookScopedStateOnDisk(context: Context) {
             val file = File(context.noBackupFilesDir, "acp/acp_state.json")
             if (file.isFile) {
@@ -215,14 +264,7 @@ class AcpRepository @Inject constructor(
                         check(f.parentFile?.mkdirs() == true || f.parentFile?.isDirectory == true)
                         check(f.createNewFile() || f.isFile)
                     }
-                val cleaned = sanitizeBookStateForRestore(current)
-                val tmp = File(file.parentFile, "acp_state.json.restore.tmp")
-                tmp.outputStream().bufferedWriter().use { it.write(json.encodeToString(AcpPersistedState.serializer(), cleaned)) }
-                try {
-                    java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
-                    java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                }
+                writeStateAtomically(file, "acp_state.json.restore.tmp", json, sanitizeBookStateForRestore(current))
             }
             val receipts = File(context.noBackupFilesDir, "acp-action-receipts")
             if (receipts.exists()) {
@@ -236,7 +278,8 @@ class AcpRepository @Inject constructor(
 
 private fun AcpPersistedState.pruneConfigOverrides() = copy(
     bookConfigOverrides = bookConfigOverrides.filter { (book, config) -> bookRouteKey(book) == config.route },
-    libraryConfigOverrides = libraryConfigOverrides?.takeIf { libraryRouteKey() == it.route }
+    libraryConfigOverrides = libraryConfigOverrides?.takeIf { libraryRouteKey() == it.route },
+    profileConfigOverrides = profileConfigOverrides.filter { (id, config) -> routeKey(id) == config.route }
 )
 
 private fun AcpBookRouteConfig?.withOverride(route: AcpBookRouteKey, override: AcpBookConfigOverride): AcpBookRouteConfig {

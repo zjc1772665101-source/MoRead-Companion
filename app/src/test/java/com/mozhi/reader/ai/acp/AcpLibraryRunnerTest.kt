@@ -69,6 +69,8 @@ class AcpLibraryRunnerTest {
         val guard = mockk<LibraryScopeGuard>()
         val tools = mockk<LibraryCompanionToolset>()
         val readerTools = mockk<ReaderToolset>()
+        val globalPresets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val sessionManager = mockk<AcpSessionManager>(relaxed = true)
         val created = Channel<Transport>(Channel.UNLIMITED)
         val tracker = CompanionGenerationTracker()
         var guardValid = true
@@ -78,6 +80,7 @@ class AcpLibraryRunnerTest {
             val context = mockk<Context>()
             val library = mockk<LibraryRepository>()
             val masks = mockk<UserMaskStore>()
+            coEvery { globalPresets.current() } returns emptyList()
             every { context.getString(any()) } answers { "res:${firstArg<Int>()}" }
             val prefs = mockk<android.content.SharedPreferences>(relaxed = true) {
                 every { getString(any(), any()) } returns null
@@ -94,6 +97,13 @@ class AcpLibraryRunnerTest {
             }
             coEvery { repo.markReaderSession(any()) } answers {
                 saved.value = saved.value.copy(readerSessions = saved.value.readerSessions + firstArg<AcpReaderSessionMarker>())
+            }
+            coEvery { repo.setProfileConfigOverride(route, any()) } answers {
+                val override = secondArg<AcpBookConfigOverride>()
+                saved.value = saved.value.copy(profileConfigOverrides = mapOf(route.profileId to AcpBookRouteConfig(route, mapOf(override.optionId to override))))
+            }
+            coEvery { repo.clearProfileConfigOverrides(route) } answers {
+                saved.value = saved.value.copy(profileConfigOverrides = saved.value.profileConfigOverrides - route.profileId)
             }
             coEvery { repo.setLibraryConfigOverride(route, any()) } answers {
                 val override = secondArg<AcpBookConfigOverride>()
@@ -118,7 +128,7 @@ class AcpLibraryRunnerTest {
                 row(99, "assistant", secondArg()).also { rows.value = rows.value + it }
             }
             runner = AcpLibraryRunner(context, scope, OkHttpClient(), repo, chats, library, guard, tools,
-                readerTools, mockk<PersonaRepository>(), masks, tracker)
+                readerTools, mockk<PersonaRepository>(), masks, tracker, globalPresets, sessionManager)
             runner.transportFactory = { _, _ -> Transport().also { created.trySend(it) } }
         }
 
@@ -147,7 +157,7 @@ class AcpLibraryRunnerTest {
         assertFalse(probe.isOpen)
         assertTrue(probe.sent.tryReceive().isFailure)
         f.runner.updateLibraryConfig(f.runner.libraryConfig.value!!.options.single(), "true")
-        assertEquals("true", f.saved.value.libraryConfigOverrides?.overrides?.get("effort")?.value)
+        assertEquals("true", f.saved.value.profileConfigOverrides["p"]?.overrides?.get("effort")?.value)
         assertTrue(f.saved.value.bookConfigOverrides.isEmpty())
 
         val run = async { f.run().toList() }
@@ -262,6 +272,71 @@ class AcpLibraryRunnerTest {
         listOf("EVIDENCE", "READ_HISTORY", "READ_REPLY", "CURRENT").forEach { assertTrue(prompt.contains(it)) }
         listOf("OUTSIDE_BUDGET", "READ_OTHER_BOOK", "OTHER_EVIDENCE", "PRIVATE_REASONING", "PRIVATE_TOOL", "FOREIGN", "FUTURE")
             .forEach { assertFalse(prompt.contains(it)) }
+    }
+
+    @Test fun libraryPromptInjectsGlobalPresetsInConfiguredPositions() {
+        val user = row(11, "user", "LIB_QUESTION", focus = "[11]")
+        val presets = listOf(
+            com.mozhi.reader.core.datastore.GlobalPromptPreset(
+                "b", "Before", "LIB_BEFORE_SYS", true,
+                com.mozhi.reader.core.datastore.GlobalPromptInjectionPosition.BEFORE_SYSTEM
+            ),
+            com.mozhi.reader.core.datastore.GlobalPromptPreset(
+                "a", "After", "LIB_AFTER_USER", true,
+                com.mozhi.reader.core.datastore.GlobalPromptInjectionPosition.AFTER_LAST_USER
+            )
+        )
+        val prompt = libraryAcpTurnPrompt("LIB_CTX", listOf(user), 7, user, setOf(11), presets)
+        assertTrue(prompt.indexOf("LIB_BEFORE_SYS") < prompt.indexOf("LIB_CTX"))
+        assertTrue(prompt.indexOf("LIB_AFTER_USER") > prompt.indexOf("LIB_QUESTION"))
+    }
+
+    @Test fun libraryTaskEffortOverridesProfileDefaultWhenFollowingGlobal() = runTest {
+        val f = Fixture(backgroundScope)
+        val context = mockk<Context>()
+        val prefs = mockk<android.content.SharedPreferences>(relaxed = true)
+        every { context.getString(any()) } answers { "res:${firstArg<Int>()}" }
+        every { context.getSharedPreferences(any(), any()) } returns prefs
+        every { prefs.getString("LIBRARY.effort", any()) } returns "high"
+        every { context.resources } returns mockk(relaxed = true)
+        val customRunner = AcpLibraryRunner(
+            context, backgroundScope, OkHttpClient(), f.repo, f.chats, mockk(relaxed = true) { every { observeBooks() } returns f.changes },
+            f.guard, f.tools, f.readerTools, mockk<PersonaRepository>(), mockk(relaxed = true), f.tracker, f.globalPresets, f.sessionManager
+        )
+        customRunner.transportFactory = { _, _ -> Transport().also { f.created.trySend(it) } }
+        f.saved.value = f.saved.value.copy(
+            libraryCompanionProfileId = null,
+            globalLibrary = f.route,
+            profileConfigOverrides = mapOf("p" to AcpBookRouteConfig(f.route, mapOf("effort" to AcpBookConfigOverride("effort", "low", category = "thought_level"))))
+        )
+        val run = async { customRunner.run(f.profile.id, 0, 0, 7, f.scopes, "CTX", 5) {}.toList() }
+        val socket = f.open("lib-effort", ""","configOptions":[{"id":"effort","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]""")
+        val set = socket.sent.receive()
+        assertEquals(JsonPrimitive("high"), set["params"]!!.jsonObject["value"])
+        socket.response(set, """{"configOptions":[{"id":"effort","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]}""")
+        socket.finish(socket.sent.receive(), "lib-effort")
+        run.await()
+
+        val reset = async { f.runner.resetLibraryConfig() }
+        val resetProbe = f.open("lib-reset-probe", ""","configOptions":[{"id":"effort","type":"boolean","currentValue":false}]""")
+        reset.await()
+        assertFalse(resetProbe.isOpen)
+        coVerify(exactly = 1) { f.repo.clearProfileConfigOverrides(f.route) }
+        coVerify(exactly = 1) { f.sessionManager.syncIdleSessionToProfileDefaults(f.route, any()) }
+    }
+
+    @Test fun resetLibraryConfigSkipsSyncWhenLibrarySwitchesRouteBeforeProbe() = runTest {
+        val f = Fixture(backgroundScope)
+        val profileB = f.profile.copy(id = "pB", name = "B", agentId = "b")
+        coEvery { f.repo.clearProfileConfigOverrides(f.route) } answers {
+            f.saved.value = f.saved.value.copy(
+                profiles = listOf(f.profile, profileB),
+                libraryCompanionProfileId = "pB"
+            )
+        }
+        f.runner.resetLibraryConfig()
+        assertTrue(f.created.tryReceive().isFailure)
+        coVerify(exactly = 0) { f.sessionManager.syncIdleSessionToProfileDefaults(any(), any()) }
     }
 
     private companion object {

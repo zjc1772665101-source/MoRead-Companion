@@ -39,4 +39,20 @@
     <string name="ai_companion_adopt">Use for everyday reading</string>
     <string name="ai_companion_keep">Keep connection only</string>
     <string name="acp_config_local_hint">These are your preferences for the next request. The agent must confirm the model and reasoning level before sending.</string>
+    <string name="acp_profile_defaults">Default settings</string>
+    <string name="acp_profile_defaults_summary">Defaults: %1$s</string>
+    <string name="acp_profile_config_hint">Saved as global defaults for this agent across companion chats, free chat, and background tasks.</string>
+    <string name="acp_book_config_sync_hint">Changes sync as global defaults for this agent.</string>
+    <string name="acp_book_config_only_title">Only for this book</string>
+    <string name="acp_book_config_only_hint">Override parameters for this book without changing global defaults.</string>
+    <string name="acp_reset_book_only_config">Follow global defaults</string>
+    <string name="acp_reset_profile_config">Reset agent defaults</string>
+    <string name="acp_config_search_hint">Search options…</string>
+    <string name="acp_config_search_empty">No matching options</string>
+    <string name="acp_config_unselected">Default</string>
+    <string name="acp_free_chat_context_section">Conversation context</string>
+    <string name="acp_free_chat_inject_presets">Apply global presets</string>
+    <string name="acp_free_chat_inject_presets_hint">Inject enabled global prompt presets when sending messages.</string>
+    <string name="acp_free_chat_inject_mask">Apply user mask</string>
+    <string name="acp_free_chat_inject_mask_hint">Include the active user mask persona when sending messages.</string>
 </resources>

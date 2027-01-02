@@ -127,6 +127,11 @@ internal fun AppUpdateCard(viewModel: AppUpdateViewModel = hiltViewModel()) {
                             else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                if (update.available != null && !update.downloading && !update.checking) {
+                    TextButton(onClick = viewModel::checkNow) {
+                        Text(stringResource(R.string.app_update_recheck))
+                    }
+                }
                 OutlinedButton(
                     enabled = !update.checking && !update.downloading,
                     onClick = if (update.available != null) viewModel::downloadOrInstall else viewModel::checkNow

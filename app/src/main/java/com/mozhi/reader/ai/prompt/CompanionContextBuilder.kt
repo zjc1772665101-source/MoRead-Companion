@@ -84,7 +84,9 @@ class CompanionContextBuilder @Inject constructor(
         conversationShape: ConversationShape = ConversationShape(),
         budgetChars: Int = DEFAULT_BUDGET_CHARS,
         acpLocalContext: Boolean = false,
-        deferBookTools: Boolean = false
+        deferBookTools: Boolean = false,
+        frozenUserMask: UserMask? = null,
+        useFrozenUserMask: Boolean = false
     ): String {
         val progress = bookId?.let { id ->
             libraryRepository.getBook(id)?.let { book ->
@@ -122,24 +124,33 @@ class CompanionContextBuilder @Inject constructor(
         } else {
             emptyList()
         }
-        val userMask = userMaskStore.activeMask()
+        val userMask = if (useFrozenUserMask) frozenUserMask else userMaskStore.activeMask()
         val memorySettings = settingsRepository.companionMemorySettings.first()
         val memories = if (
-            !acpLocalContext && persona != null &&
+            persona != null &&
             persona.memoryEnabled &&
-            memorySettings.longTermEnabled &&
-            !memoryQuery.isNullOrBlank()
+            memorySettings.longTermEnabled
         ) {
-            retrieveMemories(
-                personaId = persona.id,
-                query = memoryQuery,
-                // 关闭跨书记忆＝把召回收窄到当前书；跨书的全局记忆（bookId 为 null）
-                // 同样不参与，这正是该开关的语义。
-                bookId = bookId.takeUnless { memorySettings.crossBookEnabled },
-                currentBookId = bookId,
-                maskId = userMask?.id ?: 0L,
-                readingScope = readingScope
-            )
+            if (acpLocalContext) {
+                if (bookId != null) retrieveLocalBookMemories(
+                    personaId = persona.id,
+                    bookId = bookId,
+                    maskId = userMask?.id ?: 0L,
+                    readingScope = readingScope,
+                    query = memoryQuery
+                ) else emptyList()
+            } else if (!memoryQuery.isNullOrBlank()) {
+                retrieveMemories(
+                    personaId = persona.id,
+                    query = memoryQuery,
+                    // 关闭跨书记忆＝把召回收窄到当前书；跨书的全局记忆（bookId 为 null）
+                    // 同样不参与，这正是该开关的语义。
+                    bookId = bookId.takeUnless { memorySettings.crossBookEnabled },
+                    currentBookId = bookId,
+                    maskId = userMask?.id ?: 0L,
+                    readingScope = readingScope
+                )
+            } else emptyList()
         } else {
             emptyList()
         }
@@ -154,8 +165,7 @@ class CompanionContextBuilder @Inject constructor(
             scene = scene,
             annotations = promptAnnotations,
             memories = memories,
-            // 用户画像是角色级全局数据，没有 bookId 来源。跨书关闭时不得把它注入
-            // 书内会话，否则其中偶然混入的其他书信息会绕过记忆的 bookId 过滤。
+            // 角色级画像没有 bookId 来源；单书 ACP 模式禁止注入，避免绕过单书边界泄露其他书信息。
             userProfile = persona
                 ?.takeIf {
                     !acpLocalContext && it.memoryEnabled && memorySettings.longTermEnabled &&
@@ -172,6 +182,30 @@ class CompanionContextBuilder @Inject constructor(
             deferBookTools = acpLocalContext && deferBookTools,
             sceneMaxChars = if (acpLocalContext) 8_000 else SCENE_MAX_CHARS
         )
+    }
+
+    /** Pure local book-scoped memory recall for ACP: never calls clientFactory or embedding APIs. */
+    private fun retrieveLocalBookMemories(
+        personaId: Long,
+        bookId: Long,
+        maskId: Long,
+        readingScope: ReadingScope,
+        query: String?
+    ): List<String> = try {
+        val entries = VectorQueries.listScopedMemoriesForBook(
+            vectorStore.get(),
+            personaId,
+            bookId,
+            maskId,
+            readingScope.maxChapterIndex,
+            readingScope.maxCharOffset,
+            LOCAL_MEMORY_SCAN_LIMIT
+        )
+        selectLocalBookMemories(entries, query, MEMORY_TOP_K)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        emptyList()
     }
 
     /** 记忆是增益项：embedding 未配置、检索失败一律静默降级为空。 */
@@ -207,6 +241,46 @@ class CompanionContextBuilder @Inject constructor(
         const val DEFAULT_BUDGET_CHARS = 16_000
         const val SCENE_MAX_CHARS = 2_000
         const val MEMORY_TOP_K = 5
+        private const val LOCAL_MEMORY_SCAN_LIMIT = 64
+
+        internal fun selectLocalBookMemories(
+            entries: List<com.mozhi.reader.core.vector.MemoryEntry>,
+            query: String?,
+            limit: Int = MEMORY_TOP_K
+        ): List<String> {
+            if (limit <= 0 || entries.isEmpty()) return emptyList()
+            val tokens = extractLocalMemoryTokens(query)
+            return entries
+                .asSequence()
+                .mapNotNull { entry ->
+                    val text = entry.summary?.trim().orEmpty()
+                    if (text.isEmpty()) null else Triple(text, entry.createdAt, scoreLocalMemory(text, tokens))
+                }
+                .distinctBy { it.first }
+                .sortedWith(compareByDescending<Triple<String, Long, Int>> { it.third }.thenByDescending { it.second })
+                .take(limit)
+                .map { it.first }
+                .toList()
+        }
+
+        private fun extractLocalMemoryTokens(query: String?): Set<String> {
+            val cleaned = query?.trim()?.lowercase().orEmpty()
+            if (cleaned.isEmpty()) return emptySet()
+            val tokens = linkedSetOf<String>()
+            Regex("[a-z0-9]{2,}").findAll(cleaned).forEach { tokens += it.value }
+            Regex("[\\p{IsHan}]{2,}").findAll(cleaned).forEach { match ->
+                val word = match.value
+                if (word.length == 2) tokens += word
+                else for (i in 0..word.length - 2) tokens += word.substring(i, i + 2)
+            }
+            return tokens
+        }
+
+        private fun scoreLocalMemory(summary: String, tokens: Set<String>): Int {
+            if (tokens.isEmpty()) return 0
+            val lower = summary.lowercase()
+            return tokens.count { lower.contains(it) }
+        }
 
         private const val SEPARATOR = "\n\n"
 
@@ -273,7 +347,7 @@ class CompanionContextBuilder @Inject constructor(
             if (render().length > budgetChars) memoryBlock = null
             if (render().length > budgetChars) annotationBlock = null
             if (render().length > budgetChars && storyBlock != null) {
-                val original = storyBlock!!; storyBlock = null
+                val original = storyBlock; storyBlock = null
                 val room = budgetChars - render().length - SEPARATOR.length
                 if (room >= 120) storyBlock = com.mozhi.reader.ai.knowledge.StoryMap.clip(original, room)
             }
@@ -349,7 +423,7 @@ class CompanionContextBuilder @Inject constructor(
             .takeIf(String::isNotEmpty)
             ?.let { "【关于用户】你在过往交流中积累的了解：\n" + it }
 
-        private fun userMaskBlock(mask: UserMask?): String? = mask?.let {
+        internal fun userMaskBlock(mask: UserMask?): String? = mask?.let {
             buildString {
                 append("【用户面具】本次对话中，用户以「")
                     .append(it.name)

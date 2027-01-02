@@ -987,6 +987,7 @@
     <string name="discussion_hidden_replies_notice">Earlier discussion beyond your current reading position is temporarily hidden.</string>
     <string name="app_update_prerelease_suffix">" (pre-release)"</string>
     <string name="app_update_no_releases">No installable release published yet in the companion repository</string>
+    <string name="app_update_recheck">Check again</string>
     <string name="ai_hint">Comments use the lightweight / batch model unless assigned separately. Reranking is optional and falls back to local search order.</string>
     <string name="batch_label">Lightweight / batch model</string>
     <string name="batch_fallback">Use the lightweight / batch model</string>

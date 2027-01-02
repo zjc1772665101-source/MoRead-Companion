@@ -364,6 +364,14 @@ private fun RoutingNodeCard(
                     Text(stringResource(R.string.ai_routing_model_detail, routes.catalog.providers.getValue(model.providerId).name,
                         effortName(effort ?: routes.catalog.inheritedEffort(model))),
                         style = typography.bodySmall, color = colors.onSurfaceVariant)
+                } else if (acp != null && !invalid) {
+                    val acpDetail = listOfNotNull(
+                        routes.sources.profileSummaries[acp]?.takeIf(String::isNotBlank),
+                        effort?.takeUnless { it == "default" }?.let { effortName(it) }
+                    ).joinToString(" · ")
+                    if (acpDetail.isNotBlank()) {
+                        Text(acpDetail, style = typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
                 }
                 RoutingBadges(node, routes, root, independent, effort, statusColor)
             }

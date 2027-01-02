@@ -74,13 +74,21 @@ class AcpReaderRunnerTest {
         val repo = mockk<AcpRepository>()
         val chats = mockk<AiChatRepository>()
         val app = mockk<Context>()
+        val globalPresets = mockk<com.mozhi.reader.core.datastore.GlobalPromptPresetStore>()
+        val rollingSummarizer = mockk<com.mozhi.reader.ai.memory.RollingSummarizer>()
+        val sessionManager = mockk<AcpSessionManager>(relaxed = true)
         val transports = mutableListOf<Transport>()
         val created = Channel<Transport>(Channel.UNLIMITED)
         val messages = mutableMapOf<Long, List<MessageEntity>>()
+        var conversationOverride: ((Long) -> ConversationEntity)? = null
         var nextId = 100L
         val runner: AcpReaderRunner
         init {
             every { app.getString(any()) } answers { "resource:${firstArg<Int>()}" }
+            coEvery { globalPresets.current() } returns emptyList()
+            every { rollingSummarizer.block(any()) } answers {
+                firstArg<String>().takeIf(String::isNotBlank)?.let { "【前情提要】$it" }
+            }
             every { repo.state } returns saved
             coEvery { repo.load() } answers { saved.value }
             coEvery { repo.snapshotRoute(any()) } answers {
@@ -99,10 +107,38 @@ class AcpReaderRunnerTest {
                 saved.value = saved.value.copy(bookConfigOverrides = saved.value.bookConfigOverrides +
                     (book to AcpBookRouteConfig(route, before + (override.optionId to override))))
             }
+            coEvery { repo.setProfileConfigOverride(any(), any()) } answers {
+                val route = firstArg<AcpBookRouteKey>()
+                val override = secondArg<AcpBookConfigOverride>()
+                assertEquals(route, saved.value.routeKey(route.profileId))
+                val before = saved.value.profileConfigOverrides[route.profileId]?.takeIf { it.route == route }?.overrides.orEmpty()
+                saved.value = saved.value.copy(profileConfigOverrides = saved.value.profileConfigOverrides +
+                    (route.profileId to AcpBookRouteConfig(route, before + (override.optionId to override))))
+            }
+            coEvery { repo.clearBookConfigOverrides(any(), any()) } answers {
+                val book = firstArg<Long>()
+                saved.value = saved.value.copy(bookConfigOverrides = saved.value.bookConfigOverrides - book)
+            }
+            coEvery { repo.clearProfileConfigOverrides(any()) } answers {
+                val route = firstArg<AcpBookRouteKey>()
+                saved.value = saved.value.copy(profileConfigOverrides = saved.value.profileConfigOverrides - route.profileId)
+            }
+            coEvery { repo.setBookConfigOverrideScope(any(), any(), any()) } answers {
+                val book = firstArg<Long>()
+                val route = secondArg<AcpBookRouteKey>()
+                val bookOnly = thirdArg<Boolean>()
+                val next = if (bookOnly) {
+                    val base = saved.value.bookConfigOverrides[book]?.takeIf { it.route == route }?.overrides
+                        ?: saved.value.effectiveProfileOverrides(route)
+                    saved.value.bookConfigOverrides + (book to AcpBookRouteConfig(route, base))
+                } else saved.value.bookConfigOverrides - book
+                saved.value = saved.value.copy(bookConfigOverrides = next)
+            }
             coEvery { chats.getConversation(any()) } answers {
                 val id = firstArg<Long>()
-                ConversationEntity(id = id, bookId = if (id == 7L) 11L else 12L, personaId = 2, title = "Fixture",
-                    type = "COMPANION", createdAt = 1, updatedAt = 1)
+                conversationOverride?.invoke(id)
+                    ?: ConversationEntity(id = id, bookId = if (id == 7L) 11L else 12L, personaId = 2, title = "Fixture",
+                        type = "COMPANION", createdAt = 1, updatedAt = 1)
             }
             coEvery { chats.getMessages(any()) } answers { messages[firstArg<Long>()].orEmpty() }
             coEvery { chats.appendAssistantMessageGuarded(any(), any(), any(), any(), any()) } answers {
@@ -114,7 +150,7 @@ class AcpReaderRunnerTest {
                 messages[id] = messages[id].orEmpty() + row
                 row
             }
-            runner = AcpReaderRunner(app, scope, OkHttpClient(), repo, chats)
+            runner = AcpReaderRunner(app, scope, OkHttpClient(), repo, chats, globalPresets, rollingSummarizer, sessionManager)
             runner.transportFactory = { _, _ ->
                 Transport().also { transports += it; created.trySend(it) }
             }
@@ -402,5 +438,163 @@ class AcpReaderRunnerTest {
         floodTransport.response(floodPrompt, """{"stopReason":"end_turn"}""")
         assertEquals("resource:${R.string.acp_task_output_long}", floodTurn.await().exceptionOrNull()?.message)
         assertFalse(floodTransport.isOpen)
+    }
+
+    @Test fun bookOnlyScopeTogglesBetweenProfileDefaultAndBookOverride() = runTest {
+        val f = Fixture(backgroundScope)
+        val load = async { f.runner.loadBookConfig(11) }
+        val probe = f.open("probe-scope", extraResult = configurableSession)
+        load.await()
+        assertFalse(probe.isOpen)
+        val options = f.runner.bookConfig.value!!.options
+        assertFalse(f.runner.bookConfig.value!!.bookOnly)
+
+        f.runner.updateBookConfig(11, options.first { it.id == "model" }, "strong")
+        assertEquals("strong", f.saved.value.profileConfigOverrides["p"]?.overrides?.get("model")?.value)
+        assertNull(f.saved.value.bookConfigOverrides[11])
+
+        f.runner.setBookConfigOnly(11, true)
+        assertTrue(f.runner.bookConfig.value!!.bookOnly)
+        f.runner.updateBookConfig(11, options.first { it.id == "effort" }, "true")
+        assertEquals("true", f.saved.value.bookConfigOverrides[11]?.overrides?.get("effort")?.value)
+        assertNull(f.saved.value.profileConfigOverrides["p"]?.overrides?.get("effort"))
+
+        val reload = async { f.runner.setBookConfigOnly(11, false) }
+        val reloaded = f.open("probe-reload", extraResult = configurableSession)
+        reload.await()
+        assertFalse(reloaded.isOpen)
+        assertFalse(f.runner.bookConfig.value!!.bookOnly)
+        assertNull(f.saved.value.bookConfigOverrides[11])
+        assertEquals("strong", f.runner.bookConfig.value!!.options.first { it.id == "model" }.currentValue)
+        assertEquals("false", f.runner.bookConfig.value!!.options.first { it.id == "effort" }.currentValue)
+    }
+
+    @Test fun runInjectsPresetsUiContextAndOnlyVerifiedRollingSummary() = runTest {
+        val f = Fixture(backgroundScope)
+        coEvery { f.globalPresets.current() } returns listOf(
+            com.mozhi.reader.core.datastore.GlobalPromptPreset(
+                id = "p1", name = "BeforeSys", prompt = "PRE_SYS_RULE", enabled = true,
+                position = com.mozhi.reader.core.datastore.GlobalPromptInjectionPosition.BEFORE_SYSTEM
+            ),
+            com.mozhi.reader.core.datastore.GlobalPromptPreset(
+                id = "p2", name = "AfterSys", prompt = "POST_SYS_RULE", enabled = true,
+                position = com.mozhi.reader.core.datastore.GlobalPromptInjectionPosition.AFTER_SYSTEM
+            ),
+            com.mozhi.reader.core.datastore.GlobalPromptPreset(
+                id = "p3", name = "BeforeUser", prompt = "PRE_USER_RULE", enabled = true,
+                position = com.mozhi.reader.core.datastore.GlobalPromptInjectionPosition.BEFORE_LAST_USER
+            ),
+            com.mozhi.reader.core.datastore.GlobalPromptPreset(
+                id = "p4", name = "AfterUser", prompt = "POST_USER_RULE", enabled = true,
+                position = com.mozhi.reader.core.datastore.GlobalPromptInjectionPosition.AFTER_LAST_USER
+            )
+        )
+        f.conversationOverride = { id ->
+            ConversationEntity(
+                id = id, bookId = 11L, personaId = 2, title = "Fixture", type = "COMPANION",
+                createdAt = 1, updatedAt = 1, rollingSummary = "SAFE_RECAP", summarizedThroughMessageId = 1L
+            )
+        }
+        val uiJson = com.mozhi.reader.ai.genui.GenUiStateDigest.encodeContext("〔界面状态〕level=3")
+        f.messages[7] = listOf(
+            message(1, 7, "user", "Early read", 0, 2),
+            message(2, 7, "user", "Current ask", 0, 5).copy(uiContextJson = uiJson)
+        )
+        val first = async { f.runner.run("p", 0, 0, identity(), "BASE_CTX", guard(0, 5), 2).toList() }
+        val remote1 = f.open("injected")
+        val prompt1 = remote1.sent.receive()
+        val body1 = promptText(prompt1)
+        assertTrue(body1.indexOf("PRE_SYS_RULE") < body1.indexOf("BASE_CTX"))
+        assertTrue(body1.indexOf("POST_SYS_RULE") > body1.indexOf("BASE_CTX"))
+        assertTrue(body1.contains("SAFE_RECAP"))
+        assertTrue(body1.indexOf("PRE_USER_RULE") < body1.indexOf("Current ask"))
+        assertTrue(body1.indexOf("POST_USER_RULE") > body1.indexOf("Current ask"))
+        assertTrue(body1.contains("level"))
+        remote1.finish(prompt1, "injected", "Done")
+        first.await()
+        f.runner.invalidate(11)
+
+        // Summary covering message 3 from a later scope must never be sent.
+        f.conversationOverride = { id ->
+            ConversationEntity(
+                id = id, bookId = 11L, personaId = 2, title = "Fixture", type = "COMPANION",
+                createdAt = 1, updatedAt = 1, rollingSummary = "FUTURE_RECAP", summarizedThroughMessageId = 3L
+            )
+        }
+        f.messages[7] = listOf(
+            message(1, 7, "user", "Early read", 0, 2),
+            message(3, 7, "user", "Future ask", 3, 20),
+            message(4, 7, "user", "Current ask", 0, 5)
+        )
+        val second = async { f.runner.run("p", 0, 0, identity(), "BASE_CTX", guard(0, 5), 4).toList() }
+        val remote2 = f.open("scoped-summary")
+        val prompt2 = remote2.sent.receive()
+        assertFalse(promptText(prompt2).contains("FUTURE_RECAP"))
+        remote2.finish(prompt2, "scoped-summary", "Safe")
+        second.await()
+    }
+
+    @Test fun taskEffortOverridesProfileDefaultWhileBookOnlyWins() = runTest {
+        val f = Fixture(backgroundScope)
+        val prefs = mockk<android.content.SharedPreferences>(relaxed = true)
+        every { f.app.getSharedPreferences(any(), any()) } returns prefs
+        every { prefs.getString("CHAT.effort", any()) } returns "high"
+
+        val route = AcpBookRouteKey("p", "c", 0, 0)
+        val effortOptions = ""","configOptions":[{"id":"effort","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]"""
+        // Book 11 follows globalBook (not pinned in bookCompanionProfiles) -> task effort "high" overrides profile default "low".
+        f.saved.value = f.saved.value.copy(
+            bookCompanionProfiles = emptyMap(),
+            globalBook = route,
+            profileConfigOverrides = mapOf("p" to AcpBookRouteConfig(route, mapOf("effort" to AcpBookConfigOverride("effort", "low", category = "thought_level"))))
+        )
+        f.messages[7] = listOf(message(1, 7, "user", "ask", 0, 2))
+        val globalTurn = async { f.runner.run("p", 0, 0, identity(), "ctx", guard(0, 2), 1).toList() }
+        val r1 = f.open("global-effort", extraResult = effortOptions)
+        val s1 = r1.sent.receive()
+        assertEquals(JsonPrimitive("high"), s1["params"]!!.jsonObject["value"])
+        r1.response(s1, """{"configOptions":[{"id":"effort","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]}""")
+        val p1 = r1.sent.receive()
+        r1.finish(p1, "global-effort", "OK")
+        globalTurn.await()
+        f.runner.invalidate(11)
+
+        // When bookOnly is enabled, book 11's own "low" wins over task effort "high".
+        f.saved.value = f.saved.value.copy(
+            bookConfigOverrides = mapOf(11L to AcpBookRouteConfig(route, mapOf("effort" to AcpBookConfigOverride("effort", "low", category = "thought_level"))))
+        )
+        f.messages[7] = listOf(message(2, 7, "user", "ask2", 0, 2))
+        val bookOnlyTurn = async { f.runner.run("p", 0, 0, identity(), "ctx", guard(0, 2), 2).toList() }
+        val r2 = f.open("book-effort", extraResult = effortOptions)
+        val s2 = r2.sent.receive()
+        assertEquals(JsonPrimitive("low"), s2["params"]!!.jsonObject["value"])
+        r2.response(s2, """{"configOptions":[{"id":"effort","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]}""")
+        val p2 = r2.sent.receive()
+        r2.finish(p2, "book-effort", "OK")
+        bookOnlyTurn.await()
+    }
+
+    @Test fun globalBookResetSyncsIdleFreeChatDefaults() = runTest {
+        val f = Fixture(backgroundScope)
+        val reset = async { f.runner.resetBookConfig(11) }
+        val probe = f.open("book-reset-probe", extraResult = configurableSession)
+        reset.await()
+        assertFalse(probe.isOpen)
+        coVerify(exactly = 1) { f.repo.clearProfileConfigOverrides(AcpBookRouteKey("p", "c", 0, 0)) }
+        coVerify(exactly = 1) { f.sessionManager.syncIdleSessionToProfileDefaults(AcpBookRouteKey("p", "c", 0, 0), any()) }
+    }
+
+    @Test fun resetBookConfigSkipsSyncWhenBookSwitchesRouteBeforeProbe() = runTest {
+        val f = Fixture(backgroundScope)
+        val profileB = f.p.copy(id = "pB", name = "B", agentId = "b")
+        coEvery { f.repo.clearProfileConfigOverrides(AcpBookRouteKey("p", "c", 0, 0)) } answers {
+            f.saved.value = f.saved.value.copy(
+                profiles = listOf(f.p, profileB),
+                bookCompanionProfiles = mapOf(11L to "pB")
+            )
+        }
+        f.runner.resetBookConfig(11)
+        assertTrue(f.created.tryReceive().isFailure)
+        coVerify(exactly = 0) { f.sessionManager.syncIdleSessionToProfileDefaults(any(), any()) }
     }
 }

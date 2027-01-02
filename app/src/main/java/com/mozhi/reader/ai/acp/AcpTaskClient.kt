@@ -47,8 +47,7 @@ internal class AcpTaskClient(
             validate()
             val saved = repo.snapshotRoute(route.profileId)
             if (saved.key() != route) throw issue(R.string.acp_task_reselect)
-            val transport = transportForTest?.invoke(saved) ?: WebSocketAcpTransport(http, buildWebSocketUrl(saved.connection, saved.profile.agentId).getOrThrow(), saved.token)
-            val client = AcpClient(transport, this)
+            val client = saved.createClient(http, this, transportForTest?.let { f -> { _, _ -> f(saved) } })
             var id: String? = null
             var completed = false
             val watch = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -69,8 +68,7 @@ internal class AcpTaskClient(
                 val init = client.initialize()
                 if (images && !init.capabilities.supportsImagePrompt) throw issue(R.string.acp_task_image)
                 // Explicit empty list is essential: omitting mcpServers enables a bridge's configured servers.
-                val session = client.newSession(cwd = if (saved.connection.mode == AcpEndpointMode.BRIDGE) null
-                    else saved.profile.workingDirectory.trim().ifBlank { "/" }, mcpServers = emptyList())
+                val session = client.newSession(saved)
                 val sessionId = session.string("sessionId")?.takeIf(String::isNotBlank)
                     ?: throw issue(R.string.acp_task_incomplete)
                 id = sessionId
@@ -99,7 +97,15 @@ internal class AcpTaskClient(
                         else -> Unit // Do not expose a remote agent's private thoughts as an answer.
                     }
                 }
+                val profileDefaults = repo.state.value.effectiveProfileOverrides(route)
+                    .filterValues { !it.isPermissionMode() }
+                config.applyProfileDefaults(
+                    overrides = profileDefaults,
+                    excludePermissionMode = true,
+                    strictModelUnavailable = { issue(R.string.acp_saved_config_unavailable) }
+                ) { validate() }
                 config.applyTaskEffort(requestedEffort) { issue(R.string.acp_task_effort_unavailable) }
+                config.verifyStrictModels(profileDefaults, excludePermissionMode = true) { issue(R.string.acp_saved_config_unavailable) }
                 validate()
                 val result = trackedAcpPrompt(context, saved.profile.name, task) {
                     if (images) client.promptBlocks(sessionId, AcpTaskFormat.promptBlocks(prompt, messages))

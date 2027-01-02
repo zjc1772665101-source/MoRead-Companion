@@ -53,9 +53,21 @@ class AppUpdateViewModel @Inject constructor(
     }
 
     fun downloadOrInstall() {
-        val release = uiState.value.update.available ?: return
+        val cached = uiState.value.update.available ?: return
+        val hasLocal = uiState.value.update.downloadedApk?.isFile == true
         viewModelScope.launch {
-            runCatching { repository.download(release) }
+            val target = if (hasLocal) {
+                cached
+            } else {
+                repository.check(force = true)
+                val current = repository.state.value
+                if (current.error != null) {
+                    eventChannel.send(AppUpdateEvent.Message(current.error))
+                    return@launch
+                }
+                current.available ?: return@launch
+            }
+            runCatching { repository.download(target) }
                 .onSuccess { eventChannel.send(AppUpdateEvent.Install(it)) }
                 .onFailure { error ->
                     eventChannel.send(AppUpdateEvent.Message(error.message ?: "下载更新失败"))
